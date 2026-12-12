@@ -9,7 +9,6 @@ import {
   createSession,
   requireRecentReauth,
   revokeSessionById,
-  rotateSession,
 } from "../../auth/sessions.ts";
 import {
   confirmTotpEnrollment,
@@ -196,14 +195,14 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
       display_name: string;
     };
 
+    // The session goes to the passkey's owner, never to whoever was logged in before.
     const existingSession = c.get("session");
-    const issued = existingSession
-      ? rotateSession(services.db, existingSession.id, "webauthn")
-      : createSession(services.db, {
-          userId: user.id,
-          tenantId: user.tenant_id,
-          authMethod: "webauthn",
-        });
+    if (existingSession) revokeSessionById(services.db, existingSession.id);
+    const issued = createSession(services.db, {
+      userId: user.id,
+      tenantId: user.tenant_id,
+      authMethod: "webauthn",
+    });
 
     setCookie(c, SESSION_COOKIE_NAME, issued.rawToken, {
       httpOnly: true,
