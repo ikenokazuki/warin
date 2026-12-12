@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import { PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
+import { localDateIso } from "../lib/dates.ts";
 import type { UiStampField } from "../lib/stamps.ts";
 
 interface ContractSummary {
@@ -162,7 +163,7 @@ export function ContractCreatePage() {
   const [title, setTitle] = useState("");
   const [contractNumber, setContractNumber] = useState("");
   const [counterpartyName, setCounterpartyName] = useState("");
-  const [transactionDate, setTransactionDate] = useState(new Date().toISOString().slice(0, 10));
+  const [transactionDate, setTransactionDate] = useState(() => localDateIso());
   const [amountMinor, setAmountMinor] = useState("");
   const [file, setFile] = useState<File | null>(null);
 

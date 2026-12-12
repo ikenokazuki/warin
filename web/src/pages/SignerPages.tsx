@@ -3,6 +3,7 @@ import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import { Link, useLoaderData, useNavigate, useParams } from "react-router";
 import { PdfDocumentPreview } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
+import { localDateIso } from "../lib/dates.ts";
 import {
   isStampLikeFieldType,
   renderClientStampPreviewSvg,
@@ -73,7 +74,7 @@ function SignerStepBar({ active }: { active: 1 | 2 | 3 }) {
 }
 
 function buildInitialOwnFields(info: SignerInviteInfo): UiStampField[] {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = localDateIso();
   return (info.stampFields ?? [])
     .filter((f) => f.signer_id === info.signerId && f.signer_status !== "SIGNED")
     .map((f) => {
