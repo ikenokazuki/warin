@@ -24,6 +24,7 @@ if (!buildResult.success) {
 
 // Copy local CSS & local pdf.js worker (zero external CDN dependencies)
 copyFileSync(join(ROOT, "web/src/styles/app.css"), join(ASSETS_DIR, "app.css"));
+copyFileSync(join(ROOT, "web/src/favicon.svg"), join(ASSETS_DIR, "favicon.svg"));
 copyFileSync(
   join(ROOT, "node_modules/pdfjs-dist/build/pdf.worker.min.mjs"),
   join(ASSETS_DIR, "pdf.worker.min.mjs")
@@ -45,6 +46,7 @@ writeFileSync(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>自己所有型電子契約インフラ | Japanese Self-Hosted Contract</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body>
