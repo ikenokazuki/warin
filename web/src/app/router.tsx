@@ -43,6 +43,8 @@ export const router = createBrowserRouter([
     loader: async () => {
       const sys = await apiFetch<{ initialized: boolean }>("/system/status");
       if (!sys.initialized) throw redirect("/setup");
+      // Re-login with a live session (asked for before sensitive changes) needs that session's CSRF token.
+      await refreshAuthCsrf();
       return null;
     },
     Component: LoginPage,

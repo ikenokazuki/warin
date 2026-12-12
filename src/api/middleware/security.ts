@@ -145,7 +145,6 @@ export function csrfAndOriginMiddleware(config: AppRuntimeConfig): MiddlewareHan
       const path = c.req.path;
       const isTokenOrPreSessionRoute =
         path.startsWith("/api/v1/sign/") ||
-        path.startsWith("/api/v1/auth/login/") ||
         path === "/api/v1/setup/initialize";
       const session = c.get("session");
       if (session && !isTokenOrPreSessionRoute) {
