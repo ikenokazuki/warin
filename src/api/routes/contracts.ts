@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { issueSignatureInvite } from "../../auth/invitations.ts";
+import { requireRecentReauth } from "../../auth/sessions.ts";
 import { assertContractTransition, assertDraftMutable, type ContractStatus } from "../../contracts/state-machine.ts";
 import {
   addContractSigner,
@@ -490,6 +491,8 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.post("/:id/signers/:signerId/passkeys/reset", (c) => {
     const session = requireSession(c, ["owner", "admin"]);
+    // A reset lets a new passkey sign as this counterparty: gate it like other high-risk operations.
+    requireRecentReauth(session);
     const res = resetSignerPasskeys(toWorkflowDeps(services), {
       tenantId: session.tenantId,
       contractId: c.req.param("id"),

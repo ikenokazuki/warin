@@ -169,6 +169,27 @@ describe("Passkey reuse per counterparty email within a tenant", () => {
     }
   });
 
+  test("reset requires recent re-authentication", async () => {
+    const env = await createTestEnv("passkey-reset-reauth");
+    try {
+      const a = await createFrozenContract(env, { parties: [satoA] });
+      await registerSignerPasskey(env, a.signers[0]!.inviteToken);
+      const owner = sessionFor(env, a.tenantId, a.ownerUserId);
+      env.db
+        .query("UPDATE sessions SET last_reauth_at = ?1")
+        .run(new Date(Date.now() - 60 * 60 * 1000).toISOString());
+      const res = await callApi(env.app, `/contracts/${a.contractId}/signers/${a.signers[0]!.contractSignerId}/passkeys/reset`, {
+        session: owner,
+        body: {},
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("REAUTH_REQUIRED");
+      expect(await hasPasskey(env, a.signers[0]!.inviteToken)).toBe(true);
+    } finally {
+      env.close();
+    }
+  });
+
   test("reset invalidates a pending intent", async () => {
     const env = await createTestEnv("passkey-reset-pending");
     try {

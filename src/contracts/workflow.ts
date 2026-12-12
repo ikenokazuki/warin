@@ -716,6 +716,9 @@ export function declareSignerIdentityAndReview(
   const signer = deps.db
     .query("SELECT signer_status FROM contract_signers WHERE id = ?1")
     .get(invite.contractSignerId) as { signer_status: SignerStatus };
+  // The passkey-signed intent carries the declared identity; it must not drift after consent.
+  if (signer.signer_status === "SIGNED") throw new Error("SIGNER_ALREADY_SIGNED");
+  if (signer.signer_status === "INTENT_CONFIRMED") throw new Error("SIGNER_INTENT_ALREADY_CONFIRMED");
 
   const nowIso = new Date().toISOString();
   const tx = deps.db.transaction(() => {
@@ -1142,6 +1145,11 @@ export async function createSigningIntentChallenge(
   opts: { inviteToken: string }
 ) {
   const invite = lookupActiveInvite(deps.db, opts.inviteToken);
+  const signerState = deps.db
+    .query("SELECT signer_status FROM contract_signers WHERE id = ?1")
+    .get(invite.contractSignerId) as { signer_status: SignerStatus } | null;
+  // A confirmed intent stays usable for /complete; a new one would prompt for the passkey and then fail.
+  if (signerState?.signer_status === "INTENT_CONFIRMED") throw new Error("SIGNER_INTENT_ALREADY_CONFIRMED");
   const contract = deps.db
     .query("SELECT current_version FROM contracts WHERE id = ?1")
     .get(invite.contractId) as { current_version: number };

@@ -58,6 +58,17 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
     if (!info) throw new HttpError(404, "SIGNER_NOT_FOUND", "Invitation target not found");
 
     const hasPasskey = listActiveSignerGroupCredentials(services.db, invite.signerIdentityId).length > 0;
+    // Lets a signer whose /complete was refused (e.g. an earlier signer had not signed yet) finish later.
+    const pending =
+      info["signer_status"] === "INTENT_CONFIRMED"
+        ? (services.db
+            .query(
+              `SELECT id FROM signature_intents
+               WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL AND consumed_at IS NULL
+               ORDER BY confirmed_at DESC LIMIT 1`
+            )
+            .get(invite.contractSignerId) as { id: string } | null)
+        : null;
 
     const stampFields = services.db
       .query(
@@ -90,6 +101,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       declaredOrganization: info["declared_organization"],
       declaredTitle: info["declared_title"],
       hasPasskey,
+      pendingIntentId: pending?.id ?? null,
       stampFields,
       expiresAt: invite.expiresAt,
       notice:

@@ -803,6 +803,46 @@ function CopyableText({ text, name }: { text: string; name: string }) {
   );
 }
 
+/** Signing intents carry the issuer's email; installs set up without one register it here before inviting. */
+function IssuerEmailForm({ onSaved }: { onSaved: () => void }) {
+  const [email, setEmail] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    setBusy(true);
+    try {
+      await apiFetch("/auth/me/email", { method: "PUT", body: JSON.stringify({ email }) });
+      onSaved();
+    } catch (e2) {
+      const msg = e2 instanceof Error ? e2.message : "";
+      setErr(
+        msg.includes("REAUTH_REQUIRED")
+          ? "安全のため、ログインし直してから登録してください（ログインから 5 分以内に限り登録できます）。"
+          : msg || "メールアドレスを登録できませんでした"
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="card notice" onSubmit={(e) => void save(e)}>
+      <p style={{ marginTop: 0 }}>
+        署名を依頼する前に、発行者（あなた）のメールアドレスを登録してください。署名者がパスキーで同意する内容に含まれます。
+      </p>
+      {err && <div className="notice notice-error">{err}</div>}
+      <label>
+        発行者のメールアドレス
+        <input type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+      </label>
+      <button type="submit" className="btn btn-primary" disabled={busy}>
+        {busy ? "登録中..." : "登録する"}
+      </button>
+    </form>
+  );
+}
+
 /** Issuer-side recovery: revokes every passkey of the signer's email after a native modal confirmation. */
 function PasskeyResetButton({ contractId, signerId, signerName }: { contractId: string; signerId: string; signerName: string }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -821,7 +861,12 @@ function PasskeyResetButton({ contractId, signerId, signerName }: { contractId: 
       );
       setResult(`パスキーを再設定しました（失効 ${res.revokedCredentialIds.length} 件）`);
     } catch (e2) {
-      setResult(e2 instanceof Error ? e2.message : "パスキーの再設定に失敗しました");
+      const msg = e2 instanceof Error ? e2.message : "";
+      setResult(
+        msg.includes("REAUTH_REQUIRED")
+          ? "安全のため、ログインし直してから再設定してください（ログインから 5 分以内に限り再設定できます）。"
+          : msg || "パスキーの再設定に失敗しました"
+      );
     }
   };
   return (
@@ -1006,6 +1051,10 @@ export function ContractDetailPage() {
           </div>
         )}
       </div>
+
+      {data.user && !data.user.emailNormalized && contract.status !== "SIGNED" && contract.status !== "CANCELLED" && (
+        <IssuerEmailForm onSaved={() => revalidator.revalidate()} />
+      )}
 
       {contract.status !== "SIGNED" && contract.status !== "CANCELLED" && nextSigner && (
         <div className="card" style={{ borderColor: "var(--primary)", borderWidth: 2 }}>

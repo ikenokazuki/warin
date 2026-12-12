@@ -7,6 +7,7 @@ import type {
 import { z } from "zod";
 import {
   createSession,
+  requireRecentReauth,
   revokeSessionById,
   rotateSession,
 } from "../../auth/sessions.ts";
@@ -53,6 +54,36 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
       },
       csrfToken: session.csrfSecret,
     });
+  });
+
+  // Signing intents need the issuer's email; installs set up before it was required can add it here.
+  r.put("/me/email", async (c) => {
+    const session = requireSession(c);
+    requireRecentReauth(session);
+    const { email } = z
+      .object({ email: z.string().trim().toLowerCase().email().max(254) })
+      .parse(await c.req.json());
+    const taken = services.db
+      .query("SELECT 1 FROM users WHERE tenant_id = ?1 AND email_normalized = ?2 AND id <> ?3")
+      .get(session.tenantId, email, session.userId);
+    if (taken) throw new HttpError(409, "USER_EMAIL_ALREADY_USED", "Another user already has this email");
+    const before = services.db
+      .query("SELECT email_normalized FROM users WHERE id = ?1")
+      .get(session.userId) as { email_normalized: string | null } | null;
+    services.db
+      .query("UPDATE users SET email_normalized = ?1, updated_at = ?2 WHERE id = ?3")
+      .run(email, new Date().toISOString(), session.userId);
+    appendAuditEvent(services.db, {
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorRole: session.role,
+      authMethod: session.authMethod,
+      eventType: "USER_EMAIL_UPDATED",
+      objectType: "user",
+      objectId: session.userId,
+      metadata: { previousEmail: before?.email_normalized ?? null, email },
+    });
+    return c.json({ emailNormalized: email });
   });
 
   r.post("/webauthn/register/options", async (c) => {
