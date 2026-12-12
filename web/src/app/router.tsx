@@ -1,0 +1,152 @@
+import React from "react";
+import { createBrowserRouter, redirect } from "react-router";
+import { AppLayout, RouteErrorBoundary } from "../components/Layout.tsx";
+import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
+import {
+  AdminKeysPage,
+  AuditLogPage,
+  CompletionCertificatePage,
+  SearchPage,
+  VerifyPage,
+} from "../pages/ComplianceAndAdminPages.tsx";
+import {
+  ContractCreatePage,
+  ContractDetailPage,
+  ContractEditorPage,
+  DashboardPage,
+} from "../pages/ContractPages.tsx";
+import { LoginPage, SetupPage } from "../pages/SetupAndAuthPages.tsx";
+import {
+  SignerAuthenticatePage,
+  SignerCompletedPage,
+  SignerLandingPage,
+} from "../pages/SignerPages.tsx";
+
+async function requireSessionOrRedirect() {
+  const sys = await apiFetch<{ initialized: boolean }>("/system/status");
+  if (!sys.initialized) throw redirect("/setup");
+  const auth = await refreshAuthCsrf();
+  if (!auth.authenticated) throw redirect("/login");
+  return auth;
+}
+
+export const router = createBrowserRouter([
+  {
+    path: "/setup",
+    ErrorBoundary: RouteErrorBoundary,
+    loader: async () => apiFetch("/system/status"),
+    Component: SetupPage,
+  },
+  {
+    path: "/login",
+    ErrorBoundary: RouteErrorBoundary,
+    loader: async () => {
+      const sys = await apiFetch<{ initialized: boolean }>("/system/status");
+      if (!sys.initialized) throw redirect("/setup");
+      return null;
+    },
+    Component: LoginPage,
+  },
+  {
+    path: "/sign/:token",
+    ErrorBoundary: RouteErrorBoundary,
+    loader: async ({ params }) => apiFetch(`/sign/${params["token"]}`),
+    Component: SignerLandingPage,
+  },
+  {
+    path: "/sign/:token/auth",
+    ErrorBoundary: RouteErrorBoundary,
+    loader: async ({ params }) => apiFetch(`/sign/${params["token"]}`),
+    Component: SignerAuthenticatePage,
+  },
+  {
+    path: "/sign/:token/completed",
+    ErrorBoundary: RouteErrorBoundary,
+    Component: SignerCompletedPage,
+  },
+  {
+    path: "/",
+    Component: AppLayout,
+    ErrorBoundary: RouteErrorBoundary,
+    children: [
+      {
+        index: true,
+        loader: async () => {
+          await requireSessionOrRedirect();
+          return apiFetch("/contracts");
+        },
+        Component: DashboardPage,
+      },
+      {
+        path: "contracts/new",
+        loader: async () => requireSessionOrRedirect(),
+        Component: ContractCreatePage,
+      },
+      {
+        path: "contracts/:id/edit",
+        loader: async ({ params }) => {
+          await requireSessionOrRedirect();
+          return apiFetch(`/contracts/${params["id"]}`);
+        },
+        Component: ContractEditorPage,
+      },
+      {
+        path: "contracts/:id",
+        loader: async ({ params }) => {
+          await requireSessionOrRedirect();
+          const [detail, stages] = await Promise.all([
+            apiFetch(`/contracts/${params["id"]}`),
+            apiFetch(`/contracts/${params["id"]}/stages`),
+          ]);
+          return { detail, stages };
+        },
+        Component: ContractDetailPage,
+      },
+      {
+        path: "contracts/:id/certificate",
+        loader: async ({ params }) => {
+          await requireSessionOrRedirect();
+          const [cert, history] = await Promise.all([
+            apiFetch(`/contracts/${params["id"]}/completion-certificate?format=json`),
+            apiFetch(`/contracts/${params["id"]}/completion-certificate?format=history`),
+          ]);
+          return { contractId: params["id"], cert, history };
+        },
+        Component: CompletionCertificatePage,
+      },
+      {
+        path: "search",
+        loader: async () => {
+          await requireSessionOrRedirect();
+          return apiFetch("/contracts");
+        },
+        Component: SearchPage,
+      },
+      {
+        path: "audit",
+        loader: async () => {
+          await requireSessionOrRedirect();
+          return apiFetch("/audit/events");
+        },
+        Component: AuditLogPage,
+      },
+      {
+        path: "admin/keys",
+        loader: async () => {
+          await requireSessionOrRedirect();
+          const [settings, tsa] = await Promise.all([
+            apiFetch("/settings"),
+            apiFetch("/settings/timestamp"),
+          ]);
+          return { settings, tsa };
+        },
+        Component: AdminKeysPage,
+      },
+      {
+        path: "verify",
+        loader: async () => requireSessionOrRedirect(),
+        Component: VerifyPage,
+      },
+    ],
+  },
+]);

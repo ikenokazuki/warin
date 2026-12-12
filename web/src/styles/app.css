@@ -1,0 +1,364 @@
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-alt: #f8fafc;
+  --border: #d5dce6;
+  --text: #182230;
+  --text-muted: #526074;
+  --primary: #1d4e89;
+  --primary-hover: #163d6c;
+  --danger: #b42318;
+  --hanko: #c82828;
+  --success: #067647;
+  --warn: #b54708;
+  --radius: 8px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+.topbar {
+  background: #0f294a;
+  color: #ffffff;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.topbar-brand {
+  font-weight: 700;
+  font-size: 16px;
+  color: #ffffff;
+}
+
+.topbar-nav {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.topbar-nav a {
+  color: #d9e6f5;
+  font-size: 14px;
+}
+
+.container {
+  max-width: 1200px;
+  margin: 24px auto;
+  padding: 0 16px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  margin-bottom: 16px;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.btn-primary:hover {
+  background: var(--primary-hover);
+}
+
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.btn-danger:disabled,
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-hanko {
+  background: var(--hanko);
+  border-color: var(--hanko);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.btn-hanko:hover:not(:disabled) {
+  background: #a51f1f;
+  border-color: #a51f1f;
+}
+
+label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 4px;
+  color: var(--text-muted);
+}
+
+input, select, textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 14px;
+  background: #ffffff;
+  margin-bottom: 12px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+th, td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+th {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #e6eef8;
+  color: var(--primary);
+}
+
+.badge-valid {
+  background: #dcfae6;
+  color: var(--success);
+}
+
+.badge-invalid {
+  background: #fee4e2;
+  color: var(--danger);
+}
+
+.badge-indeterminate {
+  background: #fef0c7;
+  color: var(--warn);
+}
+
+.notice {
+  padding: 12px 14px;
+  border-radius: 6px;
+  border-left: 4px solid var(--primary);
+  background: #eff5fc;
+  font-size: 13px;
+  margin-bottom: 14px;
+}
+
+.notice-warn {
+  border-left-color: var(--warn);
+  background: #fffaeb;
+}
+
+.notice-error {
+  border-left-color: var(--danger);
+  background: #fef3f2;
+  color: var(--danger);
+}
+
+/* CloudSign-style 3-pane PDF Stamp Editor */
+.editor-shell {
+  display: grid;
+  grid-template-columns: 230px 1fr 270px;
+  gap: 12px;
+  min-height: 75vh;
+}
+
+@media (max-width: 960px) {
+  .editor-shell {
+    grid-template-columns: 1fr;
+  }
+}
+
+.editor-pane {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+}
+
+.pdf-stage-wrap {
+  background: #dde3ec;
+  border-radius: var(--radius);
+  padding: 16px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pdf-page-box {
+  position: relative;
+  background: #ffffff;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  touch-action: none;
+  user-select: none;
+}
+
+.stamp-overlay {
+  position: absolute;
+  cursor: move;
+  border: 1.5px dashed transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stamp-overlay.selected {
+  border-color: var(--primary);
+  background: rgba(29, 78, 137, 0.08);
+}
+
+.resize-handle {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--primary);
+  cursor: nwse-resize;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.signer-stage-grid {
+  display: grid;
+  grid-template-columns: 1fr 340px;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .signer-stage-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.stamp-slot-editor {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.72);
+  pointer-events: none;
+  overflow: hidden;
+  gap: 2px;
+}
+
+.stamp-slot-pending {
+  position: absolute;
+  cursor: pointer;
+  border: 2px dashed var(--hanko);
+  border-radius: 6px;
+  background: rgba(200, 40, 40, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2px;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+
+.stamp-slot-pending:hover {
+  background: rgba(200, 40, 40, 0.16);
+  transform: scale(1.03);
+}
+
+.stamp-slot-pending.active {
+  border-style: solid;
+  box-shadow: 0 0 0 3px rgba(200, 40, 40, 0.28);
+  background: rgba(200, 40, 40, 0.14);
+}
+
+@keyframes stamp-press {
+  0% {
+    transform: scale(1.45);
+    opacity: 0.25;
+  }
+  70% {
+    transform: scale(0.95);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.stamp-just-pressed {
+  animation: stamp-press 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}

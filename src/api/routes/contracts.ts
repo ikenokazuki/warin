@@ -1,0 +1,808 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { issueSignatureInvite } from "../../auth/invitations.ts";
+import { assertContractTransition, assertDraftMutable, type ContractStatus } from "../../contracts/state-machine.ts";
+import {
+  addContractSigner,
+  createDraftContract,
+  exportContractsBulkZip,
+  exportContractsCsv,
+  prepareAndFreezeContract,
+  saveStampFields,
+  searchContracts,
+  uploadContractPdf,
+  type ContractSearchQuery,
+  type WorkflowDeps,
+} from "../../contracts/workflow.ts";
+import { appendAuditEvent } from "../../evidence/audit-chain.ts";
+import { issueCompletionCertificate } from "../../evidence/completion-certificate.ts";
+import { verifyEvidencePackageOffline } from "../../evidence/verifier.ts";
+import { sanitizeSvg } from "../../pdf/stamps.ts";
+import { formatContentDisposition, HttpError, requireSession } from "../middleware/security.ts";
+import type { ApiServices, HonoAppEnv } from "../types.ts";
+
+function toWorkflowDeps(services: ApiServices): WorkflowDeps {
+  return {
+    db: services.db,
+    blobStore: services.blobStore,
+    signerClient: services.signerClient,
+    dataMwk32: services.dataMwk32,
+    rpId: services.config.rpId,
+    expectedOrigin: services.config.expectedOrigin,
+    rpName: services.config.rpName,
+  };
+}
+
+function parseSearchParams(
+  tenantId: string,
+  q: Record<string, string | undefined>
+): ContractSearchQuery {
+  return {
+    tenantId,
+    combinator: q["combinator"] === "OR" ? "OR" : "AND",
+    ...(q["dateFrom"] ? { dateFrom: q["dateFrom"] } : {}),
+    ...(q["dateTo"] ? { dateTo: q["dateTo"] } : {}),
+    ...(q["amountMin"] !== undefined && q["amountMin"] !== ""
+      ? { amountMin: Number(q["amountMin"]) }
+      : {}),
+    ...(q["amountMax"] !== undefined && q["amountMax"] !== ""
+      ? { amountMax: Number(q["amountMax"]) }
+      : {}),
+    ...(q["counterpartyName"] ? { counterpartyName: q["counterpartyName"] } : {}),
+    ...(q["contractNumber"] ? { contractNumber: q["contractNumber"] } : {}),
+    ...(q["contractType"] ? { contractType: q["contractType"] } : {}),
+    ...(q["title"] ? { title: q["title"] } : {}),
+    ...(q["status"] ? { status: q["status"] as ContractStatus } : {}),
+    ...(q["limit"] ? { limit: Number(q["limit"]) } : {}),
+    ...(q["offset"] ? { offset: Number(q["offset"]) } : {}),
+  };
+}
+
+export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
+  const r = new Hono<HonoAppEnv>();
+
+  r.get("/", (c) => {
+    const session = requireSession(c);
+    const query = parseSearchParams(session.tenantId, c.req.query());
+    return c.json(searchContracts(services.db, query));
+  });
+
+  r.get("/export/csv", (c) => {
+    const session = requireSession(c);
+    const query = parseSearchParams(session.tenantId, c.req.query());
+    const { items } = searchContracts(services.db, { ...query, limit: 200, offset: 0 });
+    const csv = exportContractsCsv(items);
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="contracts-export.csv"',
+      },
+    });
+  });
+
+  r.get("/export/zip", (c) => {
+    const session = requireSession(c);
+    const query = parseSearchParams(session.tenantId, c.req.query());
+    const zipBytes = exportContractsBulkZip(services.db, services.blobStore, query);
+    return new Response(zipBytes.slice().buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": 'attachment; filename="contracts-bulk-evidence.zip"',
+      },
+    });
+  });
+
+  r.post("/", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const body = z
+      .object({
+        title: z.string().min(1).max(200),
+        contractNumber: z.string().max(100).optional(),
+        contractType: z.string().max(64).optional(),
+        counterpartyName: z.string().min(1).max(200),
+        transactionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        amountMinor: z.number().int().nullable().optional(),
+        currency: z.string().max(8).optional(),
+        supersedesContractId: z.string().nullable().optional(),
+        correctionReason: z.string().max(500).nullable().optional(),
+      })
+      .parse(await c.req.json());
+
+    const res = createDraftContract(toWorkflowDeps(services), {
+      tenantId: session.tenantId,
+      createdByUserId: session.userId,
+      actorRole: session.role,
+      title: body.title,
+      ...(body.contractNumber !== undefined ? { contractNumber: body.contractNumber } : {}),
+      ...(body.contractType !== undefined ? { contractType: body.contractType } : {}),
+      counterpartyName: body.counterpartyName,
+      transactionDate: body.transactionDate,
+      ...(body.amountMinor !== undefined ? { amountMinor: body.amountMinor } : {}),
+      ...(body.currency !== undefined ? { currency: body.currency } : {}),
+      ...(body.supersedesContractId !== undefined
+        ? { supersedesContractId: body.supersedesContractId }
+        : {}),
+      ...(body.correctionReason !== undefined ? { correctionReason: body.correctionReason } : {}),
+    });
+    return c.json(res, 201);
+  });
+
+  r.get("/:id", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const contract = services.db
+      .query("SELECT * FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as Record<string, unknown> | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    const documents = services.db
+      .query(
+        "SELECT id, version, original_filename, size_bytes, sha256, is_frozen, frozen_pdf_sha256, stamps_config_sha256, created_at FROM contract_documents WHERE contract_id = ?1 ORDER BY version ASC"
+      )
+      .all(id);
+    const signers = services.db
+      .query(
+        `SELECT cs.*, si.display_name, si.organization_name, si.title AS identity_title,
+                si.email_normalized, si.identity_assurance_method, si.identity_assurance_note
+         FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
+         WHERE cs.contract_id = ?1 ORDER BY cs.sequence ASC`
+      )
+      .all(id);
+    const stampFields = services.db
+      .query(
+        "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2"
+      )
+      .all(id, contract["current_version"] as number);
+    const pdfSignatures = services.db
+      .query(
+        "SELECT id, pdf_revision, signature_type, algorithm, certificate_fingerprint, signed_pdf_sha256, validation_status, created_at FROM pdf_signatures WHERE contract_id = ?1 ORDER BY pdf_revision ASC"
+      )
+      .all(id);
+    const certificates = services.db
+      .query(
+        "SELECT id, certificate_version, canonical_payload_sha256, certificate_pdf_sha256, issued_at, supersedes_certificate_id, issue_reason FROM agreement_completion_certificates WHERE contract_id = ?1 ORDER BY certificate_version DESC"
+      )
+      .all(id);
+    const evidence = services.db
+      .query(
+        "SELECT id, document_version, pdf_sha256, manifest_sha256, pqc_algorithm, pqc_key_id, pqc_key_version, created_at FROM evidence_packages WHERE contract_id = ?1 ORDER BY document_version DESC LIMIT 1"
+      )
+      .get(id);
+    const timestamps = services.db
+      .query(
+        "SELECT id, provider_id, status, gen_time, validation_result, failure_code, attempt_count, created_at FROM timestamp_receipts WHERE contract_id = ?1 ORDER BY created_at DESC"
+      )
+      .all(id);
+
+    return c.json({
+      contract,
+      documents,
+      signers,
+      stampFields,
+      pdfSignatures,
+      certificates,
+      evidence,
+      timestamps,
+    });
+  });
+
+  r.patch("/:id", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    const row = services.db
+      .query("SELECT status FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { status: ContractStatus } | null;
+    if (!row) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    assertDraftMutable(row.status);
+
+    const body = z
+      .object({
+        title: z.string().min(1).max(200).optional(),
+        contractNumber: z.string().max(100).optional(),
+        counterpartyName: z.string().min(1).max(200).optional(),
+        transactionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        amountMinor: z.number().int().nullable().optional(),
+      })
+      .parse(await c.req.json());
+
+    const nowIso = new Date().toISOString();
+    services.db
+      .query(
+        `UPDATE contracts SET
+          title = COALESCE(?1, title),
+          contract_number = COALESCE(?2, contract_number),
+          counterparty_name = COALESCE(?3, counterparty_name),
+          transaction_date = COALESCE(?4, transaction_date),
+          amount_minor = CASE WHEN ?5 = 1 THEN ?6 ELSE amount_minor END,
+          updated_at = ?7
+         WHERE id = ?8`
+      )
+      .run(
+        body.title ?? null,
+        body.contractNumber ?? null,
+        body.counterpartyName ?? null,
+        body.transactionDate ?? null,
+        body.amountMinor !== undefined ? 1 : 0,
+        body.amountMinor ?? null,
+        nowIso,
+        id
+      );
+
+    return c.json({ ok: true });
+  });
+
+  r.post("/:id/documents", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    const contentType = c.req.header("content-type") ?? "";
+    let filename = "contract.pdf";
+    let pdfBytes: Uint8Array;
+
+    if (contentType.includes("multipart/form-data")) {
+      const form = await c.req.formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) {
+        throw new HttpError(400, "MISSING_FILE", "PDF file is required");
+      }
+      filename = file.name || "contract.pdf";
+      pdfBytes = new Uint8Array(await file.arrayBuffer());
+    } else {
+      const body = z
+        .object({
+          filename: z.string().min(1).max(255),
+          pdfBase64: z.string().min(1),
+        })
+        .parse(await c.req.json());
+      filename = body.filename;
+      pdfBytes = new Uint8Array(Buffer.from(body.pdfBase64, "base64"));
+    }
+
+    const res = uploadContractPdf(toWorkflowDeps(services), {
+      tenantId: session.tenantId,
+      contractId: id,
+      actorUserId: session.userId,
+      actorRole: session.role,
+      filename,
+      pdfBytes,
+    });
+    return c.json(res, 201);
+  });
+
+  r.get("/:id/documents/:version", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const version = Number(c.req.param("version"));
+    const contract = services.db
+      .query("SELECT tenant_id, status FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { tenant_id: string; status: string } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    // If signed PDF revision exists, return latest signed PDF; else frozen or draft PDF
+    const signed = services.db
+      .query(
+        "SELECT * FROM pdf_signatures WHERE contract_id = ?1 AND document_version = ?2 ORDER BY pdf_revision DESC LIMIT 1"
+      )
+      .get(id, version) as {
+      signed_pdf_sha256: string;
+      signed_pdf_storage_key: string;
+      signed_pdf_wrapped_dek_json: string;
+    } | null;
+
+    const docRow = services.db
+      .query("SELECT * FROM contract_documents WHERE contract_id = ?1 AND version = ?2")
+      .get(id, version) as {
+      original_filename: string;
+      sha256: string;
+      storage_key: string;
+      wrapped_dek_json: string;
+      encryption_key_version: number;
+      is_frozen: number;
+      frozen_pdf_sha256: string | null;
+      frozen_storage_key: string | null;
+      frozen_wrapped_dek_json: string | null;
+    } | null;
+    if (!docRow) throw new HttpError(404, "DOCUMENT_NOT_FOUND", "Document version not found");
+
+    let pdfBytes: Uint8Array;
+    if (signed) {
+      pdfBytes = services.blobStore.getBlob(
+        signed.signed_pdf_storage_key,
+        signed.signed_pdf_wrapped_dek_json,
+        { tenantId: session.tenantId, objectId: id, version, contentType: "application/pdf" },
+        signed.signed_pdf_sha256
+      );
+    } else if (docRow.is_frozen && docRow.frozen_storage_key && docRow.frozen_wrapped_dek_json) {
+      pdfBytes = services.blobStore.getBlob(
+        docRow.frozen_storage_key,
+        docRow.frozen_wrapped_dek_json,
+        { tenantId: session.tenantId, objectId: id, version, contentType: "application/pdf-frozen" },
+        docRow.frozen_pdf_sha256 ?? undefined,
+        docRow.encryption_key_version
+      );
+    } else {
+      pdfBytes = services.blobStore.getBlob(
+        docRow.storage_key,
+        docRow.wrapped_dek_json,
+        { tenantId: session.tenantId, objectId: id, version, contentType: "application/pdf" },
+        docRow.sha256,
+        docRow.encryption_key_version
+      );
+    }
+
+    return new Response(pdfBytes.slice().buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": formatContentDisposition("inline", docRow.original_filename),
+      },
+    });
+  });
+
+  r.post("/:id/stamps", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    const body = z
+      .object({
+        fields: z.array(
+          z.object({
+            fieldId: z.string().min(1),
+            pageIndex: z.number().int().min(0),
+            fieldType: z.enum([
+              "personal_round",
+              "company_round",
+              "company_square",
+              "date_stamp",
+              "title_stamp",
+              "handwritten_signature",
+              "custom_image",
+              "text",
+              "date",
+              "checkbox",
+            ]),
+            signerId: z.string().min(1),
+            xNorm: z.number().min(0).max(1),
+            yNorm: z.number().min(0).max(1),
+            widthNorm: z.number().gt(0).max(1),
+            heightNorm: z.number().gt(0).max(1),
+            rotationDeg: z.number().min(-360).max(360).default(0),
+            appearanceConfig: z.record(z.string(), z.unknown()).default({}),
+          })
+        ),
+      })
+      .parse(await c.req.json());
+
+    // Sanitize any custom SVG if provided
+    const cleanedFields = body.fields.map((f) => {
+      const cfg = { ...f.appearanceConfig };
+      if (typeof cfg["customSvg"] === "string") {
+        cfg["customSvg"] = sanitizeSvg(cfg["customSvg"]);
+      }
+      return {
+        ...f,
+        appearanceConfig: cfg,
+      };
+    });
+
+    saveStampFields(toWorkflowDeps(services), {
+      tenantId: session.tenantId,
+      contractId: id,
+      fields: cleanedFields,
+    });
+    return c.json({ ok: true, count: cleanedFields.length });
+  });
+
+  r.post("/:id/signers", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    const body = z
+      .object({
+        sequence: z.number().int().positive(),
+        roleLabel: z.string().min(1).max(64).default("Signer"),
+        displayName: z.string().min(1).max(120),
+        organizationName: z.string().max(120).default(""),
+        title: z.string().max(120).optional(),
+        emailNormalized: z.string().email().max(255).optional(),
+        identityAssuranceMethod: z.string().min(1).max(64),
+        identityAssuranceNote: z.string().max(500).default(""),
+      })
+      .parse(await c.req.json());
+
+    const res = addContractSigner(toWorkflowDeps(services), {
+      tenantId: session.tenantId,
+      contractId: id,
+      sequence: body.sequence,
+      roleLabel: body.roleLabel,
+      displayName: body.displayName,
+      organizationName: body.organizationName,
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      ...(body.emailNormalized !== undefined ? { emailNormalized: body.emailNormalized } : {}),
+      identityAssuranceMethod: body.identityAssuranceMethod,
+      identityAssuranceNote: body.identityAssuranceNote,
+      checkedByUserId: session.userId,
+    });
+    return c.json(res, 201);
+  });
+
+  r.delete("/:id/signers/:signerId", (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const contractId = c.req.param("id");
+    const signerId = c.req.param("signerId");
+
+    const contract = services.db
+      .query("SELECT status, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(contractId, session.tenantId) as {
+      status: ContractStatus;
+      current_version: number;
+    } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    assertDraftMutable(contract.status);
+
+    const signer = services.db
+      .query("SELECT id FROM contract_signers WHERE id = ?1 AND contract_id = ?2")
+      .get(signerId, contractId) as { id: string } | null;
+    if (!signer) throw new HttpError(404, "SIGNER_NOT_FOUND", "Signer not found");
+
+    const tx = services.db.transaction(() => {
+      services.db
+        .query(
+          "DELETE FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2 AND signer_id = ?3 AND frozen_at IS NULL"
+        )
+        .run(contractId, contract.current_version, signerId);
+      services.db
+        .query("DELETE FROM contract_signers WHERE id = ?1 AND contract_id = ?2")
+        .run(signerId, contractId);
+    });
+    tx();
+
+    return c.json({ ok: true });
+  });
+
+  r.post("/:id/prepare", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    const res = await prepareAndFreezeContract(toWorkflowDeps(services), {
+      tenantId: session.tenantId,
+      contractId: id,
+      actorUserId: session.userId,
+      actorRole: session.role,
+    });
+    return c.json(res);
+  });
+
+  r.post("/:id/invites", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const contractId = c.req.param("id");
+    const body = z
+      .object({
+        contractSignerId: z.string().min(1),
+        deliveryChannel: z.string().max(32).default("link"),
+        deliveryTarget: z.string().max(255).default(""),
+      })
+      .parse(await c.req.json());
+
+    const signer = services.db
+      .query(
+        `SELECT cs.id, c.tenant_id, c.status, c.current_version, cd.frozen_pdf_sha256
+         FROM contract_signers cs
+         JOIN contracts c ON c.id = cs.contract_id
+         LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
+         WHERE cs.id = ?1 AND c.id = ?2 AND c.tenant_id = ?3`
+      )
+      .get(body.contractSignerId, contractId, session.tenantId) as {
+      id: string;
+      status: string;
+      current_version: number;
+      frozen_pdf_sha256: string | null;
+    } | null;
+
+    if (!signer) throw new HttpError(404, "SIGNER_NOT_FOUND", "Signer not found");
+    if (signer.status === "DRAFT") {
+      throw new HttpError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
+    }
+
+    const issued = issueSignatureInvite(services.db, {
+      contractSignerId: signer.id,
+      deliveryChannel: body.deliveryChannel,
+      deliveryTarget: body.deliveryTarget,
+    });
+
+    appendAuditEvent(services.db, {
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorRole: session.role,
+      authMethod: session.authMethod,
+      eventType: "INVITATION_ISSUED",
+      objectType: "signature_invite",
+      objectId: issued.inviteId,
+      documentVersion: signer.current_version,
+      documentSha256: signer.frozen_pdf_sha256,
+      metadata: {
+        contractSignerId: signer.id,
+        deliveryChannel: body.deliveryChannel,
+        expiresAt: issued.expiresAt,
+      },
+    });
+
+    return c.json(
+      {
+        inviteId: issued.inviteId,
+        token: issued.rawToken,
+        signUrl: `${services.config.expectedOrigin}/sign/${issued.rawToken}`,
+        expiresAt: issued.expiresAt,
+      },
+      201
+    );
+  });
+
+  r.post("/:id/cancel", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    const body = z
+      .object({ reason: z.string().min(1).max(300).default("cancelled by operator") })
+      .parse(await c.req.json().catch(() => ({})));
+
+    const contract = services.db
+      .query("SELECT status, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { status: ContractStatus; current_version: number } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    assertContractTransition(contract.status, "CANCELLED");
+    const nowIso = new Date().toISOString();
+    services.db.query("UPDATE contracts SET status = 'CANCELLED', updated_at = ?1 WHERE id = ?2").run(
+      nowIso,
+      id
+    );
+
+    appendAuditEvent(services.db, {
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorRole: session.role,
+      authMethod: session.authMethod,
+      eventType: "CONTRACT_CANCELLED",
+      objectType: "contract",
+      objectId: id,
+      documentVersion: contract.current_version,
+      metadata: { reason: body.reason },
+    });
+
+    return c.json({ ok: true, status: "CANCELLED" });
+  });
+
+  r.get("/:id/stages", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const contract = services.db
+      .query("SELECT id FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId);
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    const events = services.db
+      .query(
+        `SELECT sequence, id, event_type, actor_id, actor_role, auth_method, object_type, object_id,
+                document_version, document_sha256, intent_event_id, time_source, event_hash, created_at
+         FROM audit_events
+         WHERE tenant_id = ?1
+           AND (
+             (object_type = 'contract' AND object_id = ?2)
+             OR (object_type = 'contract_document' AND object_id IN (SELECT id FROM contract_documents WHERE contract_id = ?2))
+             OR (object_type = 'contract_signer' AND object_id IN (SELECT id FROM contract_signers WHERE contract_id = ?2))
+             OR (object_type = 'signature_intent' AND object_id IN (
+               SELECT si.id FROM signature_intents si
+               JOIN contract_signers cs ON cs.id = si.contract_signer_id
+               WHERE cs.contract_id = ?2
+             ))
+             OR (object_type = 'signing_operation' AND object_id IN (SELECT operation_id FROM signing_operations WHERE contract_id = ?2))
+             OR (object_type = 'completion_certificate' AND object_id IN (SELECT id FROM agreement_completion_certificates WHERE contract_id = ?2))
+             OR (object_type = 'evidence_package' AND object_id IN (SELECT id FROM evidence_packages WHERE contract_id = ?2))
+             OR (object_type = 'timestamp_receipt' AND object_id IN (SELECT id FROM timestamp_receipts WHERE contract_id = ?2))
+           )
+         ORDER BY sequence ASC`
+      )
+      .all(session.tenantId, id);
+
+    const attestations = services.db
+      .query(
+        "SELECT id, event_id, document_version, document_sha256, payload_sha256, signing_key_id, signing_key_version, signature_algorithm, verification_status, created_at FROM stage_attestations WHERE contract_id = ?1 ORDER BY created_at ASC"
+      )
+      .all(id);
+
+    return c.json({ events, attestations });
+  });
+
+  r.get("/:id/completion-certificate", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const format = c.req.query("format") ?? "json";
+    const contract = services.db
+      .query("SELECT tenant_id FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { tenant_id: string } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    const certs = services.db
+      .query(
+        "SELECT * FROM agreement_completion_certificates WHERE contract_id = ?1 ORDER BY certificate_version DESC"
+      )
+      .all(id) as Array<{
+      id: string;
+      certificate_version: number;
+      certificate_json_blob_ref: string;
+      certificate_json_wrapped_dek: string;
+      certificate_pdf_blob_ref: string;
+      certificate_pdf_wrapped_dek: string;
+      canonical_payload_sha256: string;
+      certificate_pdf_sha256: string;
+      issued_at: string;
+      supersedes_certificate_id: string | null;
+      issue_reason: string | null;
+    }>;
+
+    if (certs.length === 0) {
+      throw new HttpError(404, "CERTIFICATE_NOT_ISSUED", "Completion certificate not yet issued");
+    }
+
+    if (format === "history") {
+      return c.json({
+        history: certs.map((ct) => ({
+          id: ct.id,
+          certificateVersion: ct.certificate_version,
+          canonicalPayloadSha256: ct.canonical_payload_sha256,
+          certificatePdfSha256: ct.certificate_pdf_sha256,
+          issuedAt: ct.issued_at,
+          supersedesCertificateId: ct.supersedes_certificate_id,
+          issueReason: ct.issue_reason,
+        })),
+      });
+    }
+
+    const latest = certs[0]!;
+    if (format === "pdf") {
+      const pdfBytes = services.blobStore.getBlob(
+        latest.certificate_pdf_blob_ref,
+        latest.certificate_pdf_wrapped_dek,
+        {
+          tenantId: session.tenantId,
+          objectId: latest.id,
+          version: latest.certificate_version,
+          contentType: "application/pdf",
+        },
+        latest.certificate_pdf_sha256
+      );
+      return new Response(pdfBytes.slice().buffer, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `attachment; filename="completion-certificate-v${latest.certificate_version}.pdf"`,
+        },
+      });
+    }
+
+    const jsonBytes = services.blobStore.getBlob(
+      latest.certificate_json_blob_ref,
+      latest.certificate_json_wrapped_dek,
+      {
+        tenantId: session.tenantId,
+        objectId: latest.id,
+        version: latest.certificate_version,
+        contentType: "application/json",
+      },
+      latest.canonical_payload_sha256
+    );
+    return c.json(JSON.parse(Buffer.from(jsonBytes).toString("utf8")));
+  });
+
+  r.post("/:id/completion-certificate/issue", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    const body = z
+      .object({
+        reissue: z.boolean().optional(),
+        reason: z.string().min(1).max(300).optional(),
+      })
+      .parse(await c.req.json().catch(() => ({})));
+
+    let supersedesCertificateId: string | null = null;
+    if (body.reissue) {
+      const latest = services.db
+        .query(
+          "SELECT id FROM agreement_completion_certificates WHERE contract_id = ?1 ORDER BY certificate_version DESC LIMIT 1"
+        )
+        .get(id) as { id: string } | null;
+      if (latest) supersedesCertificateId = latest.id;
+    }
+
+    const cert = await issueCompletionCertificate(services.db, services.blobStore, {
+      contractId: id,
+      issuedByUserId: session.userId,
+      issuedByRole: session.role,
+      supersedesCertificateId,
+      issueReason: body.reason ?? null,
+    });
+    return c.json({
+      id: cert.id,
+      certificateVersion: cert.certificateVersion,
+      canonicalPayloadSha256: cert.canonicalPayloadSha256,
+      certificatePdfSha256: cert.certificatePdfSha256,
+      supersedesCertificateId: cert.canonicalPayload.supersedesCertificateId,
+    });
+  });
+
+  r.get("/:id/evidence", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const contract = services.db
+      .query("SELECT tenant_id, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { tenant_id: string; current_version: number } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    const pkg = services.db
+      .query("SELECT * FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2")
+      .get(id, contract.current_version) as {
+      id: string;
+      package_storage_key: string;
+      package_wrapped_dek_json: string;
+    } | null;
+    if (!pkg) throw new HttpError(404, "EVIDENCE_NOT_FOUND", "Evidence package not sealed yet");
+
+    const zipBytes = services.blobStore.getBlob(
+      pkg.package_storage_key,
+      pkg.package_wrapped_dek_json,
+      {
+        tenantId: session.tenantId,
+        objectId: pkg.id,
+        version: contract.current_version,
+        contentType: "application/zip",
+      }
+    );
+    return new Response(zipBytes.slice().buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="evidence-contract-${id}.zip"`,
+      },
+    });
+  });
+
+  r.get("/:id/evidence/verify", async (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const contract = services.db
+      .query("SELECT tenant_id, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { tenant_id: string; current_version: number } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    const pkg = services.db
+      .query("SELECT * FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2")
+      .get(id, contract.current_version) as {
+      id: string;
+      pqc_key_id: string;
+      pqc_key_version: number;
+      package_storage_key: string;
+      package_wrapped_dek_json: string;
+    } | null;
+    if (!pkg) throw new HttpError(404, "EVIDENCE_NOT_FOUND", "Evidence package not sealed yet");
+
+    const zipBytes = services.blobStore.getBlob(
+      pkg.package_storage_key,
+      pkg.package_wrapped_dek_json,
+      {
+        tenantId: session.tenantId,
+        objectId: pkg.id,
+        version: contract.current_version,
+        contentType: "application/zip",
+      }
+    );
+    const keyRow = services.db
+      .query("SELECT public_key_fingerprint FROM crypto_keys WHERE id = ?1 AND key_version = ?2")
+      .get(pkg.pqc_key_id, pkg.pqc_key_version) as { public_key_fingerprint: string } | null;
+
+    const report = await verifyEvidencePackageOffline(
+      { zipBytes },
+      keyRow ? { trustedPqcFingerprints: [keyRow.public_key_fingerprint] } : {}
+    );
+    return c.json(report);
+  });
+
+  return r;
+}

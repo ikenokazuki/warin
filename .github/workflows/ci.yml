@@ -1,0 +1,113 @@
+name: CI (Takumi Guard, npm audit, Tests & Container Build)
+
+on:
+  push:
+    branches:
+      - main
+      - pre-production
+      - production
+  pull_request:
+    branches:
+      - main
+      - pre-production
+      - production
+  schedule:
+    # Weekly supply-chain vulnerability scan every Monday at 00:00 UTC
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Enable id-token: write if connecting Takumi Guard to Shisho Cloud via OIDC (bot-id)
+  id-token: write
+
+jobs:
+  supply-chain-audit:
+    name: Supply-Chain Guard & Vulnerability Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Takumi Guard (Malicious Package Proxy)
+        uses: flatt-security/setup-takumi-guard-npm@v1
+        # Optional: specify bot-id for Shisho Cloud OIDC alerts/tracking
+        # with:
+        #   bot-id: ${{ secrets.TAKUMI_GUARD_BOT_ID }}
+
+      - name: Run npm audit via Takumi Guard (no lifecycle scripts)
+        run: |
+          TMP_AUDIT_DIR="$(mktemp -d)"
+          cp package.json "$TMP_AUDIT_DIR/"
+          cd "$TMP_AUDIT_DIR"
+          npm install --package-lock-only --ignore-scripts --no-fund
+          npm audit --audit-level=high
+          rm -rf "$TMP_AUDIT_DIR"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies safely via Takumi Guard
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Check dependency license compliance
+        run: bun run check:licenses
+
+  test-and-build:
+    name: Typecheck, Web Build & Test Suite
+    needs: supply-chain-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Takumi Guard (Malicious Package Proxy)
+        uses: flatt-security/setup-takumi-guard-npm@v1
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install poppler-utils (pdfsig / pdftoppm / pdftotext)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
+      - name: Install dependencies safely via Takumi Guard
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Run TypeScript typecheck
+        run: bun run typecheck
+
+      - name: Build web frontend
+        run: bun run build:web
+
+      - name: Run full unit & integration tests
+        run: bun run test
+
+  container-verify:
+    name: Verify Distroless Containerfile Build
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Containerfile (dry verification, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Containerfile
+          push: false
+          tags: warin:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

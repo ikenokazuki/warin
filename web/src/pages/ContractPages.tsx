@@ -1,0 +1,1039 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
+import { PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
+import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
+import type { UiStampField } from "../lib/stamps.ts";
+
+interface ContractSummary {
+  id: string;
+  title: string;
+  contract_number: string;
+  counterparty_name: string;
+  transaction_date: string;
+  amount_minor: number | null;
+  status: string;
+  current_version: number;
+}
+
+function WorkflowStepBar({ active }: { active: 1 | 2 | 3 | 4 }) {
+  const steps = [
+    "1. 書類・宛先設定",
+    "2. 押印位置の配置",
+    "3. 自社押印・署名",
+    "4. 相手方共有・締結完了",
+  ];
+  return (
+    <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+      {steps.map((label, idx) => {
+        const num = idx + 1;
+        const isCurrent = num === active;
+        const isDone = num < active;
+        return (
+          <span
+            key={label}
+            className="badge"
+            style={{
+              padding: "6px 12px",
+              fontSize: 13,
+              background: isCurrent ? "var(--primary)" : isDone ? "#dcfce7" : "#eef2f6",
+              color: isCurrent ? "#ffffff" : isDone ? "#166534" : "var(--text-muted)",
+            }}
+          >
+            {label}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Screen 3: Dashboard */
+export function DashboardPage() {
+  const data = useLoaderData() as { items: ContractSummary[]; total: number };
+  const drafts = data.items.filter((c) => c.status === "DRAFT").length;
+  const waiting = data.items.filter((c) =>
+    ["READY_FOR_SIGNATURE", "SIGNER_REVIEWED", "INTENT_CONFIRMED", "SERVER_SIGNING"].includes(c.status)
+  ).length;
+  const signed = data.items.filter((c) => c.status === "SIGNED").length;
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+        <h2 style={{ margin: 0 }}>契約ダッシュボード</h2>
+        <Link to="/contracts/new" className="btn btn-primary">
+          + 新規契約を作成
+        </Link>
+      </div>
+
+      <div className="grid-4" style={{ marginBottom: 16 }}>
+        <div className="card"><div>下書き</div><strong style={{ fontSize: 24 }}>{drafts}</strong></div>
+        <div className="card"><div>署名待ち</div><strong style={{ fontSize: 24 }}>{waiting}</strong></div>
+        <div className="card"><div>締結済み</div><strong style={{ fontSize: 24 }}>{signed}</strong></div>
+        <div className="card"><div>総件数</div><strong style={{ fontSize: 24 }}>{data.total}</strong></div>
+      </div>
+
+      <div className="card">
+        <h3>最近の契約</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>契約名</th>
+              <th>契約番号</th>
+              <th>取引先</th>
+              <th>取引日</th>
+              <th>金額 (JPY)</th>
+              <th>状態</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.items.map((c) => (
+              <tr key={c.id}>
+                <td>{c.title}</td>
+                <td>{c.contract_number || "-"}</td>
+                <td>{c.counterparty_name}</td>
+                <td>{c.transaction_date}</td>
+                <td>{c.amount_minor !== null ? c.amount_minor.toLocaleString() : "-"}</td>
+                <td><span className="badge">{c.status}</span></td>
+                <td>
+                  {c.status === "DRAFT" ? (
+                    <Link to={`/contracts/${c.id}/edit`}>押印配置・編集</Link>
+                  ) : (
+                    <Link to={`/contracts/${c.id}`}>詳細・押印・共有</Link>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+interface DraftCounterparty {
+  key: string;
+  displayName: string;
+  organizationName: string;
+  emailNormalized: string;
+  roleLabel: string;
+  assuranceMethod: string;
+  assuranceNote: string;
+}
+
+/** Screen 4: Create Draft Contract + Upload PDF + Configure Self & Counterparty Signers */
+export function ContractCreatePage() {
+  const authData = useLoaderData() as { authenticated: boolean; user?: AuthenticatedUserInfo } | undefined;
+  const currentUser = authData?.user;
+  const navigate = useNavigate();
+
+  const [title, setTitle] = useState("");
+  const [contractNumber, setContractNumber] = useState("");
+  const [counterpartyName, setCounterpartyName] = useState("");
+  const [transactionDate, setTransactionDate] = useState(new Date().toISOString().slice(0, 10));
+  const [amountMinor, setAmountMinor] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+
+  const [includeSelf, setIncludeSelf] = useState(true);
+  const [selfName, setSelfName] = useState(currentUser?.displayName ?? "");
+  const [selfOrg, setSelfOrg] = useState(currentUser?.tenantName ?? "");
+  const [selfEmail, setSelfEmail] = useState(currentUser?.emailNormalized ?? "");
+  const [selfRoleLabel, setSelfRoleLabel] = useState("甲（自社）");
+
+  const [counterparties, setCounterparties] = useState<DraftCounterparty[]>([
+    {
+      key: "cp-1",
+      displayName: "",
+      organizationName: "",
+      emailNormalized: "",
+      roleLabel: "乙（相手方）",
+      assuranceMethod: "known_contact_verified",
+      assuranceNote: "",
+    },
+  ]);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState("");
+
+  const addCounterparty = () => {
+    const idx = counterparties.length + 1;
+    setCounterparties((prev) => [
+      ...prev,
+      {
+        key: `cp-${Date.now()}-${idx}`,
+        displayName: "",
+        organizationName: "",
+        emailNormalized: "",
+        roleLabel: `署名者${idx + (includeSelf ? 1 : 0)}`,
+        assuranceMethod: "known_contact_verified",
+        assuranceNote: "",
+      },
+    ]);
+  };
+
+  const removeCounterparty = (key: string) => {
+    setCounterparties((prev) => prev.filter((cp) => cp.key !== key));
+  };
+
+  const updateCounterparty = (key: string, patch: Partial<DraftCounterparty>) => {
+    setCounterparties((prev) => prev.map((cp) => (cp.key === key ? { ...cp, ...patch } : cp)));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    if (!file) {
+      setErr("PDFファイルを選択してください");
+      return;
+    }
+
+    const orderedSigners: Array<{
+      sequence: number;
+      roleLabel: string;
+      displayName: string;
+      organizationName: string;
+      emailNormalized?: string;
+      identityAssuranceMethod: string;
+      identityAssuranceNote: string;
+    }> = [];
+
+    if (includeSelf) {
+      if (!selfName.trim()) {
+        setErr("自社署名者名を入力してください");
+        return;
+      }
+      orderedSigners.push({
+        sequence: orderedSigners.length + 1,
+        roleLabel: selfRoleLabel.trim() || "甲（自社）",
+        displayName: selfName.trim(),
+        organizationName: selfOrg.trim(),
+        ...(selfEmail.trim() ? { emailNormalized: selfEmail.trim() } : {}),
+        identityAssuranceMethod: "internal_directory_verified",
+        identityAssuranceNote: "ログイン済み組織アカウントによる自社署名",
+      });
+    }
+
+    for (const cp of counterparties) {
+      if (!cp.displayName.trim()) {
+        setErr("相手方署名者名を入力してください");
+        return;
+      }
+      orderedSigners.push({
+        sequence: orderedSigners.length + 1,
+        roleLabel: cp.roleLabel.trim() || `署名者${orderedSigners.length + 1}`,
+        displayName: cp.displayName.trim(),
+        organizationName: cp.organizationName.trim(),
+        ...(cp.emailNormalized.trim() ? { emailNormalized: cp.emailNormalized.trim() } : {}),
+        identityAssuranceMethod: cp.assuranceMethod,
+        identityAssuranceNote: cp.assuranceNote,
+      });
+    }
+
+    if (orderedSigners.length === 0) {
+      setErr("少なくとも1名の署名者を設定してください");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const created = await apiFetch<{ contractId: string }>("/contracts", {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          contractNumber,
+          counterpartyName,
+          transactionDate,
+          amountMinor: amountMinor ? Number.parseInt(amountMinor, 10) : null,
+        }),
+      });
+
+      const form = new FormData();
+      form.append("file", file);
+      await apiFetch(`/contracts/${created.contractId}/documents`, {
+        method: "POST",
+        body: form,
+      });
+
+      for (const s of orderedSigners) {
+        await apiFetch(`/contracts/${created.contractId}/signers`, {
+          method: "POST",
+          body: JSON.stringify(s),
+        });
+      }
+
+      navigate(`/contracts/${created.contractId}/edit`);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "作成に失敗しました");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: 820, margin: "0 auto" }}>
+      <WorkflowStepBar active={1} />
+      <div className="card">
+        <h2>新規契約作成（書類アップロード・署名順の設定）</h2>
+        {err && <div className="notice notice-error">{err}</div>}
+        <form onSubmit={(e) => void handleSubmit(e)}>
+          <label>契約タイトル *</label>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} required />
+
+          <div className="grid-2">
+            <div>
+              <label>契約番号</label>
+              <input value={contractNumber} onChange={(e) => setContractNumber(e.target.value)} />
+            </div>
+            <div>
+              <label>取引年月日 *</label>
+              <input type="date" value={transactionDate} onChange={(e) => setTransactionDate(e.target.value)} required />
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div>
+              <label>取引先名（電帳法検索用） *</label>
+              <input value={counterpartyName} onChange={(e) => setCounterpartyName(e.target.value)} required />
+            </div>
+            <div>
+              <label>取引金額（整数・円）</label>
+              <input type="number" step="1" value={amountMinor} onChange={(e) => setAmountMinor(e.target.value)} />
+            </div>
+          </div>
+
+          <label>契約書PDF *</label>
+          <input type="file" accept="application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required />
+
+          <hr style={{ border: 0, borderTop: "1px solid var(--border)", margin: "18px 0" }} />
+          <h4 style={{ marginTop: 0 }}>署名フロー（署名順に締結）</h4>
+
+          <div className="card" style={{ background: "var(--surface-alt)", padding: 14 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: includeSelf ? 10 : 0 }}>
+              <input
+                type="checkbox"
+                style={{ width: "auto", marginBottom: 0 }}
+                checked={includeSelf}
+                onChange={(e) => setIncludeSelf(e.target.checked)}
+              />
+              <strong>自社（自分）も最初に押印・署名する（第1署名者）</strong>
+            </label>
+            {includeSelf && (
+              <div>
+                <div className="grid-2">
+                  <div>
+                    <label>役割ラベル</label>
+                    <input value={selfRoleLabel} onChange={(e) => setSelfRoleLabel(e.target.value)} />
+                  </div>
+                  <div>
+                    <label>自社署名者名 *</label>
+                    <input value={selfName} onChange={(e) => setSelfName(e.target.value)} required={includeSelf} />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div>
+                    <label>自社組織名</label>
+                    <input value={selfOrg} onChange={(e) => setSelfOrg(e.target.value)} />
+                  </div>
+                  <div>
+                    <label>メールアドレス（任意）</label>
+                    <input type="email" value={selfEmail} onChange={(e) => setSelfEmail(e.target.value)} />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {counterparties.map((cp, idx) => {
+            const seqNum = idx + (includeSelf ? 2 : 1);
+            return (
+              <div key={cp.key} className="card" style={{ background: "var(--surface-alt)", padding: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                  <strong>第{seqNum}署名者（相手方・承認者）</strong>
+                  {(counterparties.length > 1 || includeSelf) && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => removeCounterparty(cp.key)}
+                    >
+                      削除
+                    </button>
+                  )}
+                </div>
+                <div className="grid-2">
+                  <div>
+                    <label>役割ラベル</label>
+                    <input
+                      value={cp.roleLabel}
+                      onChange={(e) => updateCounterparty(cp.key, { roleLabel: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label>署名者名 *</label>
+                    <input
+                      value={cp.displayName}
+                      onChange={(e) => updateCounterparty(cp.key, { displayName: e.target.value })}
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div>
+                    <label>会社・組織名 *</label>
+                    <input
+                      value={cp.organizationName}
+                      onChange={(e) => updateCounterparty(cp.key, { organizationName: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label>メールアドレス（任意）</label>
+                    <input
+                      type="email"
+                      value={cp.emailNormalized}
+                      onChange={(e) => updateCounterparty(cp.key, { emailNormalized: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <div>
+                    <label>本人・権限確認の根拠 *</label>
+                    <select
+                      value={cp.assuranceMethod}
+                      onChange={(e) => updateCounterparty(cp.key, { assuranceMethod: e.target.value })}
+                    >
+                      <option value="known_contact_verified">既知の取引先連絡先で確認</option>
+                      <option value="internal_approval">社内承認・台帳確認</option>
+                      <option value="out_of_band_phone">別経路（電話等）で確認</option>
+                      <option value="in_person">対面・書面確認</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label>確認メモ</label>
+                    <input
+                      value={cp.assuranceNote}
+                      onChange={(e) => updateCounterparty(cp.key, { assuranceNote: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+            <button type="button" className="btn" onClick={addCounterparty}>
+              + 相手方・署名者を追加
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting ? "作成中..." : "作成して押印位置エディタへ進む"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/** Screen 5: PDF Stamp Editor + Inline Signer Management + Auto-Save & Freeze */
+export function ContractEditorPage() {
+  const data = useLoaderData() as {
+    contract: ContractSummary;
+    signers: Array<{
+      id: string;
+      sequence: number;
+      display_name: string;
+      organization_name: string;
+      role_label: string;
+    }>;
+    stampFields: Array<{
+      field_id: string;
+      page_index: number;
+      field_type: UiStampField["fieldType"];
+      signer_id: string;
+      x_norm: number;
+      y_norm: number;
+      width_norm: number;
+      height_norm: number;
+      rotation_deg: number;
+      appearance_config_json: string;
+    }>;
+  };
+  const navigate = useNavigate();
+  const revalidator = useRevalidator();
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [preparing, setPreparing] = useState(false);
+  const [err, setErr] = useState("");
+  const [showAddSigner, setShowAddSigner] = useState(false);
+  const [newRoleLabel, setNewRoleLabel] = useState("追加署名者");
+  const [newName, setNewName] = useState("");
+  const [newOrg, setNewOrg] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+
+  const editorSigners: EditorSignerInfo[] = data.signers.map((s) => ({
+    id: s.id,
+    sequence: s.sequence,
+    displayName: s.display_name,
+    roleLabel: s.role_label,
+  }));
+
+  const initialFields: UiStampField[] = useMemo(
+    () =>
+      data.stampFields.map((f) => ({
+        fieldId: f.field_id,
+        pageIndex: f.page_index,
+        fieldType: f.field_type,
+        signerId: f.signer_id,
+        xNorm: f.x_norm,
+        yNorm: f.y_norm,
+        widthNorm: f.width_norm,
+        heightNorm: f.height_norm,
+        rotationDeg: f.rotation_deg,
+        appearanceConfig: JSON.parse(
+          f.appearance_config_json
+        ) as UiStampField["appearanceConfig"],
+      })),
+    [data.stampFields]
+  );
+
+  const initialFieldsJson = useMemo(() => JSON.stringify(initialFields), [initialFields]);
+  const lastInitialJsonRef = useRef<string>(initialFieldsJson);
+  const latestFieldsRef = useRef<UiStampField[]>(initialFields);
+  useEffect(() => {
+    if (initialFieldsJson !== lastInitialJsonRef.current) {
+      lastInitialJsonRef.current = initialFieldsJson;
+      latestFieldsRef.current = initialFields;
+    }
+  }, [initialFields, initialFieldsJson]);
+
+  const handleFieldsChange = useCallback(
+    (nextFields: UiStampField[]) => {
+      latestFieldsRef.current = nextFields;
+      if (JSON.stringify(nextFields) !== initialFieldsJson) {
+        setSaveStatus((s) => (s === "saved" ? "idle" : s));
+      }
+    },
+    [initialFieldsJson]
+  );
+
+  const handleSaveFields = async (next: UiStampField[]) => {
+    const payload = [...next];
+    setSaveStatus("saving");
+    setErr("");
+    try {
+      await apiFetch(`/contracts/${data.contract.id}/stamps`, {
+        method: "POST",
+        body: JSON.stringify({ fields: payload }),
+      });
+      latestFieldsRef.current = payload;
+      setSaveStatus("saved");
+      await revalidator.revalidate();
+    } catch (e2) {
+      setSaveStatus("error");
+      setErr(e2 instanceof Error ? e2.message : "押印位置の保存に失敗しました");
+      throw e2;
+    }
+  };
+
+  const handleAddInlineSigner = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    try {
+      const nextSeq = data.signers.reduce((max, s) => Math.max(max, s.sequence), 0) + 1;
+      await apiFetch(`/contracts/${data.contract.id}/signers`, {
+        method: "POST",
+        body: JSON.stringify({
+          sequence: nextSeq,
+          roleLabel: newRoleLabel.trim() || `署名者${nextSeq}`,
+          displayName: newName.trim(),
+          organizationName: newOrg.trim(),
+          ...(newEmail.trim() ? { emailNormalized: newEmail.trim() } : {}),
+          identityAssuranceMethod: "known_contact_verified",
+          identityAssuranceNote: "エディタ画面で追加",
+        }),
+      });
+      setNewName("");
+      setNewOrg("");
+      setNewEmail("");
+      setShowAddSigner(false);
+      await revalidator.revalidate();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "署名者の追加に失敗しました");
+    }
+  };
+
+  const handleRemoveSigner = async (signerId: string) => {
+    setErr("");
+    try {
+      await apiFetch(`/contracts/${data.contract.id}/signers/${signerId}`, {
+        method: "DELETE",
+      });
+      await revalidator.revalidate();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "署名者の削除に失敗しました");
+    }
+  };
+
+  const handlePrepare = async () => {
+    setErr("");
+    const fieldsToSave = [...latestFieldsRef.current];
+    setPreparing(true);
+    try {
+      // Auto-save current canvas stamp positions before freezing
+      await handleSaveFields(fieldsToSave);
+      await apiFetch(`/contracts/${data.contract.id}/prepare`, { method: "POST" });
+      navigate(`/contracts/${data.contract.id}`);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "確定エラー");
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  return (
+    <div>
+      <WorkflowStepBar active={2} />
+      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+        <div>
+          <h2 style={{ margin: 0 }}>{data.contract.title} — 押印配置エディタ</h2>
+          <span className="badge">{data.contract.status}</span>
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          {data.contract.status === "DRAFT" && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowAddSigner((v) => !v)}
+              >
+                {showAddSigner ? "署名者追加を閉じる" : "+ 署名者を追加・確認"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={preparing}
+                onClick={() => void handlePrepare()}
+              >
+                {preparing ? "確定処理中..." : "押印位置を確定して署名フェーズへ進む"}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {err && <div className="notice notice-error">{err}</div>}
+
+      {showAddSigner && data.contract.status === "DRAFT" && (
+        <div className="card">
+          <h4 style={{ marginTop: 0 }}>登録済み署名者（順番どおりに締結）</h4>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+            {data.signers.map((s) => (
+              <span key={s.id} className="badge" style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                #{s.sequence} {s.display_name} ({s.role_label})
+                {data.signers.length > 1 && (
+                  <button
+                    type="button"
+                    style={{ border: 0, background: "transparent", cursor: "pointer", padding: 0, color: "var(--danger)" }}
+                    onClick={() => void handleRemoveSigner(s.id)}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+          <form onSubmit={(e) => void handleAddInlineSigner(e)} className="grid-2">
+            <div>
+              <label>役割ラベル</label>
+              <input value={newRoleLabel} onChange={(e) => setNewRoleLabel(e.target.value)} required />
+            </div>
+            <div>
+              <label>署名者名 *</label>
+              <input value={newName} onChange={(e) => setNewName(e.target.value)} required />
+            </div>
+            <div>
+              <label>会社・組織名</label>
+              <input value={newOrg} onChange={(e) => setNewOrg(e.target.value)} />
+            </div>
+            <div>
+              <label>メールアドレス（任意）</label>
+              <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
+            </div>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <button type="submit" className="btn btn-primary">
+                署名者を追加する
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <PdfStampEditor
+        pdfUrl={`/api/v1/contracts/${data.contract.id}/documents/${data.contract.current_version}`}
+        signers={editorSigners}
+        fields={initialFields}
+        readOnly={data.contract.status !== "DRAFT"}
+        saveStatus={saveStatus}
+        onSaveFields={handleSaveFields}
+        onFieldsChange={handleFieldsChange}
+      />
+    </div>
+  );
+}
+
+/** Screen 6: Contract Detail, Self-Sign Action, Invite Sharing, Stage Timeline & Downloads */
+export function ContractDetailPage() {
+  const data = useLoaderData() as {
+    detail: {
+      contract: ContractSummary;
+      signers: Array<{
+        id: string;
+        sequence: number;
+        role_label: string;
+        display_name: string;
+        organization_name: string;
+        signer_status: string;
+        signed_at: string | null;
+      }>;
+      certificates: Array<{ id: string; certificate_version: number }>;
+      evidence: { id: string; manifest_sha256: string } | null;
+      timestamps?: Array<{
+        id: string;
+        provider_id: string;
+        status: string;
+        gen_time: string | null;
+        validation_result: string;
+        failure_code: string | null;
+        attempt_count: number;
+        created_at: string;
+      }>;
+    };
+    stages: {
+      events: Array<{
+        sequence: number;
+        event_type: string;
+        actor_role: string;
+        auth_method: string;
+        created_at: string;
+        time_source: string;
+      }>;
+      attestations: Array<{ event_id: string; payload_sha256: string; signature_algorithm: string }>;
+    };
+  };
+
+  const navigate = useNavigate();
+  const revalidator = useRevalidator();
+  const [inviteUrls, setInviteUrls] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [busySignerId, setBusySignerId] = useState<string | null>(null);
+  const [retryingTsaId, setRetryingTsaId] = useState<string | null>(null);
+  const [err, setErr] = useState("");
+  const { contract, signers, certificates, evidence, timestamps } = data.detail;
+
+  const nextSigner = signers.find((s) => s.signer_status !== "SIGNED") ?? null;
+  const activeStep: 3 | 4 =
+    contract.status === "SIGNED" ? 4 : nextSigner && nextSigner.sequence === 1 ? 3 : 4;
+
+  const copyText = async (signerId: string, text: string) => {
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedId(signerId);
+      setTimeout(() => setCopiedId((cur) => (cur === signerId ? null : cur)), 2500);
+    } catch {
+      // Clipboard may be unavailable outside user gesture
+    }
+  };
+
+  const handleIssueInvite = async (contractSignerId: string, copyToClipboard = true) => {
+    setErr("");
+    setBusySignerId(contractSignerId);
+    try {
+      const res = await apiFetch<{ signUrl: string }>(`/contracts/${contract.id}/invites`, {
+        method: "POST",
+        body: JSON.stringify({ contractSignerId, deliveryChannel: "link" }),
+      });
+      setInviteUrls((prev) => ({ ...prev, [contractSignerId]: res.signUrl }));
+      if (copyToClipboard) {
+        await copyText(contractSignerId, res.signUrl);
+      }
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "招待発行エラー");
+    } finally {
+      setBusySignerId(null);
+    }
+  };
+
+  const handleSignNow = async (contractSignerId: string) => {
+    setErr("");
+    setBusySignerId(contractSignerId);
+    try {
+      const res = await apiFetch<{ signUrl: string }>(`/contracts/${contract.id}/invites`, {
+        method: "POST",
+        body: JSON.stringify({ contractSignerId, deliveryChannel: "link" }),
+      });
+      const parsedUrl = new URL(res.signUrl, window.location.origin);
+      navigate(parsedUrl.pathname);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "署名画面の起動エラー");
+      setBusySignerId(null);
+    }
+  };
+
+  return (
+    <div>
+      <WorkflowStepBar active={activeStep} />
+
+      <div className="card">
+        <h2>{contract.title}</h2>
+        <p>
+          取引先: <strong>{contract.counterparty_name}</strong> | 取引日: {contract.transaction_date} | ステータス:{" "}
+          <span className="badge">{contract.status}</span>
+        </p>
+        {err && <div className="notice notice-error">{err}</div>}
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          {contract.status === "DRAFT" && (
+            <Link to={`/contracts/${contract.id}/editor`} className="btn btn-primary">
+              押印配置エディタを開く
+            </Link>
+          )}
+          <a
+            className="btn"
+            href={`/api/v1/contracts/${contract.id}/documents/${contract.current_version}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            PDFを表示 / ダウンロード
+          </a>
+          {certificates.length > 0 && (
+            <Link to={`/contracts/${contract.id}/certificate`} className="btn btn-primary">
+              合意締結証明書を見る
+            </Link>
+          )}
+          {evidence && (
+            <a className="btn btn-primary" href={`/api/v1/contracts/${contract.id}/evidence`}>
+              Evidence Package (ZIP) ダウンロード
+            </a>
+          )}
+        </div>
+      </div>
+
+      {contract.status !== "SIGNED" && contract.status !== "CANCELLED" && nextSigner && (
+        <div className="card" style={{ borderColor: "var(--primary)", borderWidth: 2 }}>
+          <h3 style={{ marginTop: 0 }}>次のアクション（第{nextSigner.sequence}署名者）</h3>
+          <p>
+            次の署名者: <strong>#{nextSigner.sequence} {nextSigner.display_name}</strong>
+            {nextSigner.organization_name ? ` (${nextSigner.organization_name})` : ""} [{nextSigner.role_label}]
+          </p>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busySignerId === nextSigner.id}
+              onClick={() => void handleSignNow(nextSigner.id)}
+            >
+              {busySignerId === nextSigner.id ? "準備中..." : "この画面から今すぐ押印・署名する（自社・手元押印）"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busySignerId === nextSigner.id}
+              onClick={() => void handleIssueInvite(nextSigner.id, true)}
+            >
+              {copiedId === nextSigner.id
+                ? "署名依頼リンクをコピーしました"
+                : "署名依頼リンクを発行・コピー（相手方へ送付）"}
+            </button>
+          </div>
+          {inviteUrls[nextSigner.id] && (
+            <div className="mono" style={{ marginTop: 10, padding: 8, background: "var(--surface-alt)", borderRadius: 6 }}>
+              <a href={inviteUrls[nextSigner.id]}>{inviteUrls[nextSigner.id]}</a>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="card">
+        <h3>署名者・署名順・招待リンク共有</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>順番</th>
+              <th>氏名 / 組織 / 役割</th>
+              <th>状態</th>
+              <th>締結時刻</th>
+              <th>操作 / 招待リンク</th>
+            </tr>
+          </thead>
+          <tbody>
+            {signers.map((s) => {
+              const isCurrentTurn = nextSigner?.id === s.id;
+              const waitingPrior = Boolean(nextSigner && s.signer_status !== "SIGNED" && s.sequence > nextSigner.sequence);
+              return (
+                <tr key={s.id}>
+                  <td>#{s.sequence}</td>
+                  <td>
+                    {s.display_name} {s.organization_name ? `(${s.organization_name})` : ""} [{s.role_label}]
+                  </td>
+                  <td>
+                    <span className="badge">
+                      {s.signer_status === "SIGNED"
+                        ? "署名済み"
+                        : isCurrentTurn
+                          ? "現在の署名順"
+                          : waitingPrior
+                            ? `先行#${nextSigner!.sequence}完了待ち`
+                            : s.signer_status}
+                    </span>
+                  </td>
+                  <td>{s.signed_at ?? "-"}</td>
+                  <td>
+                    {s.signer_status !== "SIGNED" && (
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {isCurrentTurn && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={busySignerId === s.id}
+                            onClick={() => void handleSignNow(s.id)}
+                          >
+                            今すぐ押印・署名
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busySignerId === s.id}
+                          onClick={() => void handleIssueInvite(s.id, true)}
+                        >
+                          {copiedId === s.id ? "コピー済み" : "招待リンク発行・コピー"}
+                        </button>
+                      </div>
+                    )}
+                    {waitingPrior && (
+                      <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
+                        ※ #{nextSigner!.sequence} の完了後に署名可能になります
+                      </div>
+                    )}
+                    {inviteUrls[s.id] && (
+                      <div className="mono" style={{ marginTop: 6 }}>
+                        <a href={inviteUrls[s.id]}>{inviteUrls[s.id]}</a>{" "}
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "2px 8px", fontSize: 12 }}
+                          onClick={() => void copyText(s.id, inviteUrls[s.id]!)}
+                        >
+                          {copiedId === s.id ? "コピー済み" : "URLコピー"}
+                        </button>{" "}
+                        <a
+                          href={`mailto:?subject=${encodeURIComponent(contract.title)}&body=${encodeURIComponent(inviteUrls[s.id]!)}`}
+                        >
+                          [メール作成]
+                        </a>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {(timestamps?.length ?? 0) > 0 && (
+        <div className="card">
+          <h3>第三者タイムスタンプ (TSA) 記録</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>プロバイダ</th>
+                <th>状態</th>
+                <th>TSA時刻 (genTime)</th>
+                <th>検証 / エラー詳細</th>
+                <th>試行回数</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(timestamps ?? []).map((ts) => (
+                <tr key={ts.id}>
+                  <td>{ts.provider_id}</td>
+                  <td>
+                    <span
+                      className={`badge ${
+                        ts.status === "attached"
+                          ? "badge-valid"
+                          : ts.status === "failed" || ts.status === "verification_failed"
+                            ? "badge-invalid"
+                            : "badge-indeterminate"
+                      }`}
+                    >
+                      {ts.status}
+                    </span>
+                  </td>
+                  <td className="mono">{ts.gen_time ?? "-"}</td>
+                  <td className="mono">
+                    {ts.validation_result}
+                    {ts.failure_code ? ` (${ts.failure_code})` : ""}
+                  </td>
+                  <td>{ts.attempt_count}</td>
+                  <td>
+                    {ts.status !== "attached" ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={retryingTsaId === ts.id}
+                        onClick={async () => {
+                          setErr("");
+                          setRetryingTsaId(ts.id);
+                          try {
+                            await apiFetch(`/timestamps/${ts.id}/retry`, { method: "POST" });
+                          } catch (e2) {
+                            setErr(e2 instanceof Error ? e2.message : "TSA再取得に失敗しました");
+                          } finally {
+                            setRetryingTsaId(null);
+                            await revalidator.revalidate();
+                          }
+                        }}
+                      >
+                        {retryingTsaId === ts.id ? "再試行中..." : "TSA再取得を試行"}
+                      </button>
+                    ) : (
+                      "付与済み"
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="card">
+        <h3>段階的証跡・Stage Attestation ({data.stages.attestations.length}件署名済み)</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Seq</th>
+              <th>イベント種別</th>
+              <th>役割 / 認証</th>
+              <th>サーバー記録時刻</th>
+              <th>Attestation</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.stages.events.map((ev) => (
+              <tr key={ev.sequence}>
+                <td>{ev.sequence}</td>
+                <td><strong>{ev.event_type}</strong></td>
+                <td>{ev.actor_role} ({ev.auth_method})</td>
+                <td className="mono">{ev.created_at}</td>
+                <td>
+                  {data.stages.attestations.some((a) => a.payload_sha256) ? "ML-DSA-65署名対象" : "-"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

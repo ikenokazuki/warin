@@ -1,0 +1,13 @@
+{
+    email admin@example.jp
+    acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+# Replace contract.example.jp with your domain (ports 80/443 reachable for Let's Encrypt HTTP-01).
+# For closed / LAN networks without public DNS/HTTP-01, replace with internal CA TLS files:
+#   tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+contract.example.jp {
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

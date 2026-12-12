@@ -1,0 +1,30 @@
+# Optional Podman Quadlet unit for systemd-managed single-container deployment
+# Install to ~/.config/containers/systemd/japanese-contract.container (rootless)
+[Unit]
+Description=Japanese Self-Hosted Contract Infrastructure (Single Container, 2-UID Isolated)
+After=network-online.target
+
+[Container]
+Image=localhost/japanese-contract:local
+PublishPort=127.0.0.1:3000:3000
+ReadOnly=true
+DropCapability=ALL
+AddCapability=SETUID SETGID
+SecurityLabelDisable=false
+NoNewPrivileges=true
+PidsLimit=128
+Memory=512m
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m
+Tmpfs=/run/ipc:rw,noexec,nosuid,nodev,size=16m,mode=1777
+Secret=contract-data-mwk,type=mount,target=/run/secrets/data-mwk,uid=10001,gid=10001,mode=0400
+Secret=contract-signing-kek,type=mount,target=/run/secrets/signing-kek,uid=10002,gid=10002,mode=0400
+Volume=%h/contract-data:/data:Z
+Environment=EXPECTED_ORIGIN=https://contract.example.jp
+Environment=RP_ID=contract.example.jp
+
+[Service]
+Restart=always
+TimeoutStartSec=30
+
+[Install]
+WantedBy=default.target

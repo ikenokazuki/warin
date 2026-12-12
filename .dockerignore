@@ -1,0 +1,16 @@
+.git/
+node_modules/
+dist/
+.poc-tmp/
+poc/
+tests/
+secrets/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+*.pem
+*.p12
+*.key
+!src/evidence/trust-anchors/*.pem

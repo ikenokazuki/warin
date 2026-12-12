@@ -1,0 +1,310 @@
+import { Hono } from "hono";
+import type {
+  AuthenticationResponseJSON,
+  RegistrationResponseJSON,
+} from "@simplewebauthn/server";
+import { z } from "zod";
+import { lookupActiveInvite } from "../../auth/invitations.ts";
+import {
+  completeSignerSignature,
+  confirmSigningIntent,
+  createInviteSignerWebAuthnRegOptions,
+  createSigningIntentChallenge,
+  declareSignerIdentityAndReview,
+  updateSignerOwnStampFields,
+  verifyInviteSignerWebAuthnReg,
+  type WorkflowDeps,
+} from "../../contracts/workflow.ts";
+import { formatContentDisposition, HttpError } from "../middleware/security.ts";
+import type { ApiServices, HonoAppEnv } from "../types.ts";
+
+function toWorkflowDeps(services: ApiServices): WorkflowDeps {
+  return {
+    db: services.db,
+    blobStore: services.blobStore,
+    signerClient: services.signerClient,
+    dataMwk32: services.dataMwk32,
+    rpId: services.config.rpId,
+    expectedOrigin: services.config.expectedOrigin,
+    rpName: services.config.rpName,
+  };
+}
+
+export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEnv> {
+  const r = new Hono<HonoAppEnv>();
+
+  r.get("/:token", (c) => {
+    const token = c.req.param("token");
+    const invite = lookupActiveInvite(services.db, token);
+
+    const info = services.db
+      .query(
+        `SELECT c.id AS contract_id, c.title, c.counterparty_name, c.transaction_date,
+                c.current_version, c.status AS contract_status,
+                cd.original_filename, cd.frozen_pdf_sha256,
+                cs.sequence, cs.role_label, cs.signer_status,
+                cs.declared_name, cs.declared_organization, cs.declared_title,
+                si.display_name AS invited_name, si.organization_name AS invited_org,
+                si.identity_assurance_method
+         FROM contract_signers cs
+         JOIN contracts c ON c.id = cs.contract_id
+         JOIN signer_identities si ON si.id = cs.signer_identity_id
+         LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
+         WHERE cs.id = ?1`
+      )
+      .get(invite.contractSignerId) as Record<string, unknown> | null;
+
+    if (!info) throw new HttpError(404, "SIGNER_NOT_FOUND", "Invitation target not found");
+
+    const hasPasskey = Boolean(
+      services.db
+        .query(
+          "SELECT id FROM webauthn_credentials WHERE signer_identity_id = ?1 AND revoked_at IS NULL LIMIT 1"
+        )
+        .get(invite.signerIdentityId)
+    );
+
+    const stampFields = services.db
+      .query(
+        `SELECT sf.field_id, sf.page_index, sf.field_type, sf.signer_id, sf.x_norm, sf.y_norm,
+                sf.width_norm, sf.height_norm, sf.rotation_deg, sf.appearance_config_json,
+                cs_f.signer_status
+         FROM stamp_fields sf
+         JOIN contract_signers cs_f ON cs_f.id = sf.signer_id
+         WHERE sf.contract_id = ?1 AND sf.document_version = ?2
+         ORDER BY sf.page_index ASC, sf.field_id ASC`
+      )
+      .all(invite.contractId, info["current_version"] as number);
+
+    return c.json({
+      contractId: info["contract_id"],
+      title: info["title"],
+      counterpartyName: info["counterparty_name"],
+      transactionDate: info["transaction_date"],
+      documentVersion: info["current_version"],
+      originalFilename: info["original_filename"],
+      documentSha256: info["frozen_pdf_sha256"],
+      contractStatus: info["contract_status"],
+      signerId: invite.contractSignerId,
+      roleLabel: info["role_label"],
+      signerStatus: info["signer_status"],
+      invitedName: info["invited_name"],
+      invitedOrganization: info["invited_org"],
+      identityAssuranceMethod: info["identity_assurance_method"],
+      declaredName: info["declared_name"],
+      declaredOrganization: info["declared_organization"],
+      declaredTitle: info["declared_title"],
+      hasPasskey,
+      stampFields,
+      expiresAt: invite.expiresAt,
+      notice:
+        "WebAuthnパスキーによる認証は認証器の所持・ユーザー検証を示すものであり、単独で自然人の実名・代表権を証明するものではありません。招待者の確認根拠とあわせて証跡に記録されます。",
+    });
+  });
+
+  r.get("/:token/document", (c) => {
+    const token = c.req.param("token");
+    const invite = lookupActiveInvite(services.db, token);
+
+    const row = services.db
+      .query(
+        `SELECT c.tenant_id, c.current_version, cd.original_filename,
+                cd.frozen_storage_key, cd.frozen_wrapped_dek_json, cd.frozen_pdf_sha256, cd.encryption_key_version
+         FROM contracts c
+         JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
+         WHERE c.id = ?1`
+      )
+      .get(invite.contractId) as {
+      tenant_id: string;
+      current_version: number;
+      original_filename: string;
+      frozen_storage_key: string | null;
+      frozen_wrapped_dek_json: string | null;
+      frozen_pdf_sha256: string | null;
+      encryption_key_version: number;
+    } | null;
+
+    if (!row || !row.frozen_storage_key || !row.frozen_wrapped_dek_json) {
+      throw new HttpError(404, "DOCUMENT_NOT_PREPARED", "Prepared PDF not found");
+    }
+
+    const latestSig = services.db
+      .query(
+        `SELECT signed_pdf_storage_key, signed_pdf_wrapped_dek_json, signed_pdf_sha256
+         FROM pdf_signatures
+         WHERE contract_id = ?1 AND document_version = ?2
+         ORDER BY pdf_revision DESC
+         LIMIT 1`
+      )
+      .get(invite.contractId, row.current_version) as {
+      signed_pdf_storage_key: string;
+      signed_pdf_wrapped_dek_json: string;
+      signed_pdf_sha256: string;
+    } | null;
+
+    const pdfBytes = latestSig
+      ? services.blobStore.getBlob(
+          latestSig.signed_pdf_storage_key,
+          latestSig.signed_pdf_wrapped_dek_json,
+          {
+            tenantId: row.tenant_id,
+            objectId: invite.contractId,
+            version: row.current_version,
+            contentType: "application/pdf",
+          },
+          latestSig.signed_pdf_sha256
+        )
+      : services.blobStore.getBlob(
+          row.frozen_storage_key,
+          row.frozen_wrapped_dek_json,
+          {
+            tenantId: row.tenant_id,
+            objectId: invite.contractId,
+            version: row.current_version,
+            contentType: "application/pdf-frozen",
+          },
+          row.frozen_pdf_sha256 ?? undefined,
+          row.encryption_key_version
+        );
+
+    return new Response(pdfBytes.slice().buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": formatContentDisposition("inline", row.original_filename),
+      },
+    });
+  });
+
+  r.put("/:token/stamps", async (c) => {
+    const token = c.req.param("token");
+    const body = z
+      .object({
+        fields: z
+          .array(
+            z.object({
+              fieldId: z.string().min(1),
+              label: z.string().max(60).optional(),
+              subLabel: z.string().max(60).optional(),
+              dateText: z.string().max(30).optional(),
+              textValue: z.string().max(200).optional(),
+              checked: z.boolean().optional(),
+              renderedPngBase64: z.string().max(400_000).optional(),
+            })
+          )
+          .max(50),
+      })
+      .parse(await c.req.json());
+
+    try {
+      const res = updateSignerOwnStampFields(toWorkflowDeps(services), {
+        inviteToken: token,
+        fields: body.fields,
+      });
+      return c.json(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === "STAMP_FIELD_FORBIDDEN") {
+        throw new HttpError(403, "STAMP_FIELD_FORBIDDEN", "他の署名者の押印欄は編集できません");
+      }
+      if (msg === "SIGNER_ALREADY_SIGNED") {
+        throw new HttpError(409, "SIGNER_ALREADY_SIGNED", "署名完了後は押印内容を変更できません");
+      }
+      if (msg === "INVALID_STAMP_PNG") {
+        throw new HttpError(400, "INVALID_STAMP_PNG", "印影PNG画像が不正またはサイズ超過です");
+      }
+      throw err;
+    }
+  });
+
+  r.post("/:token/identity", async (c) => {
+    const token = c.req.param("token");
+    const body = z
+      .object({
+        declaredName: z.string().min(1).max(120),
+        declaredOrganization: z.string().max(120).default(""),
+        declaredTitle: z.string().max(120).default(""),
+      })
+      .parse(await c.req.json());
+
+    const res = declareSignerIdentityAndReview(toWorkflowDeps(services), {
+      inviteToken: token,
+      declaredName: body.declaredName,
+      declaredOrganization: body.declaredOrganization,
+      declaredTitle: body.declaredTitle,
+    });
+    return c.json(res);
+  });
+
+  r.post("/:token/webauthn/register/options", async (c) => {
+    const token = c.req.param("token");
+    const res = await createInviteSignerWebAuthnRegOptions(toWorkflowDeps(services), token);
+    return c.json(res);
+  });
+
+  r.post("/:token/webauthn/register/verify", async (c) => {
+    const token = c.req.param("token");
+    const body = z
+      .object({
+        challengeId: z.string().min(1),
+        response: z.unknown(),
+      })
+      .parse(await c.req.json());
+
+    const res = await verifyInviteSignerWebAuthnReg(toWorkflowDeps(services), {
+      inviteToken: token,
+      challengeId: body.challengeId,
+      response: body.response as RegistrationResponseJSON,
+    });
+    return c.json(res);
+  });
+
+  r.post("/:token/intent", async (c) => {
+    const token = c.req.param("token");
+    const body = z
+      .object({ authMethod: z.enum(["webauthn", "totp"]).default("webauthn") })
+      .parse(await c.req.json().catch(() => ({})));
+    const res = await createSigningIntentChallenge(toWorkflowDeps(services), {
+      inviteToken: token,
+      authMethod: body.authMethod,
+    });
+    return c.json(res);
+  });
+
+  r.post("/:token/intent/confirm", async (c) => {
+    const token = c.req.param("token");
+    const body = z
+      .object({
+        intentId: z.string().min(1),
+        webauthnChallengeId: z.string().optional(),
+        webauthnResponse: z.unknown().optional(),
+        totpCode: z.string().optional(),
+      })
+      .parse(await c.req.json());
+
+    const res = await confirmSigningIntent(toWorkflowDeps(services), {
+      inviteToken: token,
+      intentId: body.intentId,
+      ...(body.webauthnChallengeId !== undefined
+        ? { webauthnChallengeId: body.webauthnChallengeId }
+        : {}),
+      ...(body.webauthnResponse !== undefined
+        ? { webauthnResponse: body.webauthnResponse as AuthenticationResponseJSON }
+        : {}),
+      ...(body.totpCode !== undefined ? { totpCode: body.totpCode } : {}),
+    });
+    return c.json(res);
+  });
+
+  r.post("/:token/complete", async (c) => {
+    const token = c.req.param("token");
+    const body = z.object({ intentId: z.string().min(1) }).parse(await c.req.json());
+    const res = await completeSignerSignature(toWorkflowDeps(services), {
+      inviteToken: token,
+      intentId: body.intentId,
+    });
+    return c.json(res);
+  });
+
+  return r;
+}

@@ -1,0 +1,69 @@
+name: CD (Publish Container Image for pre-production & production)
+
+on:
+  push:
+    branches:
+      - pre-production
+      - production
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+jobs:
+  audit-and-publish:
+    name: Supply-Chain Gate & Publish Container Image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Takumi Guard (Malicious Package Proxy)
+        uses: flatt-security/setup-takumi-guard-npm@v1
+
+      - name: Supply-chain gate (npm audit)
+        run: |
+          TMP_AUDIT_DIR="$(mktemp -d)"
+          cp package.json "$TMP_AUDIT_DIR/"
+          cd "$TMP_AUDIT_DIR"
+          npm install --package-lock-only --ignore-scripts --no-fund
+          npm audit --audit-level=high
+          rm -rf "$TMP_AUDIT_DIR"
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/production' }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Containerfile image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Containerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

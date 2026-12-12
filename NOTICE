@@ -1,0 +1,21 @@
+Japanese Self-Hosted Contract Infrastructure
+Copyright 2026 Japanese Self-Hosted Contract Infrastructure Contributors
+
+This product includes software developed by third-party open source projects.
+See SBOM and package.json / bun.lock for the full dependency tree and license inventory.
+
+Key runtime and library notices (Step 0 PoC baseline):
+- Bun runtime (MIT)
+- Hono (MIT)
+- React / React DOM (MIT)
+- React Router (MIT)
+- @simplewebauthn/server / @simplewebauthn/browser (MIT)
+- @noble/post-quantum (MIT)
+- pdf-lib / @pdf-lib/fontkit (MIT)
+- pdfjs-dist (Apache-2.0)
+- cborg (Apache-2.0)
+- fflate (MIT)
+- pkijs / asn1js (BSD-3-Clause)
+- pvutils (MIT)
+- zod (MIT)
+- BIZ UDGothic font (SIL OFL-1.1, Morisawa Inc.)

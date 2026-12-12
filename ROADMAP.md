@@ -1,0 +1,27 @@
+# Roadmap
+
+## v0.1.0（初期リリース済み基盤）
+- 単一 distroless コンテナ + 2 UID/GID 分離（Application Process `10001` / Signer Worker `10002`）+ UDS `SO_PEERCRED` + `shutdown-pipe`
+- Bun + Hono + `bun:sqlite` + React 19 + React Router + CloudSign 型 4 ステップ進捗 UI・押印エディタ
+- 送信者側位置配置 → 署名者側リアルタイム文字/日付編集・自分で押印する UI + 第 2 署名者以降の PDF Incremental Update 視覚押印（`/SMask` 付き `/Stamp`）
+- 同梱日本語オープンフォント（`BIZUDGothic-Regular.ttf`, OFL 1.1）非サブセット埋込による日本語スタンプ・合意締結証明書 PDF 生成
+- WebAuthn パスキー + JCS 正規化署名意思紐付け + 管理された例外 TOTP 代替
+- PAdES-B-B (`ETSI.CAdES.detached`) 複数署名 + Stage Attestation + 合意締結証明書 (PDF/JSON)
+- `ML-DSA-65` Evidence Manifest + 独立オフライン Verifier CLI + 電帳法検索・CSV/ZIP 出力 + オンライン整合バックアップ復元
+- DigiCert RFC 3161 TSA 補助連携（オプトイン・`DigiCert Trusted Root G4` 同梱検証・失敗詳細表示＆再取得 UI）
+- GitLab-flow ブランチ構成 + GitHub Actions CI/CD（Takumi Guard + `npm audit` + ライセンス検査 + 自動テスト + コンテナ検証/公開）
+
+## 次期優先項目（未着手・計画中）
+1. **PAdES 長期署名拡張 (`PAdES-B-T` / `PAdES-B-LT` / `PAdES-B-LTA`)**:
+   - CMS unsigned attribute への署名タイムスタンプ埋込（`B-T`）
+   - DSS（Document Security Store）への証明書チェーン・OCSP/CRL 失効情報埋込（`B-LT`）
+   - `ETSI.RFC3161` 文書タイムスタンプ連続追加および SQLite 保全更新キュー（`B-LTA`）
+2. **日本の総務大臣認定 TSA・独自 TSA 設定機能**:
+   - 認定 TSA プロバイダアダプタ、API 認証（API Key / mTLS）、任意 TSA ルート証明書 PEM 登録・認定区分メタデータ管理 UI
+3. **外部 CA / AATL 証明書インポート・HSM/KMS 連携**:
+   - `KeyProvider` アダプター追加による外部 CA 発行証明書（PEM / PKCS#12 / CSR）や PKCS#11 HSM / KMS 対応
+4. **PDF 相互運用マトリクス整備**:
+   - Adobe Acrobat Reader 各環境・PDF.js・複数 PAdES 検証ツールでの実機検証レポートとフィクスチャ拡充
+5. **メール通知・運用機能**:
+   - SMTP / トランザクションメールによる招待 URL 自動送信、および実ブラウザ E2E テスト（Playwright）
+6. **Composite ML-DSA (RFC 10073 / RFC 10082) 評価 PoC**

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.poc-tmp/
+secrets/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+*.pem
+!poc/poc5-freetsa/trust-anchors/*.pem
+!src/evidence/trust-anchors/*.pem
+*.p12
+*.key
+!tests/fixtures/**
+.DS_Store

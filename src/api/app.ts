@@ -1,0 +1,141 @@
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { requestId } from "hono/request-id";
+import { serveStatic } from "@hono/bun";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ZodError } from "zod";
+import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
+import {
+  csrfAndOriginMiddleware,
+  HttpError,
+  rateLimitMiddleware,
+  securityHeadersMiddleware,
+  sessionAndClientMiddleware,
+  SlidingWindowRateLimiter,
+} from "./middleware/security.ts";
+import { createAuthRoutes } from "./routes/auth.ts";
+import { createContractRoutes } from "./routes/contracts.ts";
+import { createPublicSigningRoutes } from "./routes/signing.ts";
+import { createSystemRoutes } from "./routes/system.ts";
+import { createVerifyAndAuditRoutes } from "./routes/verify.ts";
+import type { ApiServices, HonoAppEnv } from "./types.ts";
+
+function mapErrorToHttpStatus(err: Error): { status: number; code: string; message: string } {
+  if (err instanceof HttpError) {
+    return { status: err.status, code: err.code, message: err.message };
+  }
+  if (err instanceof ZodError) {
+    return {
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: err.issues[0]?.message ?? "Invalid request payload",
+    };
+  }
+  const msg = err.message;
+  if (
+    msg.includes("NOT_FOUND") ||
+    msg === "CONTRACT_NOT_FOUND" ||
+    msg === "INVITE_NOT_FOUND"
+  ) {
+    return { status: 404, code: msg.split(":")[0] ?? "NOT_FOUND", message: msg };
+  }
+  if (
+    msg.includes("ALREADY_") ||
+    msg.includes("IMMUTABLE") ||
+    msg.includes("INVALID_CONTRACT_TRANSITION") ||
+    msg.includes("INVALID_SIGNER_TRANSITION") ||
+    msg.includes("CONFLICT") ||
+    msg.includes("CHANGED")
+  ) {
+    return { status: 409, code: msg.split(":")[0] ?? "CONFLICT", message: msg };
+  }
+  if (
+    msg.includes("REAUTH_REQUIRED") ||
+    msg.includes("INVITE_") ||
+    msg.includes("WEBAUTHN_") ||
+    msg.includes("TOTP_") ||
+    msg.includes("INTENT_") ||
+    msg.includes("INVALID_PDF") ||
+    msg.includes("SVG_") ||
+    msg.includes("REQUIRED") ||
+    msg.includes("UNSUPPORTED_")
+  ) {
+    return { status: 400, code: msg.split(":")[0] ?? "BAD_REQUEST", message: msg };
+  }
+  return { status: 500, code: "INTERNAL_ERROR", message: "Internal server error" };
+}
+
+export function createApp(services: ApiServices): Hono<HonoAppEnv> {
+  const app = new Hono<HonoAppEnv>();
+
+  app.use("*", requestId());
+  app.use("*", securityHeadersMiddleware());
+
+  app.onError((err, c) => {
+    const mapped = mapErrorToHttpStatus(err);
+    return c.json(
+      {
+        error: mapped.code,
+        message: mapped.message,
+        requestId: c.get("requestId") ?? "unknown",
+      },
+      mapped.status as 400 | 401 | 403 | 404 | 409 | 413 | 429 | 500
+    );
+  });
+
+  // API boundary middleware
+  app.use("/api/*", sessionAndClientMiddleware(services.db, services.config));
+  app.use("/api/*", csrfAndOriginMiddleware(services.config));
+  app.use(
+    "/api/*",
+    bodyLimit({
+      maxSize: APP_PROTOCOL_CONSTANTS.MAX_UDS_FRAME_BYTES,
+      onError: (c) => c.json({ error: "PAYLOAD_TOO_LARGE", message: "Request body too large" }, 413),
+    })
+  );
+
+  // Rate limiting on auth and public signing endpoints
+  const authLimiter = new SlidingWindowRateLimiter(30, 60_000);
+  const signLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  app.use(
+    "/api/v1/auth/*",
+    rateLimitMiddleware(authLimiter, (c) => `auth:${c.get("clientIp")}`)
+  );
+  app.use(
+    "/api/v1/sign/*",
+    rateLimitMiddleware(signLimiter, (c) => `sign:${c.get("clientIp")}:${c.req.param("token") ?? ""}`)
+  );
+
+  const apiV1 = new Hono<HonoAppEnv>();
+  apiV1.route("/", createSystemRoutes(services));
+  apiV1.route("/auth", createAuthRoutes(services));
+  apiV1.route("/contracts", createContractRoutes(services));
+  apiV1.route("/sign", createPublicSigningRoutes(services));
+  apiV1.route("/", createVerifyAndAuditRoutes(services));
+
+  app.route("/api/v1", apiV1);
+
+  // Never fall back API 404s to SPA index.html
+  app.all("/api/*", (c) => {
+    return c.json(
+      { error: "NOT_FOUND", message: "API route not found", requestId: c.get("requestId") },
+      404
+    );
+  });
+
+  // Static SPA assets
+  app.use("/assets/*", serveStatic({ root: services.config.staticDir }));
+
+  // SPA fallback ONLY for HTML navigation requests
+  app.get("*", (c) => {
+    const accept = c.req.header("accept") ?? "";
+    const indexPath = join(services.config.staticDir, "index.html");
+    if (accept.includes("text/html") && existsSync(indexPath)) {
+      return c.html(readFileSync(indexPath, "utf8"));
+    }
+    return c.text("Not Found", 404);
+  });
+
+  return app;
+}
