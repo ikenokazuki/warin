@@ -8,6 +8,7 @@ import {
   exportContractsBulkZip,
   exportContractsCsv,
   prepareAndFreezeContract,
+  resetSignerPasskeys,
   saveStampFields,
   searchContracts,
   uploadContractPdf,
@@ -481,6 +482,19 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     tx();
 
     return c.json({ ok: true });
+  });
+
+  r.post("/:id/signers/:signerId/passkeys/reset", (c) => {
+    const session = requireSession(c, ["owner", "admin"]);
+    const res = resetSignerPasskeys(toWorkflowDeps(services), {
+      tenantId: session.tenantId,
+      contractId: c.req.param("id"),
+      contractSignerId: c.req.param("signerId"),
+      actorId: session.userId,
+      actorRole: session.role,
+      authMethod: session.authMethod,
+    });
+    return c.json(res);
   });
 
   r.post("/:id/prepare", async (c) => {

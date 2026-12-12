@@ -123,7 +123,7 @@ describe("Signing intent v2", () => {
 
       updateSignerOwnStampFields(env.deps, {
         inviteToken: token2,
-        fields: [{ fieldId: "stamp-2", label: "変更後" }],
+        fields: [{ fieldId: fc.signers[1]!.stampFieldId, label: "変更後" }],
       });
 
       await expect(

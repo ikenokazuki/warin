@@ -32,7 +32,7 @@ interface ChallengeRow {
   consumed_at: string | null;
 }
 
-interface StoredCredRow {
+export interface StoredCredRow {
   id: string;
   user_id: string | null;
   signer_identity_id: string | null;
@@ -40,6 +40,26 @@ interface StoredCredRow {
   public_key: Uint8Array;
   counter: number;
   transports_json: string;
+}
+
+/**
+ * Active passkeys of the signer's group: every signer identity in the same tenant with the same
+ * normalized email (signers without an email form a group of one).
+ */
+export function listActiveSignerGroupCredentials(db: Database, signerIdentityId: string): StoredCredRow[] {
+  return db
+    .query(
+      `SELECT wc.id, wc.user_id, wc.signer_identity_id, wc.credential_id, wc.public_key, wc.counter, wc.transports_json
+       FROM webauthn_credentials wc
+       JOIN signer_identities si ON si.id = wc.signer_identity_id
+       JOIN signer_identities me ON me.id = ?1
+       WHERE wc.revoked_at IS NULL
+         AND (si.id = me.id
+              OR (me.email_normalized IS NOT NULL AND si.tenant_id = me.tenant_id
+                  AND si.email_normalized = me.email_normalized))
+       ORDER BY wc.created_at ASC, wc.id ASC`
+    )
+    .all(signerIdentityId) as StoredCredRow[];
 }
 
 function getExistingCredentials(
@@ -54,11 +74,7 @@ function getExistingCredentials(
       .all(target.userId) as StoredCredRow[];
   }
   if (target.signerIdentityId) {
-    return db
-      .query(
-        "SELECT id, user_id, signer_identity_id, credential_id, public_key, counter, transports_json FROM webauthn_credentials WHERE signer_identity_id = ?1 AND revoked_at IS NULL"
-      )
-      .all(target.signerIdentityId) as StoredCredRow[];
+    return listActiveSignerGroupCredentials(db, target.signerIdentityId);
   }
   return [];
 }
@@ -208,6 +224,11 @@ export async function verifyAndStoreWebAuthnRegistration(
     throw new Error("WEBAUTHN_REGISTRATION_FAILED");
   }
 
+  // Checked after the await so a registration started before another one finished is refused too.
+  if (ch.signer_identity_id && listActiveSignerGroupCredentials(db, ch.signer_identity_id).length > 0) {
+    throw new Error("SIGNER_PASSKEY_ALREADY_REGISTERED");
+  }
+
   const info = verification.registrationInfo;
   const credRecordId = uuidv7();
   const nowIso = new Date(nowMs).toISOString();
@@ -332,7 +353,10 @@ export async function verifyWebAuthnAssertion(
   if (ch.user_id && credRow.user_id !== ch.user_id) {
     throw new Error("WEBAUTHN_CREDENTIAL_OWNER_MISMATCH");
   }
-  if (ch.signer_identity_id && credRow.signer_identity_id !== ch.signer_identity_id) {
+  if (
+    ch.signer_identity_id &&
+    !listActiveSignerGroupCredentials(db, ch.signer_identity_id).some((c) => c.id === credRow.id)
+  ) {
     throw new Error("WEBAUTHN_CREDENTIAL_OWNER_MISMATCH");
   }
 

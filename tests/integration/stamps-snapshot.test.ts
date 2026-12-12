@@ -44,7 +44,10 @@ describe("Stamp appearance is frozen at intent confirmation", () => {
       const auth = await registerSignerPasskey(env, token);
       await confirmIntentWithPasskey(env, token, auth);
       expect(() =>
-        updateSignerOwnStampFields(env.deps, { inviteToken: token, fields: [{ fieldId: "stamp-1", label: "後から" }] })
+        updateSignerOwnStampFields(env.deps, {
+          inviteToken: token,
+          fields: [{ fieldId: fc.signers[0]!.stampFieldId, label: "後から" }],
+        })
       ).toThrow("SIGNER_INTENT_ALREADY_CONFIRMED");
     } finally {
       env.close();
@@ -58,20 +61,20 @@ describe("Stamp appearance is frozen at intent confirmation", () => {
       const token = fc.signers[0]!.inviteToken;
       updateSignerOwnStampFields(env.deps, {
         inviteToken: token,
-        fields: [{ fieldId: "stamp-1", renderedPngBase64: solidPngB64(200, 0, 0) }],
+        fields: [{ fieldId: fc.signers[0]!.stampFieldId, renderedPngBase64: solidPngB64(200, 0, 0) }],
       });
       const auth = await registerSignerPasskey(env, token);
       const intent = await confirmIntentWithPasskey(env, token, auth);
 
       // Tamper the live row after consent: the signature must still use the consented image.
       const row = env.db
-        .query("SELECT appearance_config_json FROM stamp_fields WHERE field_id = 'stamp-1'")
-        .get() as { appearance_config_json: string };
+        .query("SELECT appearance_config_json FROM stamp_fields WHERE field_id = ?1")
+        .get(fc.signers[0]!.stampFieldId) as { appearance_config_json: string };
       const cfg = JSON.parse(row.appearance_config_json) as Record<string, unknown>;
       cfg["renderedPngBase64"] = solidPngB64(0, 0, 200);
       env.db
-        .query("UPDATE stamp_fields SET appearance_config_json = ?1 WHERE field_id = 'stamp-1'")
-        .run(JSON.stringify(cfg));
+        .query("UPDATE stamp_fields SET appearance_config_json = ?1 WHERE field_id = ?2")
+        .run(JSON.stringify(cfg), fc.signers[0]!.stampFieldId);
 
       const res = await completeSignerSignature(env.deps, { inviteToken: token, intentId: intent.intentId });
       const sig = env.db

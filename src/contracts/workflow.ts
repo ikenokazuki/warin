@@ -12,6 +12,7 @@ import {
 import {
   createWebAuthnAuthenticationChallenge,
   createWebAuthnRegistrationChallenge,
+  listActiveSignerGroupCredentials,
   verifyAndStoreWebAuthnRegistration,
   verifyWebAuthnAssertion,
 } from "../auth/webauthn.ts";
@@ -926,6 +927,11 @@ export async function createInviteSignerWebAuthnRegOptions(
     display_name: string;
     email_normalized: string | null;
   };
+  if (!identity.email_normalized) throw new Error("SIGNER_EMAIL_REQUIRED");
+  // One passkey per counterparty email; a lost one is replaced only after the issuer resets it.
+  if (listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId).length > 0) {
+    throw new Error("SIGNER_PASSKEY_ALREADY_REGISTERED");
+  }
 
   return createWebAuthnRegistrationChallenge(deps.db, {
     flowType: "register_signer",
@@ -933,9 +939,58 @@ export async function createInviteSignerWebAuthnRegOptions(
     rpId: deps.rpId,
     expectedOrigin: deps.expectedOrigin,
     signerIdentityId: invite.signerIdentityId,
-    userName: identity.email_normalized ?? `signer-${invite.signerIdentityId}`,
+    userName: identity.email_normalized,
     userDisplayName: identity.display_name,
   });
+}
+
+/** Revokes every active passkey of the signer's email group (issuer-side recovery for a lost device). */
+export function resetSignerPasskeys(
+  deps: WorkflowDeps,
+  opts: {
+    tenantId: string;
+    contractId: string;
+    contractSignerId: string;
+    actorId: string;
+    actorRole: string;
+    authMethod: string;
+  }
+): { revokedCredentialIds: string[] } {
+  const signer = deps.db
+    .query(
+      `SELECT cs.signer_identity_id, si.email_normalized
+       FROM contract_signers cs
+       JOIN contracts c ON c.id = cs.contract_id
+       JOIN signer_identities si ON si.id = cs.signer_identity_id
+       WHERE cs.id = ?1 AND c.id = ?2 AND c.tenant_id = ?3`
+    )
+    .get(opts.contractSignerId, opts.contractId, opts.tenantId) as {
+    signer_identity_id: string;
+    email_normalized: string | null;
+  } | null;
+  if (!signer) throw new Error("SIGNER_NOT_FOUND");
+
+  const nowIso = new Date().toISOString();
+  let revokedCredentialIds: string[] = [];
+  const tx = deps.db.transaction(() => {
+    const creds = listActiveSignerGroupCredentials(deps.db, signer.signer_identity_id);
+    revokedCredentialIds = creds.map((c) => c.credential_id);
+    for (const c of creds) {
+      deps.db.query("UPDATE webauthn_credentials SET revoked_at = ?1 WHERE id = ?2").run(nowIso, c.id);
+    }
+    appendAuditEvent(deps.db, {
+      tenantId: opts.tenantId,
+      actorId: opts.actorId,
+      actorRole: opts.actorRole,
+      authMethod: opts.authMethod,
+      eventType: "SIGNER_PASSKEYS_RESET",
+      objectType: "contract_signer",
+      objectId: opts.contractSignerId,
+      metadata: { email: signer.email_normalized, revokedCredentialIds },
+    });
+  });
+  tx();
+  return { revokedCredentialIds };
 }
 
 export async function verifyInviteSignerWebAuthnReg(

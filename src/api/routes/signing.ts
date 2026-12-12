@@ -5,6 +5,7 @@ import type {
 } from "@simplewebauthn/server";
 import { z } from "zod";
 import { lookupActiveInvite } from "../../auth/invitations.ts";
+import { listActiveSignerGroupCredentials } from "../../auth/webauthn.ts";
 import {
   completeSignerSignature,
   confirmSigningIntent,
@@ -56,13 +57,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
 
     if (!info) throw new HttpError(404, "SIGNER_NOT_FOUND", "Invitation target not found");
 
-    const hasPasskey = Boolean(
-      services.db
-        .query(
-          "SELECT id FROM webauthn_credentials WHERE signer_identity_id = ?1 AND revoked_at IS NULL LIMIT 1"
-        )
-        .get(invite.signerIdentityId)
-    );
+    const hasPasskey = listActiveSignerGroupCredentials(services.db, invite.signerIdentityId).length > 0;
 
     const stampFields = services.db
       .query(

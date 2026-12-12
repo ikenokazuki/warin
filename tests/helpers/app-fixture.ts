@@ -7,6 +7,8 @@ import { PDFDocument, StandardFonts } from "pdf-lib";
 import { createApp } from "../../src/api/app.ts";
 import { loadAppConfig } from "../../src/config/env.ts";
 import { issueSignatureInvite } from "../../src/auth/invitations.ts";
+import { createSession } from "../../src/auth/sessions.ts";
+import { uuidv7 } from "../../src/crypto/hashing.ts";
 import {
   addContractSigner,
   confirmSigningIntent,
@@ -145,12 +147,12 @@ export interface FrozenContract {
   tenantId: string;
   ownerUserId: string;
   contractId: string;
-  signers: Array<{ contractSignerId: string; signerIdentityId: string; inviteToken: string }>;
+  signers: Array<{ contractSignerId: string; signerIdentityId: string; inviteToken: string; stampFieldId: string }>;
 }
 
 /**
  * Initializes the tenant directly (no HTTP setup), then builds a frozen contract with one
- * company_round stamp per party (field id "stamp-<sequence>") and an invite per party.
+ * company_round stamp per party (stampFieldId; field ids are unique across the DB) and an invite per party.
  */
 export async function createFrozenContract(
   env: TestEnv,
@@ -206,7 +208,7 @@ export async function addFrozenContract(
     tenantId,
     contractId,
     fields: added.map((a, i) => ({
-      fieldId: `stamp-${i + 1}`,
+      fieldId: `${contractId}-stamp-${i + 1}`,
       pageIndex: 0,
       fieldType: "company_round" as const,
       signerId: a.contractSignerId,
@@ -223,9 +225,10 @@ export async function addFrozenContract(
     tenantId,
     ownerUserId,
     contractId,
-    signers: added.map((a) => ({
+    signers: added.map((a, i) => ({
       ...a,
       inviteToken: issueSignatureInvite(env.db, { contractSignerId: a.contractSignerId }).rawToken,
+      stampFieldId: `${contractId}-stamp-${i + 1}`,
     })),
   };
 }
@@ -267,4 +270,29 @@ export async function confirmIntentWithPasskey(
     webauthnResponse: await auth.authenticate(intent.webauthn!.options.challenge, TEST_ORIGIN, TEST_RP_ID),
   });
   return intent;
+}
+
+/** Logs a user in without HTTP (for tenants built with createFrozenContract). */
+export function sessionFor(env: TestEnv, tenantId: string, userId: string): HttpSession {
+  const issued = createSession(env.db, { userId, tenantId, authMethod: "test" });
+  return { tenantId, ownerUserId: userId, cookie: `jc_session=${issued.rawToken}`, csrfToken: issued.session.csrfSecret };
+}
+
+export function addUser(env: TestEnv, tenantId: string, role: string, email: string): string {
+  const id = uuidv7();
+  const now = new Date().toISOString();
+  env.db
+    .query(
+      `INSERT INTO users (id, tenant_id, email_normalized, display_name, role, status, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'active', ?6, ?6)`
+    )
+    .run(id, tenantId, email, role, role, now);
+  return id;
+}
+
+/** A second tenant in the same DB (initializeTenantAndOwner refuses more than one). */
+export function addTenant(env: TestEnv, name: string, ownerEmail: string): { tenantId: string; ownerUserId: string } {
+  const tenantId = uuidv7();
+  env.db.query("INSERT INTO tenants (id, name, created_at) VALUES (?1, ?2, ?3)").run(tenantId, name, new Date().toISOString());
+  return { tenantId, ownerUserId: addUser(env, tenantId, "owner", ownerEmail) };
 }
