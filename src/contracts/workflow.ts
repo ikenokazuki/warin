@@ -819,6 +819,9 @@ export function updateSignerOwnStampFields(
   if (signer.signer_status === "SIGNED") {
     throw new Error("SIGNER_ALREADY_SIGNED");
   }
+  if (signer.signer_status === "INTENT_CONFIRMED") {
+    throw new Error("SIGNER_INTENT_ALREADY_CONFIRMED");
+  }
 
   const contract = deps.db
     .query("SELECT id, tenant_id, current_version FROM contracts WHERE id = ?1")
@@ -1339,6 +1342,7 @@ export async function completeSignerSignature(
     contract_signer_id: string;
     document_version: number;
     document_sha256: string;
+    stamps_config_canonical_json: string | null;
     confirmed_at: string | null;
     consumed_at: string | null;
   } | null;
@@ -1592,37 +1596,11 @@ export async function completeSignerSignature(
   let allSigned = false;
 
   try {
-    const signerFieldRows = deps.db
-      .query(
-        "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2 AND signer_id = ?3 ORDER BY page_index ASC, field_id ASC"
-      )
-      .all(contract.id, contract.current_version, signerRow.id) as Array<{
-      field_id: string;
-      page_index: number;
-      field_type: StampFieldRecord["fieldType"];
-      signer_id: string;
-      x_norm: number;
-      y_norm: number;
-      width_norm: number;
-      height_norm: number;
-      rotation_deg: number;
-      appearance_config_json: string;
-    }>;
-
-    const signerStampFields: StampFieldRecord[] = signerFieldRows.map((r) => ({
-      fieldId: r.field_id,
-      pageIndex: r.page_index,
-      fieldType: r.field_type,
-      signerId: r.signer_id,
-      xNorm: r.x_norm,
-      yNorm: r.y_norm,
-      widthNorm: r.width_norm,
-      heightNorm: r.height_norm,
-      rotationDeg: r.rotation_deg,
-      appearanceConfig: JSON.parse(
-        r.appearance_config_json
-      ) as StampFieldRecord["appearanceConfig"],
-    }));
+    // Render exactly what the signer consented to, not the live stamp_fields rows.
+    if (!existingIntent.stamps_config_canonical_json) throw new Error("INTENT_STAMPS_SNAPSHOT_MISSING");
+    const signerStampFields = (
+      JSON.parse(existingIntent.stamps_config_canonical_json) as StampFieldRecord[]
+    ).filter((f) => f.signerId === signerRow.id);
 
     if (!hasExistingSignatures) {
       if (signerStampFields.length > 0) {
