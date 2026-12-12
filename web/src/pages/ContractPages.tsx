@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import { PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
@@ -116,9 +116,41 @@ interface DraftCounterparty {
   displayName: string;
   organizationName: string;
   emailNormalized: string;
+  chatService: string;
+  chatId: string;
   roleLabel: string;
   assuranceMethod: string;
   assuranceNote: string;
+}
+
+/** Chat contact is optional but must be given as a pair (service + ID). */
+function chatFields(service: string, id: string): { chatService?: string; chatId?: string } | "INCOMPLETE" {
+  const sv = service.trim();
+  const iv = id.trim();
+  if (!sv && !iv) return {};
+  if (!sv || !iv) return "INCOMPLETE";
+  return { chatService: sv, chatId: iv };
+}
+
+function ChatInputs(props: {
+  service: string;
+  id: string;
+  onService: (v: string) => void;
+  onId: (v: string) => void;
+  label: string;
+}) {
+  return (
+    <div className="grid-2">
+      <div>
+        <label>{props.label} チャットのサービス名（任意。例: Slack）</label>
+        <input value={props.service} maxLength={40} onChange={(e) => props.onService(e.target.value)} />
+      </div>
+      <div>
+        <label>{props.label} チャットの ID・名前（任意）</label>
+        <input value={props.id} maxLength={120} onChange={(e) => props.onId(e.target.value)} />
+      </div>
+    </div>
+  );
 }
 
 /** Screen 4: Create Draft Contract + Upload PDF + Configure Self & Counterparty Signers */
@@ -139,6 +171,8 @@ export function ContractCreatePage() {
   const [selfOrg, setSelfOrg] = useState(currentUser?.tenantName ?? "");
   const [selfEmail, setSelfEmail] = useState(currentUser?.emailNormalized ?? "");
   const [selfRoleLabel, setSelfRoleLabel] = useState("甲（自社）");
+  const [senderChatService, setSenderChatService] = useState("");
+  const [senderChatId, setSenderChatId] = useState("");
 
   const [counterparties, setCounterparties] = useState<DraftCounterparty[]>([
     {
@@ -146,6 +180,8 @@ export function ContractCreatePage() {
       displayName: "",
       organizationName: "",
       emailNormalized: "",
+      chatService: "",
+      chatId: "",
       roleLabel: "乙（相手方）",
       assuranceMethod: "known_contact_verified",
       assuranceNote: "",
@@ -164,6 +200,8 @@ export function ContractCreatePage() {
         displayName: "",
         organizationName: "",
         emailNormalized: "",
+        chatService: "",
+        chatId: "",
         roleLabel: `署名者${idx + (includeSelf ? 1 : 0)}`,
         assuranceMethod: "known_contact_verified",
         assuranceNote: "",
@@ -187,19 +225,19 @@ export function ContractCreatePage() {
       return;
     }
 
-    const orderedSigners: Array<{
-      sequence: number;
-      roleLabel: string;
-      displayName: string;
-      organizationName: string;
-      emailNormalized?: string;
-      identityAssuranceMethod: string;
-      identityAssuranceNote: string;
-    }> = [];
+    const orderedSigners: Array<Record<string, string | number>> = [];
+    const issuerChat = chatFields(senderChatService, senderChatId);
+    if (issuerChat === "INCOMPLETE") {
+      setErr("発行者のチャットは、サービス名と ID の両方を入力してください");
+      return;
+    }
+    const senderChat = issuerChat.chatService
+      ? { senderChatService: issuerChat.chatService, senderChatId: issuerChat.chatId }
+      : {};
 
     if (includeSelf) {
-      if (!selfName.trim()) {
-        setErr("自社署名者名を入力してください");
+      if (!selfName.trim() || !selfEmail.trim()) {
+        setErr("自社署名者名とメールアドレスを入力してください");
         return;
       }
       orderedSigners.push({
@@ -207,15 +245,22 @@ export function ContractCreatePage() {
         roleLabel: selfRoleLabel.trim() || "甲（自社）",
         displayName: selfName.trim(),
         organizationName: selfOrg.trim(),
-        ...(selfEmail.trim() ? { emailNormalized: selfEmail.trim() } : {}),
+        emailNormalized: selfEmail.trim(),
+        // The self signer is the issuer, so the issuer's chat contact applies.
+        ...issuerChat,
         identityAssuranceMethod: "internal_directory_verified",
         identityAssuranceNote: "ログイン済み組織アカウントによる自社署名",
       });
     }
 
     for (const cp of counterparties) {
-      if (!cp.displayName.trim()) {
-        setErr("相手方署名者名を入力してください");
+      if (!cp.displayName.trim() || !cp.emailNormalized.trim()) {
+        setErr("相手方署名者名とメールアドレスを入力してください");
+        return;
+      }
+      const chat = chatFields(cp.chatService, cp.chatId);
+      if (chat === "INCOMPLETE") {
+        setErr(`${cp.displayName.trim()} のチャットは、サービス名と ID の両方を入力してください`);
         return;
       }
       orderedSigners.push({
@@ -223,7 +268,8 @@ export function ContractCreatePage() {
         roleLabel: cp.roleLabel.trim() || `署名者${orderedSigners.length + 1}`,
         displayName: cp.displayName.trim(),
         organizationName: cp.organizationName.trim(),
-        ...(cp.emailNormalized.trim() ? { emailNormalized: cp.emailNormalized.trim() } : {}),
+        emailNormalized: cp.emailNormalized.trim(),
+        ...chat,
         identityAssuranceMethod: cp.assuranceMethod,
         identityAssuranceNote: cp.assuranceNote,
       });
@@ -244,6 +290,7 @@ export function ContractCreatePage() {
           counterpartyName,
           transactionDate,
           amountMinor: amountMinor ? Number.parseInt(amountMinor, 10) : null,
+          ...senderChat,
         }),
       });
 
@@ -301,6 +348,14 @@ export function ContractCreatePage() {
             </div>
           </div>
 
+          <ChatInputs
+            label="発行者の"
+            service={senderChatService}
+            id={senderChatId}
+            onService={setSenderChatService}
+            onId={setSenderChatId}
+          />
+
           <label>契約書PDF *</label>
           <input type="file" accept="application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required />
 
@@ -335,8 +390,14 @@ export function ContractCreatePage() {
                     <input value={selfOrg} onChange={(e) => setSelfOrg(e.target.value)} />
                   </div>
                   <div>
-                    <label>メールアドレス（任意）</label>
-                    <input type="email" value={selfEmail} onChange={(e) => setSelfEmail(e.target.value)} />
+                    <label>メールアドレス *</label>
+                    <input
+                      type="email"
+                      autoComplete="email"
+                      value={selfEmail}
+                      onChange={(e) => setSelfEmail(e.target.value)}
+                      required={includeSelf}
+                    />
                   </div>
                 </div>
               </div>
@@ -386,14 +447,22 @@ export function ContractCreatePage() {
                     />
                   </div>
                   <div>
-                    <label>メールアドレス（任意）</label>
+                    <label>メールアドレス *</label>
                     <input
                       type="email"
                       value={cp.emailNormalized}
                       onChange={(e) => updateCounterparty(cp.key, { emailNormalized: e.target.value })}
+                      required
                     />
                   </div>
                 </div>
+                <ChatInputs
+                  label=""
+                  service={cp.chatService}
+                  id={cp.chatId}
+                  onService={(v) => updateCounterparty(cp.key, { chatService: v })}
+                  onId={(v) => updateCounterparty(cp.key, { chatId: v })}
+                />
                 <div className="grid-2">
                   <div>
                     <label>本人・権限確認の根拠 *</label>
@@ -467,6 +536,8 @@ export function ContractEditorPage() {
   const [newName, setNewName] = useState("");
   const [newOrg, setNewOrg] = useState("");
   const [newEmail, setNewEmail] = useState("");
+  const [newChatService, setNewChatService] = useState("");
+  const [newChatId, setNewChatId] = useState("");
 
   const editorSigners: EditorSignerInfo[] = data.signers.map((s) => ({
     id: s.id,
@@ -536,6 +607,11 @@ export function ContractEditorPage() {
   const handleAddInlineSigner = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr("");
+    const chat = chatFields(newChatService, newChatId);
+    if (chat === "INCOMPLETE") {
+      setErr("チャットは、サービス名と ID の両方を入力してください");
+      return;
+    }
     try {
       const nextSeq = data.signers.reduce((max, s) => Math.max(max, s.sequence), 0) + 1;
       await apiFetch(`/contracts/${data.contract.id}/signers`, {
@@ -545,7 +621,8 @@ export function ContractEditorPage() {
           roleLabel: newRoleLabel.trim() || `署名者${nextSeq}`,
           displayName: newName.trim(),
           organizationName: newOrg.trim(),
-          ...(newEmail.trim() ? { emailNormalized: newEmail.trim() } : {}),
+          emailNormalized: newEmail.trim(),
+          ...chat,
           identityAssuranceMethod: "known_contact_verified",
           identityAssuranceNote: "エディタ画面で追加",
         }),
@@ -553,6 +630,8 @@ export function ContractEditorPage() {
       setNewName("");
       setNewOrg("");
       setNewEmail("");
+      setNewChatService("");
+      setNewChatId("");
       setShowAddSigner(false);
       await revalidator.revalidate();
     } catch (e2) {
@@ -654,8 +733,17 @@ export function ContractEditorPage() {
               <input value={newOrg} onChange={(e) => setNewOrg(e.target.value)} />
             </div>
             <div>
-              <label>メールアドレス（任意）</label>
-              <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
+              <label>メールアドレス *</label>
+              <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} required />
+            </div>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <ChatInputs
+                label=""
+                service={newChatService}
+                id={newChatId}
+                onService={setNewChatService}
+                onId={setNewChatId}
+              />
             </div>
             <div style={{ gridColumn: "1 / -1" }}>
               <button type="submit" className="btn btn-primary">
@@ -676,6 +764,89 @@ export function ContractEditorPage() {
         onFieldsChange={handleFieldsChange}
       />
     </div>
+  );
+}
+
+/** Copies text and reports the outcome in a live region (also shown visibly). */
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [status, setStatus] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copy = async () => {
+    let ok = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      ok = false; // insecure context or permission denied: the text stays selectable below
+    }
+    if (timer.current) clearTimeout(timer.current);
+    setStatus(ok ? "コピーしました" : "コピーできませんでした。下の文面を選択してコピーしてください");
+    timer.current = setTimeout(() => setStatus(""), 2500);
+  };
+  return (
+    <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+      <button type="button" className="btn" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => void copy()}>
+        {label}
+      </button>
+      <span role="status" style={{ fontSize: 12 }}>
+        {status}
+      </span>
+    </span>
+  );
+}
+
+function CopyableText({ text, name }: { text: string; name: string }) {
+  return (
+    <div style={{ marginTop: 6 }}>
+      <CopyButton text={text} label={`${name}をコピー`} />
+      <textarea readOnly value={text} rows={Math.min(14, text.split("\n").length + 1)} aria-label={name} style={{ marginTop: 6 }} />
+    </div>
+  );
+}
+
+/** Issuer-side recovery: revokes every passkey of the signer's email after a native modal confirmation. */
+function PasskeyResetButton({ contractId, signerId, signerName }: { contractId: string; signerId: string; signerName: string }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [result, setResult] = useState("");
+  const onClose = async () => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const choice = dialog.returnValue;
+    dialog.returnValue = "";
+    if (choice !== "reset") return;
+    try {
+      const res = await apiFetch<{ revokedCredentialIds: string[] }>(
+        `/contracts/${contractId}/signers/${signerId}/passkeys/reset`,
+        { method: "POST" }
+      );
+      setResult(`パスキーを再設定しました（失効 ${res.revokedCredentialIds.length} 件）`);
+    } catch (e2) {
+      setResult(e2 instanceof Error ? e2.message : "パスキーの再設定に失敗しました");
+    }
+  };
+  return (
+    <>
+      <button type="button" className="btn" onClick={() => dialogRef.current?.showModal()}>
+        パスキーを再設定
+      </button>
+      <span role="status" style={{ fontSize: 12 }}>
+        {result}
+      </span>
+      <dialog ref={dialogRef} aria-labelledby={titleId} onClose={() => void onClose()}>
+        <h1 id={titleId} style={{ fontSize: 18 }}>{signerName} さんのパスキーを再設定しますか？</h1>
+        <p>
+          このメールアドレスで登録済みのパスキーをすべて失効します。相手方は次の署名のときに新しいパスキーを登録します。端末をなくした・変えたと相手方から連絡を受けたときだけ使ってください。この操作は監査ログに記録されます。
+        </p>
+        <form method="dialog" style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+          <button type="submit" className="btn" value="cancel" autoFocus>
+            やめる
+          </button>
+          <button type="submit" className="btn btn-primary" value="reset">
+            再設定する
+          </button>
+        </form>
+      </dialog>
+    </>
   );
 }
 
@@ -717,16 +888,28 @@ export function ContractDetailPage() {
       }>;
       attestations: Array<{ event_id: string; payload_sha256: string; signature_algorithm: string }>;
     };
+    user?: AuthenticatedUserInfo;
   };
 
   const navigate = useNavigate();
   const revalidator = useRevalidator();
+  const canResetPasskeys = data.user?.role === "owner" || data.user?.role === "admin";
   const [inviteUrls, setInviteUrls] = useState<Record<string, string>>({});
+  const [inviteMessages, setInviteMessages] = useState<Record<string, string>>({});
+  const [completionNotice, setCompletionNotice] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busySignerId, setBusySignerId] = useState<string | null>(null);
   const [retryingTsaId, setRetryingTsaId] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const { contract, signers, certificates, evidence, timestamps } = data.detail;
+
+  // Fetched ahead of the click so the copy button writes inside the user gesture.
+  useEffect(() => {
+    if (!evidence) return;
+    void apiFetch<{ message: string }>(`/contracts/${contract.id}/completion-notice`)
+      .then((r) => setCompletionNotice(r.message))
+      .catch(() => setCompletionNotice(""));
+  }, [contract.id, evidence]);
 
   const nextSigner = signers.find((s) => s.signer_status !== "SIGNED") ?? null;
   const activeStep: 3 | 4 =
@@ -746,11 +929,12 @@ export function ContractDetailPage() {
     setErr("");
     setBusySignerId(contractSignerId);
     try {
-      const res = await apiFetch<{ signUrl: string }>(`/contracts/${contract.id}/invites`, {
+      const res = await apiFetch<{ signUrl: string; inviteMessage: string }>(`/contracts/${contract.id}/invites`, {
         method: "POST",
         body: JSON.stringify({ contractSignerId, deliveryChannel: "link" }),
       });
       setInviteUrls((prev) => ({ ...prev, [contractSignerId]: res.signUrl }));
+      setInviteMessages((prev) => ({ ...prev, [contractSignerId]: res.inviteMessage }));
       if (copyToClipboard) {
         await copyText(contractSignerId, res.signUrl);
       }
@@ -813,6 +997,14 @@ export function ContractDetailPage() {
             </a>
           )}
         </div>
+        {completionNotice && (
+          <div style={{ marginTop: 12 }}>
+            <p style={{ marginBottom: 0 }}>
+              相手方には、完成 PDF を添付して次の文面を送ってください（証拠パッケージの ZIP は送りません）。
+            </p>
+            <CopyableText text={completionNotice} name="完了通知の文面" />
+          </div>
+        )}
       </div>
 
       {contract.status !== "SIGNED" && contract.status !== "CANCELLED" && nextSigner && (
@@ -846,6 +1038,9 @@ export function ContractDetailPage() {
             <div className="mono" style={{ marginTop: 10, padding: 8, background: "var(--surface-alt)", borderRadius: 6 }}>
               <a href={inviteUrls[nextSigner.id]}>{inviteUrls[nextSigner.id]}</a>
             </div>
+          )}
+          {inviteMessages[nextSigner.id] && (
+            <CopyableText text={inviteMessages[nextSigner.id]!} name="招待文" />
           )}
         </div>
       )}
@@ -905,6 +1100,9 @@ export function ContractDetailPage() {
                         >
                           {copiedId === s.id ? "コピー済み" : "招待リンク発行・コピー"}
                         </button>
+                        {canResetPasskeys && (
+                          <PasskeyResetButton contractId={contract.id} signerId={s.id} signerName={s.display_name} />
+                        )}
                       </div>
                     )}
                     {waitingPrior && (
@@ -924,10 +1122,11 @@ export function ContractDetailPage() {
                           {copiedId === s.id ? "コピー済み" : "URLコピー"}
                         </button>{" "}
                         <a
-                          href={`mailto:?subject=${encodeURIComponent(contract.title)}&body=${encodeURIComponent(inviteUrls[s.id]!)}`}
+                          href={`mailto:?subject=${encodeURIComponent(contract.title)}&body=${encodeURIComponent(inviteMessages[s.id] ?? inviteUrls[s.id]!)}`}
                         >
                           [メール作成]
                         </a>
+                        {inviteMessages[s.id] && <CopyableText text={inviteMessages[s.id]!} name="招待文" />}
                       </div>
                     )}
                   </td>

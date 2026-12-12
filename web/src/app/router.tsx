@@ -93,12 +93,12 @@ export const router = createBrowserRouter([
       {
         path: "contracts/:id",
         loader: async ({ params }) => {
-          await requireSessionOrRedirect();
+          const auth = await requireSessionOrRedirect();
           const [detail, stages] = await Promise.all([
             apiFetch(`/contracts/${params["id"]}`),
             apiFetch(`/contracts/${params["id"]}/stages`),
           ]);
-          return { detail, stages };
+          return { detail, stages, user: auth.user };
         },
         Component: ContractDetailPage,
       },

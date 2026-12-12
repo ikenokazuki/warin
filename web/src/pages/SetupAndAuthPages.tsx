@@ -36,7 +36,7 @@ export function SetupPage() {
         body: JSON.stringify({
           tenantName,
           ownerDisplayName: ownerName,
-          ...(ownerEmail ? { ownerEmailNormalized: ownerEmail } : {}),
+          ownerEmailNormalized: ownerEmail,
         }),
       });
       if (enableTsa && tsaConsent) {
@@ -94,8 +94,14 @@ export function SetupPage() {
             <input value={tenantName} onChange={(e) => setTenantName(e.target.value)} required />
             <label>初期管理者 表示名</label>
             <input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required />
-            <label>初期管理者 メールアドレス（任意）</label>
-            <input type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} />
+            <label>初期管理者 メールアドレス *（招待文と署名の記録に入ります）</label>
+            <input
+              type="email"
+              autoComplete="email"
+              value={ownerEmail}
+              onChange={(e) => setOwnerEmail(e.target.value)}
+              required
+            />
 
             <div className="card" style={{ background: "var(--surface-alt)" }}>
               <label style={{ display: "flex", gap: 8, alignItems: "center" }}>

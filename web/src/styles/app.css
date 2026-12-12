@@ -362,3 +362,14 @@ th {
 .stamp-just-pressed {
   animation: stamp-press 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* Native modal dialogs: keep scroll inside the dialog/backdrop instead of the page behind it */
+dialog:modal {
+  max-width: 560px;
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 0.4);
+}

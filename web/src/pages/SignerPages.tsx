@@ -543,14 +543,45 @@ export function SignerLandingPage() {
   );
 }
 
-/** Screen 8: WebAuthn Auth / TOTP Fallback & Explicit Signing Consent */
+interface IntentParty {
+  displayName: string;
+  organizationName: string;
+  email: string;
+  chat: { service: string; id: string } | null;
+}
+
+interface SigningIntentChallenge {
+  intentId: string;
+  intentPayload: {
+    documentSha256: string;
+    contractTitle: string;
+    issuer: { organizationName: string; userDisplayName: string; email: string; chat: IntentParty["chat"] };
+    signer: IntentParty & { sequence: number };
+    otherSigners: Array<IntentParty & { sequence: number }>;
+  };
+  webauthn: {
+    challengeId: string;
+    options: Parameters<typeof startAuthentication>[0]["optionsJSON"];
+  };
+}
+
+function PartyContact({ label, name, org, email, chat }: { label: string; name: string; org: string; email: string; chat: IntentParty["chat"] }) {
+  return (
+    <p style={{ margin: "4px 0" }}>
+      {label}: <strong>{name}</strong>
+      {org ? `（${org}）` : ""} / {email}
+      {chat ? ` / ${chat.service}: ${chat.id}` : ""}
+    </p>
+  );
+}
+
+/** Screen 8: Passkey authentication & explicit signing consent over the displayed intent */
 export function SignerAuthenticatePage() {
   const { token } = useParams();
   const info = useLoaderData() as SignerInviteInfo;
   const navigate = useNavigate();
   const [hasPasskey, setHasPasskey] = useState(info.hasPasskey);
-  const [totpMode, setTotpMode] = useState(false);
-  const [totpCode, setTotpCode] = useState("");
+  const [intent, setIntent] = useState<SigningIntentChallenge | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -569,33 +600,40 @@ export function SignerAuthenticatePage() {
       });
       setHasPasskey(true);
     } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : "パスキー登録に失敗しました");
+      const msg = e2 instanceof Error ? e2.message : "";
+      setErr(
+        msg.includes("SIGNER_PASSKEY_ALREADY_REGISTERED")
+          ? "このメールアドレスのパスキーは登録済みです。端末を変えた場合は発行者に再設定を依頼してください。"
+          : msg || "パスキー登録に失敗しました"
+      );
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSignWithWebAuthn = async () => {
+  const handlePrepareIntent = async () => {
     setErr("");
     setBusy(true);
     try {
-      const intentRes = await apiFetch<{
-        intentId: string;
-        webauthn: {
-          challengeId: string;
-          options: Parameters<typeof startAuthentication>[0]["optionsJSON"];
-        };
-      }>(`/sign/${token}/intent`, {
-        method: "POST",
-        body: JSON.stringify({ authMethod: "webauthn" }),
-      });
+      setIntent(await apiFetch<SigningIntentChallenge>(`/sign/${token}/intent`, { method: "POST" }));
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "署名内容の準備に失敗しました");
+    } finally {
+      setBusy(false);
+    }
+  };
 
-      const assertion = await startAuthentication({ optionsJSON: intentRes.webauthn.options });
+  const handleSignWithPasskey = async () => {
+    if (!intent) return;
+    setErr("");
+    setBusy(true);
+    try {
+      const assertion = await startAuthentication({ optionsJSON: intent.webauthn.options });
       await apiFetch(`/sign/${token}/intent/confirm`, {
         method: "POST",
         body: JSON.stringify({
-          intentId: intentRes.intentId,
-          webauthnChallengeId: intentRes.webauthn.challengeId,
+          intentId: intent.intentId,
+          webauthnChallengeId: intent.webauthn.challengeId,
           webauthnResponse: assertion,
         }),
       });
@@ -603,49 +641,22 @@ export function SignerAuthenticatePage() {
         `/sign/${token}/complete`,
         {
           method: "POST",
-          body: JSON.stringify({ intentId: intentRes.intentId }),
+          body: JSON.stringify({ intentId: intent.intentId }),
         }
       );
       navigate(
         `/sign/${token}/completed?sha=${done.signedPdfSha256}&done=${done.contractCompleted ? "1" : "0"}&contractId=${encodeURIComponent(info.contractId)}`
       );
     } catch (e2) {
+      // A used or expired challenge cannot be retried; prepare a fresh intent.
+      setIntent(null);
       setErr(e2 instanceof Error ? e2.message : "署名処理に失敗しました");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSignWithTotp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErr("");
-    setBusy(true);
-    try {
-      const intentRes = await apiFetch<{ intentId: string }>(`/sign/${token}/intent`, {
-        method: "POST",
-        body: JSON.stringify({ authMethod: "totp" }),
-      });
-      await apiFetch(`/sign/${token}/intent/confirm`, {
-        method: "POST",
-        body: JSON.stringify({ intentId: intentRes.intentId, totpCode }),
-      });
-      const done = await apiFetch<{ signedPdfSha256: string; contractCompleted: boolean }>(
-        `/sign/${token}/complete`,
-        {
-          method: "POST",
-          body: JSON.stringify({ intentId: intentRes.intentId }),
-        }
-      );
-      navigate(
-        `/sign/${token}/completed?sha=${done.signedPdfSha256}&done=${done.contractCompleted ? "1" : "0"}&contractId=${encodeURIComponent(info.contractId)}`
-      );
-    } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : "TOTP署名処理に失敗しました");
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  const p = intent?.intentPayload;
   return (
     <div className="container" style={{ maxWidth: 680 }}>
       <div className="card">
@@ -656,40 +667,60 @@ export function SignerAuthenticatePage() {
 
         {err && <div className="notice notice-error">{err}</div>}
 
-        {!hasPasskey && !totpMode && (
+        {!hasPasskey && (
           <div className="notice">
-            <p>初回署名のため、まずお使いの端末でパスキーを登録してください。</p>
+            <p>
+              このメールアドレスで初めて署名するため、お使いの端末でパスキーを登録してください。登録したパスキーは、同じ発行者からの以後の契約でも使えます。
+            </p>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleRegisterPasskey()}>
               パスキーを登録する
             </button>
           </div>
         )}
 
-        {hasPasskey && !totpMode && (
+        {hasPasskey && !p && (
           <div>
-            <p>以下のボタンを押すと WebAuthn 認証が起動し、上記ハッシュの文書に対する署名意思が記録・署名されます。</p>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleSignWithWebAuthn()}>
-              {busy ? "署名処理中..." : "この内容で押印・締結する (WebAuthn)"}
+            <p>次のボタンで、署名する内容（文書のハッシュ・当事者と連絡先）を表示します。</p>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handlePrepareIntent()}>
+              {busy ? "準備中..." : "署名する内容を確認する"}
             </button>
           </div>
         )}
 
-        <hr style={{ margin: "18px 0", border: 0, borderTop: "1px solid var(--border)" }} />
-        <button type="button" className="btn" onClick={() => setTotpMode((m) => !m)}>
-          管理されたTOTP代替認証を使用する
-        </button>
-
-        {totpMode && (
-          <form onSubmit={(e) => void handleSignWithTotp(e)} style={{ marginTop: 12 }}>
-            <div className="notice notice-warn">
-              TOTP代替認証は管理された例外手段であり、証跡には「TOTP代替認証」として区別記録されます。
+        {hasPasskey && p && (
+          <div>
+            <div className="card" style={{ background: "var(--surface-alt)", padding: 14 }}>
+              <p style={{ marginTop: 0 }}>パスキーで、次の内容に同意して署名します。</p>
+              <p className="mono">文書 SHA-256（先頭 16 文字）: {p.documentSha256.slice(0, 16)}</p>
+              <PartyContact
+                label="発行者"
+                name={p.issuer.userDisplayName}
+                org={p.issuer.organizationName}
+                email={p.issuer.email}
+                chat={p.issuer.chat}
+              />
+              <PartyContact
+                label="あなた"
+                name={p.signer.displayName}
+                org={p.signer.organizationName}
+                email={p.signer.email}
+                chat={p.signer.chat}
+              />
+              {p.otherSigners.map((o) => (
+                <PartyContact
+                  key={o.sequence}
+                  label={`署名者 #${o.sequence}`}
+                  name={o.displayName}
+                  org={o.organizationName}
+                  email={o.email}
+                  chat={o.chat}
+                />
+              ))}
             </div>
-            <label>6桁TOTPコード</label>
-            <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} required />
-            <button type="submit" className="btn btn-primary" disabled={busy}>
-              この内容で押印・締結する (TOTP)
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleSignWithPasskey()}>
+              {busy ? "署名処理中..." : "この内容で押印・締結する（パスキー）"}
             </button>
-          </form>
+          </div>
         )}
       </div>
     </div>
@@ -723,7 +754,7 @@ export function SignerCompletedPage() {
         <p className="mono">{sha}</p>
         <div className="notice">
           {allDone
-            ? "全署名者の締結が完了し、合意締結証明書および Evidence Package が生成されました。契約発行者から完成PDFと証跡一式を取得できます。"
+            ? "全署名者の締結が完了しました。発行者から完成 PDF と完了通知（証拠パッケージの SHA-256 を記載）が届きます。記録として保存してください。"
             : "あなたの署名が記録されました。相手方・残りの署名者へ招待リンクを共有すると、全当事者による締結が完了します。"}
         </div>
 
