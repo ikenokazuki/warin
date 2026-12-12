@@ -13,6 +13,7 @@ import {
 import { validatePdfSignaturesOffline } from "../pdf/signing/validation.ts";
 import { verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
 import type { EvidenceManifest } from "./package.ts";
+import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
 import { verifyStageAttestationOffline } from "./stage-attestation.ts";
 import {
   buildSaltedCoreCommitment,
@@ -25,6 +26,16 @@ export interface VerifierTrustBundle {
   trustedPqcFingerprints?: string[];
   trustedCaPems?: string[];
   trustedTsaRootPem?: string;
+  /** SHA-256 hex of the signers' COSE public keys, obtained outside the operator's server. */
+  trustedSignerCredentialFingerprints?: string[];
+}
+
+export interface SignerConsentCheck {
+  signerId: string;
+  sequence: number;
+  status: TrustBundleVerifyStatus;
+  detail: string;
+  credentialPublicKeyFingerprint: string;
 }
 
 export interface VerificationItemResult {
@@ -48,6 +59,7 @@ export interface EvidenceVerificationReport {
     pqcManifest: VerificationItemResult & { publicKeyFingerprint: string };
     auditChain: VerificationItemResult & { eventCount: number; rootHash: string };
     tsaTimestamp: VerificationItemResult & { genTime?: string };
+    signerConsents: SignerConsentCheck[];
   };
   unverifiedItems: string[];
 }
@@ -91,6 +103,7 @@ export async function verifyEvidencePackageOffline(
 
   const requiredFiles = [
     "document.pdf",
+    "document-frozen.pdf",
     "completion-certificate.pdf",
     "completion-certificate.json",
     "evidence.cbor",
@@ -125,14 +138,18 @@ export async function verifyEvidencePackageOffline(
   const pdfBytes = files["document.pdf"]!;
   const pdfSha256 = sha256Hex(pdfBytes);
   const pdfSha384 = sha384Hex(pdfBytes);
+  const frozenPdfBytes = files["document-frozen.pdf"]!;
+  const frozenPdfSha256 = sha256Hex(frozenPdfBytes);
   const docHashOk =
     timingSafeEqualHex(pdfSha256, manifest.final_pdf.sha256) &&
     timingSafeEqualHex(pdfSha384, manifest.final_pdf.sha384) &&
-    pdfBytes.length === manifest.final_pdf.size_bytes;
+    pdfBytes.length === manifest.final_pdf.size_bytes &&
+    timingSafeEqualHex(frozenPdfSha256, manifest.frozen_pdf.sha256) &&
+    frozenPdfBytes.length === manifest.frozen_pdf.size_bytes;
 
   const documentHash: VerificationItemResult = docHashOk
-    ? { status: "valid", detail: `SHA-256 & SHA-384 match (${pdfBytes.length} bytes)` }
-    : { status: "invalid", detail: "PDF hash or size mismatch against Evidence Manifest" };
+    ? { status: "valid", detail: `Signed and frozen PDF hashes match (${pdfBytes.length} bytes signed)` }
+    : { status: "invalid", detail: "Signed or frozen PDF hash/size mismatch against Evidence Manifest" };
 
   // 2. PAdES signatures check
   const externalCas = trustBundle.trustedCaPems ?? [];
@@ -287,6 +304,47 @@ export async function verifyEvidencePackageOffline(
     unverifiedItems.push("第三者RFC 3161タイムスタンプ未添付");
   }
 
+  // 8. Passkey consent per signer: invalid fails the package, indeterminate is only noted
+  const trustedCredentialFingerprints = new Set(
+    (trustBundle.trustedSignerCredentialFingerprints ?? []).map((s) => s.toLowerCase())
+  );
+  const signerConsents: SignerConsentCheck[] = [];
+  for (const signer of manifest.signers) {
+    const dir = `signer-consents/${String(signer.sequence).padStart(6, "0")}-${signer.signer_id}/`;
+    const picked = Object.fromEntries(
+      Object.entries(SIGNER_CONSENT_FILE_NAMES).map(([key, name]) => [key, files[dir + name]])
+    ) as Partial<SignerConsentFiles>;
+    const missingConsent = Object.entries(picked).filter(([, v]) => !v).map(([k]) => k);
+    if (!signer.consent || missingConsent.length > 0) {
+      signerConsents.push({
+        signerId: signer.signer_id,
+        sequence: signer.sequence,
+        status: "invalid",
+        detail: `SIGNER_CONSENT_EVIDENCE_MISSING: ${signer.consent ? missingConsent.join(", ") : "manifest consent"}`,
+        credentialPublicKeyFingerprint: "",
+      });
+      continue;
+    }
+    const res = await verifySignerConsentOffline({
+      files: picked as SignerConsentFiles,
+      manifest: signer.consent,
+      signerId: signer.signer_id,
+      sequence: signer.sequence,
+      frozenPdfSha256,
+      trustedCredentialFingerprints,
+    });
+    signerConsents.push({
+      signerId: signer.signer_id,
+      sequence: signer.sequence,
+      status: res.status,
+      detail: res.reason,
+      credentialPublicKeyFingerprint: res.credentialPublicKeyFingerprint,
+    });
+    if (res.status === "indeterminate") {
+      unverifiedItems.push(`署名者 #${signer.sequence} のパスキー公開鍵を外部で確かめていない（indeterminate）`);
+    }
+  }
+
   // Overall status rollup
   const statuses: TrustBundleVerifyStatus[] = [
     packageStructure.status,
@@ -297,6 +355,7 @@ export async function verifyEvidencePackageOffline(
     pqcManifestRes.status,
     auditChain.status,
     ...(tsaTimestamp.status === "invalid" ? (["invalid"] as const) : []),
+    ...(signerConsents.some((c) => c.status === "invalid") ? (["invalid"] as const) : []),
   ];
 
   let overallStatus: TrustBundleVerifyStatus = "valid";
@@ -332,6 +391,7 @@ export async function verifyEvidencePackageOffline(
       },
       auditChain,
       tsaTimestamp,
+      signerConsents,
     },
     unverifiedItems,
   };
@@ -370,6 +430,7 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
         rootHash: "",
       },
       tsaTimestamp: { status: "indeterminate", detail: "Skipped due to structure error" },
+      signerConsents: [],
     },
     unverifiedItems: [reason],
   };

@@ -4,10 +4,12 @@ import { verifyEvidencePackageOffline, type VerifierTrustBundle } from "../src/e
 function parseArgs(argv: string[]): {
   packagePath: string;
   trustBundlePath?: string;
+  signerFingerprints: string[];
   json: boolean;
 } {
   let packagePath = "";
   let trustBundlePath: string | undefined;
+  const signerFingerprints: string[] = [];
   let json = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -16,19 +18,22 @@ function parseArgs(argv: string[]): {
       packagePath = argv[++i]!;
     } else if (arg === "--trust-bundle" && argv[i + 1]) {
       trustBundlePath = argv[++i]!;
+    } else if (arg === "--signer-fingerprint" && argv[i + 1]) {
+      signerFingerprints.push(argv[++i]!);
     } else if (arg === "--json") {
       json = true;
     }
   }
   if (!packagePath) {
     console.error(
-      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--trust-bundle <trust.json>] [--json]"
+      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--trust-bundle <trust.json>] [--signer-fingerprint <sha256-hex>]... [--json]"
     );
     process.exit(2);
   }
   return {
     packagePath,
     ...(trustBundlePath ? { trustBundlePath } : {}),
+    signerFingerprints,
     json,
   };
 }
@@ -38,6 +43,12 @@ async function main(): Promise<void> {
   let trustBundle: VerifierTrustBundle = {};
   if (args.trustBundlePath) {
     trustBundle = JSON.parse(readFileSync(args.trustBundlePath, "utf8")) as VerifierTrustBundle;
+  }
+  if (args.signerFingerprints.length > 0) {
+    trustBundle.trustedSignerCredentialFingerprints = [
+      ...(trustBundle.trustedSignerCredentialFingerprints ?? []),
+      ...args.signerFingerprints,
+    ];
   }
 
   const st = statSync(args.packagePath);
@@ -69,6 +80,11 @@ async function main(): Promise<void> {
       `- Audit Chain:  ${report.checks.auditChain.status} (events=${report.checks.auditChain.eventCount})`
     );
     console.log(`- TSA Token:    ${report.checks.tsaTimestamp.status} (${report.checks.tsaTimestamp.detail})`);
+    for (const c of report.checks.signerConsents) {
+      console.log(
+        `- Consent #${c.sequence}: ${c.status} (${c.detail}) fp=${c.credentialPublicKeyFingerprint.slice(0, 16)}`
+      );
+    }
     if (report.unverifiedItems.length > 0) {
       console.log("Unverified / Notes:");
       for (const u of report.unverifiedItems) console.log(`  * ${u}`);
