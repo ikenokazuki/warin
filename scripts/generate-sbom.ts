@@ -66,6 +66,12 @@ function collectComponents(dir: string, map: Map<string, Component>): void {
 const map = new Map<string, Component>();
 collectComponents(join(process.cwd(), "node_modules"), map);
 
+const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as {
+  name?: string;
+  version?: string;
+  license?: string;
+};
+
 const components = [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 const sbom = {
   bomFormat: "CycloneDX",
@@ -75,9 +81,9 @@ const sbom = {
     timestamp: new Date().toISOString(),
     component: {
       type: "application",
-      name: "japanese-contract-infra",
-      version: "0.1.0",
-      licenses: [{ license: { id: "Apache-2.0" } }],
+      name: pkg.name ?? "warin",
+      version: pkg.version ?? "0.1.0",
+      licenses: [{ license: { id: pkg.license ?? "Apache-2.0" } }],
     },
   },
   components,

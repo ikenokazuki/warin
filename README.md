@@ -37,9 +37,17 @@
 
 > Docker Compose や外部 DB・S3・Vault/OpenBao は標準構成に不要です。
 
-### 3.1 イメージビルド
+### 3.1 コンテナイメージの取得（GHCR 配布版 / ソースビルド）
+
+GitHub Container Registry (GHCR) から配布済みイメージを取得できます（ソースからローカルビルドすることも可能です）。
 
 ```bash
+# 配布イメージを取得（バージョン指定推奨）
+podman pull ghcr.io/ikenokazuki/warin:v0.1.0
+# または最新安定版:
+podman pull ghcr.io/ikenokazuki/warin:latest
+
+# （任意）ソースからビルドする場合
 podman build -t localhost/warin:local -f Containerfile .
 ```
 
@@ -68,7 +76,7 @@ podman run -d --name warin \
   -v "$HOME/contract-data:/data:Z" \
   -e EXPECTED_ORIGIN=https://contract.example.jp \
   -e RP_ID=contract.example.jp \
-  localhost/warin:local
+  ghcr.io/ikenokazuki/warin:v0.1.0
 ```
 
 > **補足**: `SETUID` / `SETGID` は PID 1 `launcher` が `Application Process (10001)` と `Signer Worker (10002)` へ権限降格するためだけに使用し、両子プロセスは `PR_SET_NO_NEW_PRIVS=1` と `capset(0)` により全 capability を剥奪して動作します。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
@@ -124,7 +132,7 @@ DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・St
   - **Takumi Guard (`flatt-security/setup-takumi-guard-npm@v1`)**: `https://npm.flatt.tech/` レジストリプロキシ経由で既知の悪性パッケージをブロックし、`--ignore-scripts` と併用してインストール時スクリプト実行を遮断します。
   - **`npm audit --audit-level=high`**: High / Critical 以上の既知脆弱性を検出した場合はビルドを停止します。
   - **ライセンス検査・型チェック・Web ビルド・全自動テスト・Containerfile ビルド検証**: `check:licenses`, `typecheck`, `build:web`, `bun test`, `Containerfile` ビルドを実行します。
-- **CD ([.github/workflows/cd.yml](.github/workflows/cd.yml))**: `pre-production` / `production` への push 時に Takumi Guard + `npm audit` ゲートを通過した上で、`ghcr.io` へコンテナイメージを自動公開します。
+- **CD ([.github/workflows/cd.yml](.github/workflows/cd.yml))**: `pre-production` / `production` ブランチまたは SemVer タグ（`v*.*.*`）の push 時に `Takumi Guard` + `npm audit` ゲートを通過した上で `ghcr.io/ikenokazuki/warin` へコンテナイメージを自動公開し、タグ push 時は CycloneDX SBOM（[docs/sbom.cdx.json](docs/sbom.cdx.json)）添付の GitHub Release を作成します。
 
 ---
 

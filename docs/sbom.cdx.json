@@ -3,10 +3,10 @@
   "specVersion": "1.5",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-12T10:41:17.641Z",
+    "timestamp": "2026-12-12T15:05:08.322Z",
     "component": {
       "type": "application",
-      "name": "japanese-contract-infra",
+      "name": "warin",
       "version": "0.1.0",
       "licenses": [
         {
