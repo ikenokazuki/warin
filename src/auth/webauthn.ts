@@ -247,6 +247,8 @@ export async function createWebAuthnAuthenticationChallenge(
     userId?: string;
     signerIdentityId?: string;
     intentId?: string;
+    /** Fixed challenge bytes (sign_intent binds the challenge to the canonical intent hash). */
+    challenge?: Uint8Array<ArrayBuffer>;
     nowMs?: number;
   }
 ) {
@@ -259,6 +261,7 @@ export async function createWebAuthnAuthenticationChallenge(
   const options = await generateAuthenticationOptions({
     rpID: opts.rpId,
     userVerification: "required",
+    ...(opts.challenge ? { challenge: opts.challenge } : {}),
     allowCredentials: existing.map((c) => ({
       id: c.credential_id,
       transports: JSON.parse(c.transports_json) as AuthenticatorTransport[],
@@ -295,6 +298,10 @@ export interface VerifiedAssertionSummary {
   intentId: string | null;
   userId: string | null;
   signerIdentityId: string | null;
+  rawClientDataJson: Uint8Array;
+  rawAuthenticatorData: Uint8Array;
+  rawSignature: Uint8Array;
+  userHandle: string | null;
 }
 
 export async function verifyWebAuthnAssertion(
@@ -375,5 +382,9 @@ export async function verifyWebAuthnAssertion(
     intentId: ch.intent_id,
     userId: ch.user_id,
     signerIdentityId: ch.signer_identity_id,
+    rawClientDataJson: new Uint8Array(Buffer.from(opts.response.response.clientDataJSON, "base64url")),
+    rawAuthenticatorData: new Uint8Array(Buffer.from(opts.response.response.authenticatorData, "base64url")),
+    rawSignature: new Uint8Array(Buffer.from(opts.response.response.signature, "base64url")),
+    userHandle: opts.response.response.userHandle ?? null,
   };
 }

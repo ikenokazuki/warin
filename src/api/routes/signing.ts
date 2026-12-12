@@ -261,13 +261,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
 
   r.post("/:token/intent", async (c) => {
     const token = c.req.param("token");
-    const body = z
-      .object({ authMethod: z.enum(["webauthn", "totp"]).default("webauthn") })
-      .parse(await c.req.json().catch(() => ({})));
-    const res = await createSigningIntentChallenge(toWorkflowDeps(services), {
-      inviteToken: token,
-      authMethod: body.authMethod,
-    });
+    const res = await createSigningIntentChallenge(toWorkflowDeps(services), { inviteToken: token });
     return c.json(res);
   });
 
@@ -276,22 +270,16 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
     const body = z
       .object({
         intentId: z.string().min(1),
-        webauthnChallengeId: z.string().optional(),
-        webauthnResponse: z.unknown().optional(),
-        totpCode: z.string().optional(),
+        webauthnChallengeId: z.string().min(1),
+        webauthnResponse: z.object({ id: z.string().min(1) }).loose(),
       })
       .parse(await c.req.json());
 
     const res = await confirmSigningIntent(toWorkflowDeps(services), {
       inviteToken: token,
       intentId: body.intentId,
-      ...(body.webauthnChallengeId !== undefined
-        ? { webauthnChallengeId: body.webauthnChallengeId }
-        : {}),
-      ...(body.webauthnResponse !== undefined
-        ? { webauthnResponse: body.webauthnResponse as AuthenticationResponseJSON }
-        : {}),
-      ...(body.totpCode !== undefined ? { totpCode: body.totpCode } : {}),
+      webauthnChallengeId: body.webauthnChallengeId,
+      webauthnResponse: body.webauthnResponse as unknown as AuthenticationResponseJSON,
     });
     return c.json(res);
   });

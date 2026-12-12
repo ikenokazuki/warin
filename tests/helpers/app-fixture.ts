@@ -6,12 +6,28 @@ import { join } from "node:path";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { createApp } from "../../src/api/app.ts";
 import { loadAppConfig } from "../../src/config/env.ts";
-import type { WorkflowDeps } from "../../src/contracts/workflow.ts";
+import { issueSignatureInvite } from "../../src/auth/invitations.ts";
+import {
+  addContractSigner,
+  confirmSigningIntent,
+  createDraftContract,
+  createInviteSignerWebAuthnRegOptions,
+  createSigningIntentChallenge,
+  declareSignerIdentityAndReview,
+  initializeTenantAndOwner,
+  prepareAndFreezeContract,
+  saveStampFields,
+  uploadContractPdf,
+  verifyInviteSignerWebAuthnReg,
+  type ChatContact,
+  type WorkflowDeps,
+} from "../../src/contracts/workflow.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
+import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
 
 export const TEST_ORIGIN = "http://127.0.0.1";
 export const TEST_RP_ID = "127.0.0.1";
@@ -116,4 +132,139 @@ export async function makeSimplePdf(text = "Test Contract"): Promise<Uint8Array>
   const page = doc.addPage([595, 842]);
   page.drawText(text, { x: 40, y: 780, size: 14, font });
   return new Uint8Array(await doc.save());
+}
+
+export interface PartyInput {
+  displayName: string;
+  organizationName: string;
+  email: string;
+  chat?: ChatContact;
+}
+
+export interface FrozenContract {
+  tenantId: string;
+  ownerUserId: string;
+  contractId: string;
+  signers: Array<{ contractSignerId: string; signerIdentityId: string; inviteToken: string }>;
+}
+
+/**
+ * Initializes the tenant directly (no HTTP setup), then builds a frozen contract with one
+ * company_round stamp per party (field id "stamp-<sequence>") and an invite per party.
+ */
+export async function createFrozenContract(
+  env: TestEnv,
+  opts: { parties: PartyInput[]; ownerEmail?: string; senderChat?: ChatContact }
+): Promise<FrozenContract> {
+  const { tenantId, ownerUserId } = await initializeTenantAndOwner(env.deps, {
+    tenantName: "株式会社テスト",
+    ownerDisplayName: "管理者",
+    ownerEmailNormalized: opts.ownerEmail ?? "owner@example.jp",
+  });
+  return addFrozenContract(env, { tenantId, ownerUserId, parties: opts.parties, ...(opts.senderChat ? { senderChat: opts.senderChat } : {}) });
+}
+
+/** Same as createFrozenContract but for a tenant that already exists. */
+export async function addFrozenContract(
+  env: TestEnv,
+  opts: { tenantId: string; ownerUserId: string; parties: PartyInput[]; senderChat?: ChatContact }
+): Promise<FrozenContract> {
+  const { tenantId, ownerUserId } = opts;
+  const { contractId } = createDraftContract(env.deps, {
+    tenantId,
+    createdByUserId: ownerUserId,
+    actorRole: "owner",
+    title: "業務委託契約",
+    counterpartyName: opts.parties[0]?.organizationName ?? "相手方",
+    transactionDate: "2026-12-13",
+    ...(opts.senderChat ? { senderChat: opts.senderChat } : {}),
+  });
+  uploadContractPdf(env.deps, {
+    tenantId,
+    contractId,
+    actorUserId: ownerUserId,
+    actorRole: "owner",
+    filename: "contract.pdf",
+    pdfBytes: await makeSimplePdf(),
+  });
+  const added = opts.parties.map((p, i) =>
+    addContractSigner(env.deps, {
+      tenantId,
+      contractId,
+      sequence: i + 1,
+      roleLabel: i === 0 ? "甲" : "乙",
+      displayName: p.displayName,
+      organizationName: p.organizationName,
+      emailNormalized: p.email,
+      ...(p.chat ? { chat: p.chat } : {}),
+      identityAssuranceMethod: "known_contact_verified",
+      identityAssuranceNote: "確認済み",
+      checkedByUserId: ownerUserId,
+    })
+  );
+  saveStampFields(env.deps, {
+    tenantId,
+    contractId,
+    fields: added.map((a, i) => ({
+      fieldId: `stamp-${i + 1}`,
+      pageIndex: 0,
+      fieldType: "company_round" as const,
+      signerId: a.contractSignerId,
+      xNorm: 0.1 + i * 0.2,
+      yNorm: 0.72,
+      widthNorm: 0.12,
+      heightNorm: 0.085,
+      rotationDeg: 0,
+      appearanceConfig: { label: `印${i + 1}`, colorHex: "#c82828" },
+    })),
+  });
+  await prepareAndFreezeContract(env.deps, { tenantId, contractId, actorUserId: ownerUserId, actorRole: "owner" });
+  return {
+    tenantId,
+    ownerUserId,
+    contractId,
+    signers: added.map((a) => ({
+      ...a,
+      inviteToken: issueSignatureInvite(env.db, { contractSignerId: a.contractSignerId }).rawToken,
+    })),
+  };
+}
+
+/** Declares identity and registers a fresh passkey for the invite. Returns the authenticator. */
+export async function registerSignerPasskey(
+  env: TestEnv,
+  inviteToken: string,
+  auth?: TestVirtualAuthenticator
+): Promise<TestVirtualAuthenticator> {
+  declareSignerIdentityAndReview(env.deps, {
+    inviteToken,
+    declaredName: "申告 氏名",
+    declaredOrganization: "申告 組織",
+    declaredTitle: "担当",
+  });
+  const authenticator = auth ?? new TestVirtualAuthenticator();
+  if (!auth) await authenticator.init();
+  const reg = await createInviteSignerWebAuthnRegOptions(env.deps, inviteToken);
+  await verifyInviteSignerWebAuthnReg(env.deps, {
+    inviteToken,
+    challengeId: reg.challengeId,
+    response: await authenticator.register(reg.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+  });
+  return authenticator;
+}
+
+/** Creates a signing intent and confirms it with the authenticator's passkey. */
+export async function confirmIntentWithPasskey(
+  env: TestEnv,
+  inviteToken: string,
+  auth: TestVirtualAuthenticator
+): Promise<Awaited<ReturnType<typeof createSigningIntentChallenge>>> {
+  const intent = await createSigningIntentChallenge(env.deps, { inviteToken });
+  await confirmSigningIntent(env.deps, {
+    inviteToken,
+    intentId: intent.intentId,
+    webauthnChallengeId: intent.webauthn!.challengeId,
+    webauthnResponse: await auth.authenticate(intent.webauthn!.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+  });
+  return intent;
 }

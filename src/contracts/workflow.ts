@@ -9,7 +9,6 @@ import {
   lookupActiveInvite,
   markInviteUsed,
 } from "../auth/invitations.ts";
-import { verifyConfirmedTotpOrRecovery } from "../auth/totp.ts";
 import {
   createWebAuthnAuthenticationChallenge,
   createWebAuthnRegistrationChallenge,
@@ -465,6 +464,53 @@ export function addContractSigner(
   return { contractSignerId, signerIdentityId };
 }
 
+type StampFieldRow = {
+  field_id: string;
+  page_index: number;
+  field_type: StampFieldRecord["fieldType"];
+  signer_id: string;
+  x_norm: number;
+  y_norm: number;
+  width_norm: number;
+  height_norm: number;
+  rotation_deg: number;
+  appearance_config_json: string;
+};
+
+function readStampFieldRecords(db: Database, contractId: string, documentVersion: number): StampFieldRecord[] {
+  const rows = db
+    .query(
+      "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2 ORDER BY page_index ASC, field_id ASC"
+    )
+    .all(contractId, documentVersion) as StampFieldRow[];
+  return rows.map((r) => ({
+    fieldId: r.field_id,
+    pageIndex: r.page_index,
+    fieldType: r.field_type,
+    signerId: r.signer_id,
+    xNorm: r.x_norm,
+    yNorm: r.y_norm,
+    widthNorm: r.width_norm,
+    heightNorm: r.height_norm,
+    rotationDeg: r.rotation_deg,
+    appearanceConfig: JSON.parse(r.appearance_config_json) as StampFieldRecord["appearanceConfig"],
+  }));
+}
+
+function canonicalStampsConfig(records: StampFieldRecord[]): { canonicalJson: string; sha256: string } {
+  const canonicalJson = canonicalizeJcs(records, { rejectNonIntegerNumbers: false });
+  return { canonicalJson, sha256: sha256Hex(canonicalJson) };
+}
+
+/** JCS of every stamp field of the version (incl. rendered PNGs) and its SHA-256. */
+export function loadStampsConfigCanonical(
+  db: Database,
+  contractId: string,
+  documentVersion: number
+): { canonicalJson: string; sha256: string } {
+  return canonicalStampsConfig(readStampFieldRecords(db, contractId, documentVersion));
+}
+
 /**
  * Finalizes the draft PDF (burns visual stamps, inserts Signature1 placeholder, saves useObjectStreams:false),
  * freezes stamp fields, records DOCUMENT_FROZEN / SENDER_REVIEW_CONFIRMED / SEND_INTENT_CONFIRMED + Stage Attestations.
@@ -519,39 +565,8 @@ export async function prepareAndFreezeContract(
     docRow.encryption_key_version
   );
 
-  const fieldRows = deps.db
-    .query(
-      "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2 ORDER BY page_index ASC, field_id ASC"
-    )
-    .all(opts.contractId, contract.current_version) as Array<{
-    field_id: string;
-    page_index: number;
-    field_type: StampFieldRecord["fieldType"];
-    signer_id: string;
-    x_norm: number;
-    y_norm: number;
-    width_norm: number;
-    height_norm: number;
-    rotation_deg: number;
-    appearance_config_json: string;
-  }>;
-
-  const stampFields: StampFieldRecord[] = fieldRows.map((r) => ({
-    fieldId: r.field_id,
-    pageIndex: r.page_index,
-    fieldType: r.field_type,
-    signerId: r.signer_id,
-    xNorm: r.x_norm,
-    yNorm: r.y_norm,
-    widthNorm: r.width_norm,
-    heightNorm: r.height_norm,
-    rotationDeg: r.rotation_deg,
-    appearanceConfig: JSON.parse(r.appearance_config_json) as StampFieldRecord["appearanceConfig"],
-  }));
-
-  const stampsConfigSha256 = sha256Hex(
-    canonicalizeJcs(stampFields, { rejectNonIntegerNumbers: false })
-  );
+  const stampFields = readStampFieldRecords(deps.db, opts.contractId, contract.current_version);
+  const stampsConfigSha256 = canonicalStampsConfig(stampFields).sha256;
 
   const firstSigner = deps.db
     .query(
@@ -867,41 +882,7 @@ export function updateSignerOwnStampFields(
         );
     }
 
-    const allRows = deps.db
-      .query(
-        "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2 ORDER BY page_index ASC, field_id ASC"
-      )
-      .all(contract.id, contract.current_version) as Array<{
-      field_id: string;
-      page_index: number;
-      field_type: StampFieldRecord["fieldType"];
-      signer_id: string;
-      x_norm: number;
-      y_norm: number;
-      width_norm: number;
-      height_norm: number;
-      rotation_deg: number;
-      appearance_config_json: string;
-    }>;
-
-    const allStamps: StampFieldRecord[] = allRows.map((r) => ({
-      fieldId: r.field_id,
-      pageIndex: r.page_index,
-      fieldType: r.field_type,
-      signerId: r.signer_id,
-      xNorm: r.x_norm,
-      yNorm: r.y_norm,
-      widthNorm: r.width_norm,
-      heightNorm: r.height_norm,
-      rotationDeg: r.rotation_deg,
-      appearanceConfig: JSON.parse(
-        r.appearance_config_json
-      ) as StampFieldRecord["appearanceConfig"],
-    }));
-
-    stampsConfigSha256 = sha256Hex(
-      canonicalizeJcs(allStamps, { rejectNonIntegerNumbers: false })
-    );
+    stampsConfigSha256 = loadStampsConfigCanonical(deps.db, contract.id, contract.current_version).sha256;
 
     deps.db
       .query(
@@ -970,96 +951,200 @@ export async function verifyInviteSignerWebAuthnReg(
   });
 }
 
-export async function createSigningIntentChallenge(
-  deps: WorkflowDeps,
+export interface SigningIntentParty {
+  sequence: number;
+  displayName: string;
+  organizationName: string;
+  email: string;
+  chat: ChatContact | null;
+}
+
+export interface SigningIntentV2 {
+  protocol: "contract-sign-intent-v2";
+  envelopeId: string;
+  contractTitle: string;
+  documentVersion: number;
+  documentSha256: string;
+  stampsConfigSha256: string;
+  issuer: {
+    organizationName: string;
+    userDisplayName: string;
+    email: string;
+    chat: ChatContact | null;
+  };
+  signer: SigningIntentParty & { signerId: string };
+  otherSigners: SigningIntentParty[];
+  counterpartyName: string;
+  action: "APPROVE_AND_SIGN";
+  rpId: string;
+  nonce: string;
+  expiresAt: string;
+}
+
+function chatOrNull(service: string | null, id: string | null): ChatContact | null {
+  return service && id ? { service, id } : null;
+}
+
+/** Builds the v2 intent the signer's passkey signs over (design 5.3). Every party must have an email. */
+export function buildSigningIntentV2(
+  db: Database,
   opts: {
-    inviteToken: string;
-    authMethod?: "webauthn" | "totp";
+    contractId: string;
+    contractSignerId: string;
+    rpId: string;
+    nonce: string;
+    expiresAt: string;
+    stampsConfigSha256: string;
   }
-) {
-  const invite = lookupActiveInvite(deps.db, opts.inviteToken);
-  const contract = deps.db
-    .query("SELECT tenant_id, title, counterparty_name, current_version FROM contracts WHERE id = ?1")
-    .get(invite.contractId) as {
-    tenant_id: string;
+): SigningIntentV2 {
+  const contract = db
+    .query(
+      `SELECT c.title, c.counterparty_name, c.current_version, c.sender_chat_service, c.sender_chat_id,
+              t.name AS tenant_name, u.display_name AS creator_name, u.email_normalized AS creator_email,
+              cd.frozen_pdf_sha256
+       FROM contracts c
+       JOIN tenants t ON t.id = c.tenant_id
+       LEFT JOIN users u ON u.id = c.created_by_user_id
+       LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
+       WHERE c.id = ?1`
+    )
+    .get(opts.contractId) as {
     title: string;
     counterparty_name: string;
     current_version: number;
+    sender_chat_service: string | null;
+    sender_chat_id: string | null;
+    tenant_name: string;
+    creator_name: string | null;
+    creator_email: string | null;
+    frozen_pdf_sha256: string | null;
+  } | null;
+  if (!contract) throw new Error("CONTRACT_NOT_FOUND");
+  if (!contract.frozen_pdf_sha256) throw new Error("CONTRACT_NOT_FROZEN");
+  if (!contract.creator_email) throw new Error("CREATOR_EMAIL_REQUIRED");
+
+  const signerRows = db
+    .query(
+      `SELECT cs.id, cs.sequence, cs.declared_name, cs.declared_organization,
+              si.display_name, si.organization_name, si.email_normalized, si.chat_service, si.chat_id
+       FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
+       WHERE cs.contract_id = ?1 ORDER BY cs.sequence ASC`
+    )
+    .all(opts.contractId) as Array<{
+    id: string;
+    sequence: number;
+    declared_name: string | null;
+    declared_organization: string | null;
+    display_name: string;
+    organization_name: string;
+    email_normalized: string | null;
+    chat_service: string | null;
+    chat_id: string | null;
+  }>;
+
+  const toParty = (r: (typeof signerRows)[number]): SigningIntentParty => {
+    if (!r.email_normalized) throw new Error("SIGNER_EMAIL_REQUIRED");
+    return {
+      sequence: r.sequence,
+      displayName: r.declared_name || r.display_name,
+      organizationName: r.declared_organization || r.organization_name,
+      email: r.email_normalized,
+      chat: chatOrNull(r.chat_service, r.chat_id),
+    };
   };
+
+  const self = signerRows.find((r) => r.id === opts.contractSignerId);
+  if (!self) throw new Error("SIGNER_NOT_FOUND");
+
+  return {
+    protocol: "contract-sign-intent-v2",
+    envelopeId: opts.contractId,
+    contractTitle: contract.title,
+    documentVersion: contract.current_version,
+    documentSha256: contract.frozen_pdf_sha256,
+    stampsConfigSha256: opts.stampsConfigSha256,
+    issuer: {
+      organizationName: contract.tenant_name,
+      userDisplayName: contract.creator_name ?? "",
+      email: contract.creator_email,
+      chat: chatOrNull(contract.sender_chat_service, contract.sender_chat_id),
+    },
+    signer: { signerId: self.id, ...toParty(self) },
+    otherSigners: signerRows.filter((r) => r.id !== self.id).map(toParty),
+    counterpartyName: contract.counterparty_name,
+    action: "APPROVE_AND_SIGN",
+    rpId: opts.rpId,
+    nonce: opts.nonce,
+    expiresAt: opts.expiresAt,
+  };
+}
+
+export async function createSigningIntentChallenge(
+  deps: WorkflowDeps,
+  opts: { inviteToken: string }
+) {
+  const invite = lookupActiveInvite(deps.db, opts.inviteToken);
+  const contract = deps.db
+    .query("SELECT current_version FROM contracts WHERE id = ?1")
+    .get(invite.contractId) as { current_version: number };
 
   const doc = deps.db
     .query(
-      "SELECT is_frozen, frozen_pdf_sha256, stamps_config_sha256 FROM contract_documents WHERE contract_id = ?1 AND version = ?2"
+      "SELECT is_frozen, frozen_pdf_sha256 FROM contract_documents WHERE contract_id = ?1 AND version = ?2"
     )
     .get(invite.contractId, contract.current_version) as {
     is_frozen: number;
     frozen_pdf_sha256: string | null;
-    stamps_config_sha256: string | null;
-  };
-  if (!doc || doc.is_frozen !== 1 || !doc.frozen_pdf_sha256 || !doc.stamps_config_sha256) {
+  } | null;
+  if (!doc || doc.is_frozen !== 1 || !doc.frozen_pdf_sha256) {
     throw new Error("CONTRACT_NOT_FROZEN");
   }
 
-  const signer = deps.db
-    .query(
-      `SELECT cs.declared_name, si.display_name
-       FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
-       WHERE cs.id = ?1`
-    )
-    .get(invite.contractSignerId) as { declared_name: string | null; display_name: string };
-
+  const stamps = loadStampsConfigCanonical(deps.db, invite.contractId, contract.current_version);
   const nowMs = Date.now();
   const expiresAt = new Date(nowMs + APP_PROTOCOL_CONSTANTS.CHALLENGE_TTL_MS).toISOString();
   const intentId = uuidv7();
-  const intentObj = {
-    protocol: "contract-sign-intent-v1",
-    envelopeId: invite.contractId,
-    signerId: invite.contractSignerId,
-    documentVersion: contract.current_version,
-    documentSha256: doc.frozen_pdf_sha256,
-    stampsConfigSha256: doc.stamps_config_sha256,
-    signerDisplayName: signer.declared_name ?? signer.display_name,
-    counterpartyName: contract.counterparty_name,
-    action: "APPROVE_AND_SIGN",
+  const intentObj = buildSigningIntentV2(deps.db, {
+    contractId: invite.contractId,
+    contractSignerId: invite.contractSignerId,
+    rpId: deps.rpId,
     nonce: randomTokenBase64Url(16),
     expiresAt,
-  };
+    stampsConfigSha256: stamps.sha256,
+  });
   const canonicalIntentJson = canonicalizeJcs(intentObj);
   const canonicalIntentHash = sha256Hex(canonicalIntentJson);
 
-  const authMethod = opts.authMethod ?? "webauthn";
-  let webauthnData: Awaited<ReturnType<typeof createWebAuthnAuthenticationChallenge>> | null = null;
-  if (authMethod === "webauthn") {
-    webauthnData = await createWebAuthnAuthenticationChallenge(deps.db, {
-      flowType: "sign_intent",
-      rpId: deps.rpId,
-      expectedOrigin: deps.expectedOrigin,
-      signerIdentityId: invite.signerIdentityId,
-      intentId,
-      nowMs,
-    });
-  }
+  const webauthnData = await createWebAuthnAuthenticationChallenge(deps.db, {
+    flowType: "sign_intent",
+    rpId: deps.rpId,
+    expectedOrigin: deps.expectedOrigin,
+    signerIdentityId: invite.signerIdentityId,
+    intentId,
+    challenge: new Uint8Array(Buffer.from(canonicalIntentHash, "hex")),
+    nowMs,
+  });
 
   deps.db
     .query(
       `INSERT INTO signature_intents (
         id, contract_signer_id, document_version, document_sha256, stamps_config_sha256,
         canonical_intent_json, canonical_intent_hash, webauthn_challenge_hash,
-        auth_method, auth_result_json, expires_at, created_at
-      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '{}', ?10, ?11)`
+        auth_method, auth_result_json, expires_at, created_at, stamps_config_canonical_json
+      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'webauthn', '{}', ?9, ?10, ?11)`
     )
     .run(
       intentId,
       invite.contractSignerId,
       contract.current_version,
       doc.frozen_pdf_sha256,
-      doc.stamps_config_sha256,
+      stamps.sha256,
       canonicalIntentJson,
       canonicalIntentHash,
-      webauthnData?.challengeHash ?? null,
-      authMethod,
+      webauthnData.challengeHash,
       expiresAt,
-      new Date(nowMs).toISOString()
+      new Date(nowMs).toISOString(),
+      stamps.canonicalJson
     );
 
   return {
@@ -1067,9 +1152,7 @@ export async function createSigningIntentChallenge(
     canonicalIntentHash,
     intentPayload: intentObj,
     expiresAt,
-    webauthn: webauthnData
-      ? { challengeId: webauthnData.challengeId, options: webauthnData.options }
-      : null,
+    webauthn: { challengeId: webauthnData.challengeId, options: webauthnData.options },
   };
 }
 
@@ -1078,9 +1161,8 @@ export async function confirmSigningIntent(
   opts: {
     inviteToken: string;
     intentId: string;
-    webauthnChallengeId?: string;
-    webauthnResponse?: AuthenticationResponseJSON;
-    totpCode?: string;
+    webauthnChallengeId: string;
+    webauthnResponse: AuthenticationResponseJSON;
     nowMs?: number;
   }
 ): Promise<{ intentId: string; confirmedAt: string }> {
@@ -1094,7 +1176,6 @@ export async function confirmSigningIntent(
     document_version: number;
     document_sha256: string;
     stamps_config_sha256: string;
-    auth_method: string;
     confirmed_at: string | null;
     consumed_at: string | null;
     expires_at: string;
@@ -1112,60 +1193,37 @@ export async function confirmSigningIntent(
     .query("SELECT tenant_id, current_version FROM contracts WHERE id = ?1")
     .get(invite.contractId) as { tenant_id: string; current_version: number };
   const doc = deps.db
-    .query("SELECT frozen_pdf_sha256, stamps_config_sha256 FROM contract_documents WHERE contract_id = ?1 AND version = ?2")
-    .get(invite.contractId, contract.current_version) as {
-    frozen_pdf_sha256: string | null;
-    stamps_config_sha256: string | null;
-  };
+    .query("SELECT frozen_pdf_sha256 FROM contract_documents WHERE contract_id = ?1 AND version = ?2")
+    .get(invite.contractId, contract.current_version) as { frozen_pdf_sha256: string | null };
+  const currentStamps = loadStampsConfigCanonical(deps.db, invite.contractId, contract.current_version);
 
   if (
     contract.current_version !== intentRow.document_version ||
     doc.frozen_pdf_sha256 !== intentRow.document_sha256 ||
-    doc.stamps_config_sha256 !== intentRow.stamps_config_sha256
+    currentStamps.sha256 !== intentRow.stamps_config_sha256
   ) {
     throw new Error("DOCUMENT_CHANGED_AFTER_INTENT_ISSUED");
   }
 
-  let authResultSummary: Record<string, unknown>;
-  let effectiveAuthMethod = intentRow.auth_method;
-
-  if (intentRow.auth_method === "webauthn") {
-    if (!opts.webauthnChallengeId || !opts.webauthnResponse) {
-      throw new Error("WEBAUTHN_ASSERTION_REQUIRED");
-    }
-    const summary = await verifyWebAuthnAssertion(deps.db, {
-      challengeId: opts.webauthnChallengeId,
-      flowType: "sign_intent",
-      response: opts.webauthnResponse,
-      nowMs,
-    });
-    if (summary.intentId !== intentRow.id) {
-      throw new Error("CHALLENGE_INTENT_BINDING_MISMATCH");
-    }
-    authResultSummary = {
-      method: "webauthn",
-      credentialId: summary.credentialId,
-      userVerified: summary.userVerified,
-      rpId: summary.expectedRpId,
-      origin: summary.expectedOrigin,
-      challengeHash: summary.challengeHash,
-      counterAnomalyWarning: summary.counterAnomalyWarning,
-    };
-  } else {
-    if (!opts.totpCode) throw new Error("TOTP_CODE_REQUIRED");
-    const totpCheck = verifyConfirmedTotpOrRecovery(deps.db, deps.dataMwk32, {
-      signerIdentityId: invite.signerIdentityId,
-      code: opts.totpCode,
-      nowMs,
-    });
-    if (!totpCheck.ok) throw new Error("TOTP_VERIFICATION_FAILED");
-    effectiveAuthMethod = totpCheck.method ?? "totp";
-    authResultSummary = {
-      method: effectiveAuthMethod,
-      userVerified: false,
-      note: "Managed TOTP fallback (lower assurance than WebAuthn UV)",
-    };
+  const summary = await verifyWebAuthnAssertion(deps.db, {
+    challengeId: opts.webauthnChallengeId,
+    flowType: "sign_intent",
+    response: opts.webauthnResponse,
+    nowMs,
+  });
+  if (summary.intentId !== intentRow.id) {
+    throw new Error("CHALLENGE_INTENT_BINDING_MISMATCH");
   }
+  const authMethod = "webauthn";
+  const authResultSummary: Record<string, unknown> = {
+    method: authMethod,
+    credentialId: summary.credentialId,
+    userVerified: summary.userVerified,
+    rpId: summary.expectedRpId,
+    origin: summary.expectedOrigin,
+    challengeHash: summary.challengeHash,
+    counterAnomalyWarning: summary.counterAnomalyWarning,
+  };
 
   const confirmedAt = new Date(nowMs).toISOString();
   const pqcKey = getActivePqcKeyMeta(deps.db);
@@ -1175,9 +1233,22 @@ export async function confirmSigningIntent(
   const tx = deps.db.transaction(() => {
     const upd = deps.db
       .query(
-        "UPDATE signature_intents SET auth_method = ?1, auth_result_json = ?2, confirmed_at = ?3 WHERE id = ?4 AND confirmed_at IS NULL"
+        `UPDATE signature_intents SET auth_method = ?1, auth_result_json = ?2, confirmed_at = ?3,
+           webauthn_credential_id = ?4, webauthn_client_data_json = ?5, webauthn_authenticator_data = ?6,
+           webauthn_signature = ?7, webauthn_user_handle = ?8
+         WHERE id = ?9 AND confirmed_at IS NULL`
       )
-      .run(effectiveAuthMethod, JSON.stringify(authResultSummary), confirmedAt, intentRow.id);
+      .run(
+        authMethod,
+        JSON.stringify(authResultSummary),
+        confirmedAt,
+        summary.credentialId,
+        summary.rawClientDataJson,
+        summary.rawAuthenticatorData,
+        summary.rawSignature,
+        summary.userHandle,
+        intentRow.id
+      );
     if (upd.changes !== 1) throw new Error("INTENT_ALREADY_CONFIRMED");
 
     const signer = deps.db
@@ -1193,7 +1264,7 @@ export async function confirmSigningIntent(
       tenantId: contract.tenant_id,
       actorId: invite.signerIdentityId,
       actorRole: "external_signer",
-      authMethod: effectiveAuthMethod,
+      authMethod,
       eventType: "SIGNER_AUTHENTICATED",
       objectType: "contract_signer",
       objectId: invite.contractSignerId,
@@ -1207,7 +1278,7 @@ export async function confirmSigningIntent(
       tenantId: contract.tenant_id,
       actorId: invite.signerIdentityId,
       actorRole: "external_signer",
-      authMethod: effectiveAuthMethod,
+      authMethod,
       eventType: "SIGNING_INTENT_CONFIRMED",
       objectType: "signature_intent",
       objectId: intentRow.id,
@@ -1225,7 +1296,7 @@ export async function confirmSigningIntent(
     documentSha256: intentRow.document_sha256,
     signerId: invite.contractSignerId,
     action: "SIGNER_AUTHENTICATED",
-    result: effectiveAuthMethod,
+    result: authMethod,
     signingKeyId: pqcKey.id,
     signingKeyVersion: pqcKey.key_version,
   });
