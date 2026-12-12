@@ -20,7 +20,7 @@
    - `src/contracts/state-machine.ts` & `workflow.ts`: 厳密状態遷移、一回限り署名意思チャレンジ（JCS 正規化）、二重署名防止冪等性、確定後の原本編集拒否、訂正契約関連付け、電帳法範囲/複合検索・CSV/ZIP 一括出力。
 
 3. **認証・日本式ハンコ・PAdES-B-B 複数署名**:
-   - `src/auth/`: セッション管理（ローテーション・アイドル/絶対期限・高リスク操作再認証）、WebAuthn (`@simplewebauthn/server`, `userVerification: "required"`)、RFC 6238 TOTP 代替＋1回限り復旧コード、256bit 招待トークン。
+   - `src/auth/`: セッション管理（ローテーション・アイドル/絶対期限・高リスク操作再認証）、WebAuthn (`@simplewebauthn/server`, `userVerification: "required"`)、RFC 6238 TOTP（管理者ログイン用）＋1回限り復旧コード、256bit 招待トークン。
    - `src/pdf/`: 6種印影 SVG 生成、`sanitizeSvg` 厳格ホワイトリスト、Rotation 0/90/180/270・CropBox・zoom 対応座標変換、`pdf-lib` (`useObjectStreams: false`) 準備保存＋`pkijs` PAdES-B-B (`ETSI.CAdES.detached` + `id-aa-signingCertificateV2`) ＋ Incremental Update 複数署名＋オフライン検証。
 
 4. **段階的証跡・合意締結証明書・PQC Evidence Package・独立 Verifier**:

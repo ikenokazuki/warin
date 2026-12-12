@@ -18,11 +18,15 @@
 
 - **CloudSign 型 4 ステップ進行管理 & 当事者主導の押印体験**:
   - 送信者は押印エディタ上で **押印枠の位置と種別のみ** を指定して確定します。
-  - 各署名者（自社・相手方）は署名画面（`/sign/:token`）上で自分の押印枠の文字・日付等をリアルタイムに編集し、実際に **自分で押印操作** を行ってから本人認証（WebAuthn / TOTP）へ進みます。
+  - 各署名者（自社・相手方）は署名画面（`/sign/:token`）上で自分の押印枠の文字・日付等をリアルタイムに編集し、実際に **自分で押印操作** を行ってから、署名する内容（文書の SHA-256・押印設定・全当事者の連絡先）を画面で確かめ、パスキー（WebAuthn）で同意します。
   - 署名実行時に第 1 署名者の印影を PDF へ描画して `Signature1` を付与し、第 2 署名者以降は既存署名の `ByteRange` を破壊しない **PDF Incremental Update**（`/SMask` 透過マスク付き `/Subtype /Stamp` 注釈）で印影を追記してから後続署名を付与します。
-- **WebAuthn 標準・取引先アカウントレス署名**: 取引先はアカウント登録不要で招待 URL からパスキー登録／署名意思確認に参加（管理された例外として TOTP 代替あり）。
+- **パスキーだけの署名・取引先アカウントレス署名**: 取引先はアカウント登録不要で招待 URL からパスキー登録／署名意思確認に参加します。署名の本人確認はパスキー（WebAuthn、User Verification 必須）だけで、TOTP などの代わりの手段はありません。
+  - **連絡先の必須化**: 発行者と全署名者のメールアドレスは必須、チャットの連絡先（サービス名と ID）は任意です。どちらも署名意思（intent）に入り、パスキーの署名の対象になります。
+  - **パスキーの使い回し**: 同じテナントの同じメールアドレスの署名者は、別の契約でも登録済みのパスキーで署名できます。登録できるパスキーはメールアドレスごとに 1 つで、端末を変えるときは発行者（owner / admin）が再設定します（監査イベント `SIGNER_PASSKEYS_RESET`）。
+- **パスキーによる同意の証拠**: 署名意思の JCS 正規化の SHA-256 をそのまま WebAuthn のチャレンジにし、確定前の PDF の SHA-256・押印設定の SHA-256・全当事者の連絡先に対するパスキーの署名の生データ（`clientDataJSON`・`authenticatorData`・署名・COSE 公開鍵）を Evidence Package に入れます。オフライン Verifier CLI はサーバーなしでこの署名を検算します。
+- **連絡文のコピー**: メール送信機能（SMTP）は持ちません。招待文と完了通知（Evidence Package ZIP の SHA-256 を記載、ZIP は添付しない）を画面からコピーし、発行者が自分のメール・チャットで送ります。
 - **単一コンテナ内の 2 UID/GID プロセス分離**:
-  - `Application Process` (`UID/GID 10001`): Bun + Hono + React SPA、WebAuthn/TOTP、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK` 専用)、監査チェーン生成。PAdES / ML-DSA 秘密鍵・`SIGNING_KEK` への読み取り権限なし。
+  - `Application Process` (`UID/GID 10001`): Bun + Hono + React SPA、WebAuthn・管理者ログインの TOTP、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK` 専用)、監査チェーン生成。PAdES / ML-DSA 秘密鍵・`SIGNING_KEK` への読み取り権限なし。
   - `Signer Worker` (`UID/GID 10002`): PAdES-B-B 署名、ML-DSA-65 署名、Stage Attestation 署名、Worker 専用 `fsync` ハッシュチェーンジャーナル。SQLite・Web API・`DATA_MWK` へのアクセス権限なし。
   - `UDS (SO_PEERCRED)` + `shutdown-pipe`: PID 1 `launcher`（C 製）が両プロセスの権限降格と `SO_PEERCRED` による接続元検証を実施。
 - **第三者 RFC 3161 TSA 連携（DigiCert / オプトイン制）**:
@@ -87,9 +91,11 @@ podman run -d --name warin \
 
 ```bash
 bun run cli/verify.ts --package ./evidence-contract.zip --trust-bundle ./trust-bundle.json
+# 署名者のパスキーの指紋（COSE 公開鍵の SHA-256）を別の経路で受け取っている場合は照合できます（複数指定可）
+bun run cli/verify.ts --package ./evidence-contract.zip --trust-bundle ./trust-bundle.json --signer-fingerprint <sha256-hex>
 ```
 
-DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・Stage Attestation・合意締結証明書・ML-DSA-65 署名・監査ハッシュチェーン・RFC 3161 TSA トークン（`DigiCert Trusted Root G4` 同梱）を検証し、`valid` / `invalid` / `indeterminate` を出力します。
+DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・Stage Attestation・合意締結証明書・ML-DSA-65 署名・監査ハッシュチェーン・RFC 3161 TSA トークン（`DigiCert Trusted Root G4` 同梱）・署名者ごとのパスキーによる同意の署名を検証し、`valid` / `invalid` / `indeterminate` を出力します。パスキーの署名が数学的に正しくても、公開鍵と本人の結び付けは運営側の登録記録によるため、指紋を `--signer-fingerprint` か Trust Bundle の `trustedSignerCredentialFingerprints` で渡して照合しない限り、同意の項目は `indeterminate`（未確認の項目）として表示されます。
 
 ---
 
@@ -106,7 +112,7 @@ DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・St
 3. **Adobe AATL / 公的認証局発行の PDF 署名証明書・外部 HSM / KMS**
    - 現行の PAdES 署名鍵は組織ローカル生成 CA 証明書を使用しているため、Adobe Acrobat Reader 等で自動的に「信頼済み署名」として表示されません（ローカル CA 証明書のインポートまたはオフライン Verifier CLI での検証が必要です）。AATL 証明書や外部 HSM / KMS 連携は未実装です。
 4. **メール配信連携（SMTP / トランザクションメール API）**
-   - 招待リンクの自動メール送信機能はなく、画面上の URL コピーまたは `mailto:` リンクによる手動共有のみに対応しています。
+   - 自動メール送信機能はありません。招待文・完了通知を画面からコピーするか `mailto:` リンクで、発行者が自分のメール・チャットから送ります。
 5. **Acrobat Reader 等を含む体系的 PDF 相互運用テストマトリクス**
    - `pdfsig`（Poppler）・PDF.js・独自 Verifier CLI での自動検証は実施済みですが、Adobe Acrobat Reader 各バージョンを含む公式の相互運用検証レポート・フィクスチャ整備は今後の課題です。
 6. **多ノード冗長化（HA）および外部 DB / オブジェクトストレージ対応**
@@ -142,7 +148,7 @@ DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・St
 
 | 法令・規格領域 | 本 OSS の現在のアプローチ（実装済み） | 未実装・導入組織側での対応が必要な点 |
 | :--- | :--- | :--- |
-| **電子署名法 第3条**<br>（立会人型 Q&A 考慮） | ・署名者ごとの WebAuthn 認証（例外 TOTP）＋ 毎回 1 回限りの JCS 署名意思紐付け<br>・招待者確認根拠と本人申告名義の分離記録・当事者自身による押印操作<br>・2 UID 分離（`10001` vs `10002`）＋ `SIGNING_KEK` 隔離 ＋ `WorkerJournal` / `Stage Attestation` / `PAdES-B-B` / `ML-DSA-65` | ・**法的推定効の成立は保証しない**（本人確認実務を含め裁判所の個別判断に依存）<br>・外部 AATL / 認定 CA 証明書や外部 HSM 連携は未実装（ローカル生成 CA のみ）<br>・WebAuthn は実名・代表権を単独証明しないため KYC / 運用規程の併用が必須 |
+| **電子署名法 第3条**<br>（立会人型 Q&A 考慮） | ・署名者ごとのパスキー（WebAuthn）認証（TOTP による代替なし）＋ 毎回 1 回限りの JCS 署名意思紐付け<br>・確定前の PDF・押印設定・全当事者の連絡先に対するパスキーの署名の生データを Evidence Package に保存し、オフラインで検算<br>・招待者確認根拠と本人申告名義の分離記録・当事者自身による押印操作<br>・2 UID 分離（`10001` vs `10002`）＋ `SIGNING_KEK` 隔離 ＋ `WorkerJournal` / `Stage Attestation` / `PAdES-B-B` / `ML-DSA-65` | ・**法的推定効の成立は保証しない**（本人確認実務を含め裁判所の個別判断に依存）<br>・外部 AATL / 認定 CA 証明書や外部 HSM 連携は未実装（ローカル生成 CA のみ）<br>・WebAuthn は実名・代表権を単独証明しないため KYC / 運用規程の併用が必須<br>・パスキーの公開鍵と本人の結び付けは運営側の登録記録による（指紋を別の経路で控えて照合する運用が必要） |
 | **電子帳簿保存法**<br>（電子取引データ保存） | ・取引年月日・金額・取引先の範囲／複合（AND/OR）検索<br>・確定原本の上書き/物理削除禁止（DB トリガー＆API）＋訂正契約の関連付け<br>・合意締結証明書・CSV/ZIP 出力・独立オフライン検証 CLI | ・**総務大臣認定タイムスタンプ付与が未実装**（現 DigiCert TSA は国際一般 RFC 3161 TSA）<br>・そのため現状は導入組織側で **「訂正削除の防止に関する事務処理規程」** の整備・運用と組み合わせる必要あり<br>・法定保存期間（7〜10 年等）のライフサイクル管理は組織運用責務 |
 | **長期検証・時刻証明**<br>（ETSI PAdES / RFC 3161） | ・`PAdES-B-B` 複数署名（Incremental Update で視覚印影・後続署名を保持）<br>・オプトインの DigiCert RFC 3161 補助時刻証明（ハッシュのみ送信）<br>・独立レイヤー `ML-DSA-65` 証跡 | ・`PAdES-B-T` / `B-LT`（DSS + OCSP/CRL 埋込） / `B-LTA`（文書タイムスタンプ連続更新）は未実装<br>・独自の認定 TSA 証明書／資格情報登録 UI は未実装 |
 
@@ -150,6 +156,7 @@ DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・St
 - **電子署名法第 3 条・電帳法について**: 本 OSS は要件配慮を目指して設計していますが、**法的な推定効の成立や税務上の適法性を単独で保証するものではありません**。導入前に弁護士・税理士等の専門家によるレビューを受けてください。
 - **印影と電子署名の区別**: 印影（丸印・角印・代表者印風等）は PDF 上の視覚表現であり、実印・届出印の真正性や単独での電子署名効力を意味しません。
 - **WebAuthn の限界**: WebAuthn 認証は認証器の所持・ユーザー検証を示すものであり、単独で自然人の実名や法人代表権を証明しません。招待時に登録される確認根拠と区別して記録されます。
+- **パスキーによる同意の証拠の限界**: Evidence Package のパスキーの署名は、登録された公開鍵で同意の内容に署名されたことを数学的に示しますが、その公開鍵が本人のものであることは運営側の登録記録に基づきます。サーバー管理者による差し替えへの備えとして、完了通知の ZIP の SHA-256 や署名者のパスキーの指紋を当事者側で保存する運用を勧めます。これらで法的効力が保証されるわけではありません。
 - **DigiCert TSA と時刻表記**: TSA 未有効時は第三者時刻証明を行いません。DigiCert TSA（利用同意時のみ有効）は補助的な国際 RFC 3161 TSA であり、**日本の総務大臣認定タイムスタンプではありません**。証明書上の時刻は「サーバー記録時刻」「署名処理時刻」「TSA `genTime`」を明確に区別します。
 - **鍵バックアップと単一ホスト管理者の限界**: `DATA_MWK` / `SIGNING_KEK` を紛失するとデータ復号・署名継続が不可能になります。詳細は [THREAT_MODEL.md](docs/THREAT_MODEL.md) を参照してください。
 
