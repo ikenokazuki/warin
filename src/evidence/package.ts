@@ -619,7 +619,7 @@ export async function sealEvidencePackage(
   const padesOffline = await validatePdfSignaturesOffline(finalPdfBytes, [caKey.certificate_pem]);
   const initialReport = {
     generatedAt: new Date().toISOString(),
-    softwareVersion: "0.1.0",
+    softwareVersion: "0.2.0",
     pdfSha256: manifest.final_pdf.sha256,
     padesCryptographicValid: padesOffline.overallCryptographicValid,
     padesCertificateTrustNote:

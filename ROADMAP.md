@@ -11,7 +11,7 @@
 - DigiCert RFC 3161 TSA 補助連携（オプトイン・`DigiCert Trusted Root G4` 同梱検証・失敗詳細表示＆再取得 UI）
 - GitLab-flow ブランチ構成 + GitHub Actions CI/CD（Takumi Guard + `npm audit` + ライセンス検査 + 自動テスト + コンテナ検証/公開）
 
-## パスキーによる同意の証拠（実装済み・未リリース）
+## v0.2.0（パスキーによる同意の証拠）
 - 署名はパスキーだけにし、署名者の TOTP による代わりの手段を廃止（管理者ログインの TOTP は残す）
 - 発行者と全署名者のメールアドレスを必須に、チャットの連絡先を任意で追加し、どちらも署名意思に含める
 - 確定前の PDF の SHA-256・押印設定の SHA-256・全当事者の連絡先を含む署名意思にパスキーで署名し、生データを Evidence Package（`jp-contract-evidence-v2`）に保存、オフライン Verifier CLI で検算（`--signer-fingerprint` で指紋を照合）

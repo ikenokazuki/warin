@@ -47,7 +47,7 @@ GitHub Container Registry (GHCR) から配布済みイメージを取得でき�
 
 ```bash
 # 配布イメージを取得（バージョン指定推奨）
-podman pull ghcr.io/ikenokazuki/warin:v0.1.0
+podman pull ghcr.io/ikenokazuki/warin:v0.2.0
 # または最新安定版:
 podman pull ghcr.io/ikenokazuki/warin:latest
 
@@ -80,7 +80,7 @@ podman run -d --name warin \
   -v "$HOME/contract-data:/data:Z" \
   -e EXPECTED_ORIGIN=https://contract.example.jp \
   -e RP_ID=contract.example.jp \
-  ghcr.io/ikenokazuki/warin:v0.1.0
+  ghcr.io/ikenokazuki/warin:v0.2.0
 ```
 
 > **補足**: `SETUID` / `SETGID` は PID 1 `launcher` が `Application Process (10001)` と `Signer Worker (10002)` へ権限降格するためだけに使用し、両子プロセスは `PR_SET_NO_NEW_PRIVS=1` と `capset(0)` により全 capability を剥奪して動作します。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
