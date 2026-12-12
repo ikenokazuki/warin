@@ -9,8 +9,10 @@ import { loadAppConfig } from "../../src/config/env.ts";
 import { issueSignatureInvite } from "../../src/auth/invitations.ts";
 import { createSession } from "../../src/auth/sessions.ts";
 import { uuidv7 } from "../../src/crypto/hashing.ts";
+import { unzipSync } from "fflate";
 import {
   addContractSigner,
+  completeSignerSignature,
   confirmSigningIntent,
   createDraftContract,
   createInviteSignerWebAuthnRegOptions,
@@ -295,4 +297,38 @@ export function addTenant(env: TestEnv, name: string, ownerEmail: string): { ten
   const tenantId = uuidv7();
   env.db.query("INSERT INTO tenants (id, name, created_at) VALUES (?1, ?2, ?3)").run(tenantId, name, new Date().toISOString());
   return { tenantId, ownerUserId: addUser(env, tenantId, "owner", ownerEmail) };
+}
+
+/** Every party registers a passkey, confirms and signs in sequence. Returns the sealed package id. */
+export async function signAllParties(env: TestEnv, fc: FrozenContract): Promise<string> {
+  let evidencePackageId: string | undefined;
+  for (const signer of fc.signers) {
+    const auth = await registerSignerPasskey(env, signer.inviteToken);
+    const intent = await confirmIntentWithPasskey(env, signer.inviteToken, auth);
+    const res = await completeSignerSignature(env.deps, { inviteToken: signer.inviteToken, intentId: intent.intentId });
+    evidencePackageId = res.evidencePackageId;
+  }
+  if (!evidencePackageId) throw new Error("contract did not complete");
+  return evidencePackageId;
+}
+
+export function loadEvidenceZip(env: TestEnv, packageId: string): { zipBytes: Uint8Array; files: Record<string, Uint8Array> } {
+  const row = env.db
+    .query(
+      `SELECT ep.package_storage_key, ep.package_wrapped_dek_json, ep.document_version, c.tenant_id
+       FROM evidence_packages ep JOIN contracts c ON c.id = ep.contract_id WHERE ep.id = ?1`
+    )
+    .get(packageId) as {
+    package_storage_key: string;
+    package_wrapped_dek_json: string;
+    document_version: number;
+    tenant_id: string;
+  };
+  const zipBytes = env.deps.blobStore.getBlob(row.package_storage_key, row.package_wrapped_dek_json, {
+    tenantId: row.tenant_id,
+    objectId: packageId,
+    version: row.document_version,
+    contentType: "application/zip",
+  });
+  return { zipBytes, files: unzipSync(zipBytes) };
 }

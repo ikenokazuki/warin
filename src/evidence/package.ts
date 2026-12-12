@@ -10,6 +10,24 @@ import { appendAuditEvent, verifyAuditChain, type StoredAuditEvent } from "./aud
 import { issueCompletionCertificate } from "./completion-certificate.ts";
 import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "./tsa.ts";
 
+/** Passkey consent of one signer; the files live under signer-consents/<seq6>-<signer_id>/. */
+export interface SignerConsentManifest {
+  intent_id: string;
+  /** SHA-256 of intent.json (the canonical intent bytes the WebAuthn challenge was derived from). */
+  intent_sha256: string;
+  stamps_config_sha256: string;
+  credential_id: string;
+  /** SHA-256 of the COSE public key bytes; the same passkey yields the same value in every package. */
+  credential_public_key_sha256: string;
+  rp_id: string;
+  origin: string;
+  confirmed_at: string;
+  registered_in_contract_id: string;
+  registered_at: string;
+  /** A passkey of the same email group was revoked (issuer reset) before this one was registered. */
+  registered_after_reset: boolean;
+}
+
 export interface EvidenceManifest {
   protocol_version: string;
   canonicalization: "rfc8949-core-deterministic";
@@ -22,6 +40,10 @@ export interface EvidenceManifest {
     size_bytes: number;
     sha256: string;
     sha384: string;
+  };
+  frozen_pdf: {
+    size_bytes: number;
+    sha256: string;
   };
   creator: {
     user_id: string;
@@ -40,7 +62,7 @@ export interface EvidenceManifest {
     intent_event_id: string;
     auth_method: string;
     agreed_at: string;
-    webauthn_summary: Record<string, unknown> | null;
+    consent: SignerConsentManifest;
   }>;
   pades_signatures: Array<{
     signature_operation_id: string;
@@ -95,6 +117,134 @@ export interface SealedEvidencePackage {
   manifestSha256: string;
   pqcSignatureB64: string;
   zipBytes: Uint8Array;
+}
+
+interface SignerConsentEvidence {
+  manifest: SignerConsentManifest;
+  files: Record<string, Uint8Array>;
+}
+
+/** Loads the raw passkey consent of the signer's consumed intent; every field must be present. */
+function loadSignerConsentEvidence(db: Database, contractSignerId: string): SignerConsentEvidence {
+  const intent = db
+    .query(
+      `SELECT id, canonical_intent_json, stamps_config_sha256, stamps_config_canonical_json, confirmed_at,
+              webauthn_credential_id, webauthn_client_data_json, webauthn_authenticator_data, webauthn_signature
+       FROM signature_intents
+       WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL AND consumed_at IS NOT NULL
+       ORDER BY consumed_at DESC LIMIT 1`
+    )
+    .get(contractSignerId) as {
+    id: string;
+    canonical_intent_json: string;
+    stamps_config_sha256: string;
+    stamps_config_canonical_json: string | null;
+    confirmed_at: string;
+    webauthn_credential_id: string | null;
+    webauthn_client_data_json: Uint8Array | null;
+    webauthn_authenticator_data: Uint8Array | null;
+    webauthn_signature: Uint8Array | null;
+  } | null;
+  const challenge = intent
+    ? (db
+        .query(
+          `SELECT expected_rp_id, expected_origin FROM webauthn_challenges
+           WHERE intent_id = ?1 AND flow_type = 'sign_intent' AND consumed_at IS NOT NULL
+           ORDER BY consumed_at DESC LIMIT 1`
+        )
+        .get(intent.id) as { expected_rp_id: string; expected_origin: string } | null)
+    : null;
+  const cred = intent?.webauthn_credential_id
+    ? (db
+        .query(
+          `SELECT wc.credential_id, wc.public_key, wc.aaguid, wc.backup_eligible, wc.backup_state, wc.created_at,
+                  si.tenant_id, si.email_normalized, cs.contract_id AS registered_in_contract_id
+           FROM webauthn_credentials wc
+           JOIN signer_identities si ON si.id = wc.signer_identity_id
+           JOIN contract_signers cs ON cs.signer_identity_id = si.id
+           WHERE wc.credential_id = ?1`
+        )
+        .get(intent.webauthn_credential_id) as {
+        credential_id: string;
+        public_key: Uint8Array;
+        aaguid: string | null;
+        backup_eligible: number;
+        backup_state: number;
+        created_at: string;
+        tenant_id: string;
+        email_normalized: string | null;
+        registered_in_contract_id: string;
+      } | null)
+    : null;
+
+  if (
+    !intent ||
+    !intent.stamps_config_canonical_json ||
+    !intent.webauthn_client_data_json ||
+    !intent.webauthn_authenticator_data ||
+    !intent.webauthn_signature ||
+    !challenge ||
+    !cred
+  ) {
+    throw new Error(`SIGNER_CONSENT_EVIDENCE_MISSING: ${contractSignerId}`);
+  }
+
+  const registeredAfterReset =
+    cred.email_normalized !== null &&
+    db
+      .query(
+        `SELECT 1 FROM webauthn_credentials wc
+         JOIN signer_identities si ON si.id = wc.signer_identity_id
+         WHERE si.tenant_id = ?1 AND si.email_normalized = ?2
+           AND wc.revoked_at IS NOT NULL AND wc.revoked_at <= ?3
+         LIMIT 1`
+      )
+      .get(cred.tenant_id, cred.email_normalized, cred.created_at) !== null;
+
+  const intentBytes = Buffer.from(intent.canonical_intent_json, "utf8");
+  const publicKey = new Uint8Array(cred.public_key);
+  const manifest: SignerConsentManifest = {
+    intent_id: intent.id,
+    intent_sha256: sha256Hex(intentBytes),
+    stamps_config_sha256: intent.stamps_config_sha256,
+    credential_id: cred.credential_id,
+    credential_public_key_sha256: sha256Hex(publicKey),
+    rp_id: challenge.expected_rp_id,
+    origin: challenge.expected_origin,
+    confirmed_at: intent.confirmed_at,
+    registered_in_contract_id: cred.registered_in_contract_id,
+    registered_at: cred.created_at,
+    registered_after_reset: registeredAfterReset,
+  };
+  return {
+    manifest,
+    files: {
+      "intent.json": new Uint8Array(intentBytes),
+      "stamps-config.json": new Uint8Array(Buffer.from(intent.stamps_config_canonical_json, "utf8")),
+      "webauthn-client-data.json": new Uint8Array(intent.webauthn_client_data_json),
+      "webauthn-authenticator-data.bin": new Uint8Array(intent.webauthn_authenticator_data),
+      "webauthn-signature.bin": new Uint8Array(intent.webauthn_signature),
+      "webauthn-credential-public-key.cose": publicKey,
+      "webauthn-credential.json": new Uint8Array(
+        Buffer.from(
+          JSON.stringify(
+            {
+              credentialId: cred.credential_id,
+              aaguid: cred.aaguid,
+              backupEligible: cred.backup_eligible === 1,
+              backupState: cred.backup_state === 1,
+              registeredAt: cred.created_at,
+              registeredInContractId: cred.registered_in_contract_id,
+              registeredAfterReset,
+            },
+            null,
+            2
+          ),
+          "utf8"
+        )
+      ),
+    },
+  };
 }
 
 /**
@@ -194,6 +344,37 @@ export async function sealEvidencePackage(
     },
     lastSig.signed_pdf_sha256
   );
+
+  const frozenDoc = db
+    .query(
+      "SELECT frozen_storage_key, frozen_wrapped_dek_json, frozen_pdf_sha256, encryption_key_version FROM contract_documents WHERE contract_id = ?1 AND version = ?2"
+    )
+    .get(opts.contractId, contract.current_version) as {
+    frozen_storage_key: string;
+    frozen_wrapped_dek_json: string;
+    frozen_pdf_sha256: string;
+    encryption_key_version: number;
+  };
+  const frozenPdfBytes = blobStore.getBlob(
+    frozenDoc.frozen_storage_key,
+    frozenDoc.frozen_wrapped_dek_json,
+    {
+      tenantId: contract.tenant_id,
+      objectId: opts.contractId,
+      version: contract.current_version,
+      contentType: "application/pdf-frozen",
+    },
+    frozenDoc.frozen_pdf_sha256,
+    frozenDoc.encryption_key_version
+  );
+
+  // Fail before any TSA request or certificate if a signer's passkey consent cannot be exported.
+  const signerIdsInOrder = (
+    db
+      .query("SELECT id FROM contract_signers WHERE contract_id = ?1 ORDER BY sequence ASC")
+      .all(opts.contractId) as Array<{ id: string }>
+  ).map((r) => r.id);
+  const consentBySigner = new Map(signerIdsInOrder.map((id) => [id, loadSignerConsentEvidence(db, id)]));
 
   const stageAtts = db
     .query(
@@ -326,6 +507,10 @@ export async function sealEvidencePackage(
       sha256: sha256Hex(finalPdfBytes),
       sha384: sha384Hex(finalPdfBytes),
     },
+    frozen_pdf: {
+      size_bytes: frozenPdfBytes.length,
+      sha256: sha256Hex(frozenPdfBytes),
+    },
     creator: {
       user_id: creator.id,
       display_name: creator.display_name,
@@ -333,12 +518,11 @@ export async function sealEvidencePackage(
     signers: signers.map((s) => {
       const intent = db
         .query(
-          "SELECT id, auth_method, auth_result_json, confirmed_at FROM signature_intents WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC LIMIT 1"
+          "SELECT id, auth_method, confirmed_at FROM signature_intents WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL AND consumed_at IS NOT NULL ORDER BY consumed_at DESC LIMIT 1"
         )
         .get(s.id) as {
         id: string;
         auth_method: string;
-        auth_result_json: string;
         confirmed_at: string;
       } | null;
       return {
@@ -354,9 +538,7 @@ export async function sealEvidencePackage(
         intent_event_id: intent?.id ?? "",
         auth_method: intent?.auth_method ?? "unknown",
         agreed_at: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
-        webauthn_summary: intent
-          ? (JSON.parse(intent.auth_result_json) as Record<string, unknown>)
-          : null,
+        consent: consentBySigner.get(s.id)!.manifest,
       };
     }),
     pades_signatures: pdfSigs.map((p) => ({
@@ -451,6 +633,7 @@ export async function sealEvidencePackage(
   // Assemble ZIP entries
   const zipEntries: Record<string, Uint8Array> = {
     "document.pdf": finalPdfBytes,
+    "document-frozen.pdf": frozenPdfBytes,
     "completion-certificate.pdf": cert.certificatePdfBytes,
     "completion-certificate.json": cert.canonicalJsonBytes,
     "evidence.cbor": manifestCbor,
@@ -487,6 +670,13 @@ export async function sealEvidencePackage(
     ),
     "verification-report.json": Buffer.from(JSON.stringify(initialReport, null, 2), "utf8"),
   };
+
+  for (const s of signers) {
+    const dir = `signer-consents/${String(s.sequence).padStart(6, "0")}-${s.id}/`;
+    for (const [name, bytes] of Object.entries(consentBySigner.get(s.id)!.files)) {
+      zipEntries[dir + name] = bytes;
+    }
+  }
 
   for (const sa of stageAtts) {
     const prefix = `stage-attestations/${String(sa.sequence).padStart(6, "0")}-${sa.event_id}`;
