@@ -248,7 +248,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         new Request("http://127.0.0.1/api/v1/setup/initialize", {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
-          body: JSON.stringify({ tenantName: "TSA Corp", ownerDisplayName: "Owner" }),
+          body: JSON.stringify({ tenantName: "TSA Corp", ownerDisplayName: "Owner", ownerEmailNormalized: "owner@tsa.example.jp" }),
         }),
         { peerIp: "127.0.0.1" }
       );
@@ -397,7 +397,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         new Request("http://127.0.0.1/api/v1/setup/initialize", {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
-          body: JSON.stringify({ tenantName: "Seq Corp", ownerDisplayName: "Owner" }),
+          body: JSON.stringify({ tenantName: "Seq Corp", ownerDisplayName: "Owner", ownerEmailNormalized: "owner@seq.example.jp" }),
         }),
         { peerIp: "127.0.0.1" }
       );
@@ -445,6 +445,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         roleLabel: "甲",
         displayName: "Signer One",
         organizationName: "Seq Corp",
+        emailNormalized: "signer1@seq.example.jp",
         identityAssuranceMethod: "known_contact_verified",
         identityAssuranceNote: "Verified",
         checkedByUserId: ownerUserId,
@@ -456,6 +457,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         roleLabel: "乙",
         displayName: "Signer Two",
         organizationName: "Company A",
+        emailNormalized: "signer2@a.example.jp",
         identityAssuranceMethod: "known_contact_verified",
         identityAssuranceNote: "Verified",
         checkedByUserId: ownerUserId,
@@ -497,6 +499,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         roleLabel: "Signer B",
         displayName: "Signer B",
         organizationName: "Company B",
+        emailNormalized: "signer-b@b.example.jp",
         identityAssuranceMethod: "known_contact_verified",
         identityAssuranceNote: "Verified",
         checkedByUserId: ownerUserId,
@@ -720,7 +723,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         new Request("http://127.0.0.1/api/v1/setup/initialize", {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
-          body: JSON.stringify({ tenantName: "株式会社テスト", ownerDisplayName: "管理者" }),
+          body: JSON.stringify({ tenantName: "株式会社テスト", ownerDisplayName: "管理者", ownerEmailNormalized: "owner@test.example.jp" }),
         }),
         { peerIp: "127.0.0.1" }
       );
@@ -782,6 +785,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
             roleLabel: "乙",
             displayName: "署名者",
             organizationName: "相手方",
+            emailNormalized: "signer@aite.example.jp",
             identityAssuranceMethod: "known_contact_verified",
             identityAssuranceNote: "確認済み",
           }),
@@ -921,6 +925,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
               roleLabel: "甲",
               displayName: "仮署名者",
               organizationName: "自社",
+              emailNormalized: "kari@jisha.example.jp",
               identityAssuranceMethod: "known_contact_verified",
             }),
           }),
@@ -984,6 +989,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       const init = await initializeTenantAndOwner(deps, {
         tenantName: "株式会社印影テスト",
         ownerDisplayName: "オーナー",
+        ownerEmailNormalized: "owner@inei.example.jp",
       });
       expect(init.tenantId).toBeTruthy();
 
@@ -1014,6 +1020,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         roleLabel: "甲",
         displayName: "自社 太郎",
         organizationName: "株式会社印影テスト",
+        emailNormalized: "jisha@inei.example.jp",
         identityAssuranceMethod: "known_contact_verified",
         identityAssuranceNote: "確認済み",
         checkedByUserId: init.ownerUserId,
@@ -1025,6 +1032,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         roleLabel: "乙",
         displayName: "相手 花子",
         organizationName: "株式会社相手方",
+        emailNormalized: "aite@aite.example.jp",
         identityAssuranceMethod: "known_contact_verified",
         identityAssuranceNote: "確認済み",
         checkedByUserId: init.ownerUserId,

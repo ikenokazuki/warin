@@ -49,6 +49,15 @@ export interface WorkflowDeps {
 }
 
 /** Syncs public key metadata from Signer Worker into SQLite crypto_keys (NO private keys). */
+export interface ChatContact {
+  service: string;
+  id: string;
+}
+
+export function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
 export async function syncPublicKeysFromWorker(
   db: Database,
   signerClient: SignerClient,
@@ -111,7 +120,7 @@ export async function initializeTenantAndOwner(
   opts: {
     tenantName: string;
     ownerDisplayName: string;
-    ownerEmailNormalized?: string;
+    ownerEmailNormalized: string;
   }
 ): Promise<{ tenantId: string; ownerUserId: string }> {
   const existing = deps.db.query("SELECT id FROM tenants LIMIT 1").get();
@@ -136,7 +145,7 @@ export async function initializeTenantAndOwner(
         `INSERT INTO users (id, tenant_id, email_normalized, display_name, role, status, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, 'owner', 'active', ?5, ?5)`
       )
-      .run(ownerUserId, tenantId, opts.ownerEmailNormalized ?? null, opts.ownerDisplayName, nowIso);
+      .run(ownerUserId, tenantId, normalizeEmail(opts.ownerEmailNormalized), opts.ownerDisplayName, nowIso);
 
     appendAuditEvent(deps.db, {
       tenantId,
@@ -168,6 +177,7 @@ export function createDraftContract(
     currency?: string;
     supersedesContractId?: string | null;
     correctionReason?: string | null;
+    senderChat?: ChatContact;
   }
 ): { contractId: string } {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(opts.transactionDate)) {
@@ -211,8 +221,9 @@ export function createDraftContract(
         `INSERT INTO contracts (
           id, tenant_id, title, contract_number, contract_type, counterparty_name,
           transaction_date, amount_minor, currency, status, current_version,
-          supersedes_contract_id, correction_reason, created_by_user_id, created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'DRAFT', 1, ?10, ?11, ?12, ?13, ?13)`
+          supersedes_contract_id, correction_reason, created_by_user_id, created_at, updated_at,
+          sender_chat_service, sender_chat_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'DRAFT', 1, ?10, ?11, ?12, ?13, ?13, ?14, ?15)`
       )
       .run(
         contractId,
@@ -227,7 +238,9 @@ export function createDraftContract(
         opts.supersedesContractId ?? null,
         opts.correctionReason ?? null,
         opts.createdByUserId,
-        nowIso
+        nowIso,
+        opts.senderChat?.service ?? null,
+        opts.senderChat?.id ?? null
       );
 
     appendAuditEvent(deps.db, {
@@ -398,7 +411,8 @@ export function addContractSigner(
     displayName: string;
     organizationName: string;
     title?: string;
-    emailNormalized?: string;
+    emailNormalized: string;
+    chat?: ChatContact;
     identityAssuranceMethod: string;
     identityAssuranceNote: string;
     checkedByUserId: string;
@@ -420,8 +434,8 @@ export function addContractSigner(
         `INSERT INTO signer_identities (
           id, tenant_id, display_name, organization_name, title, email_normalized,
           identity_assurance_method, identity_assurance_note, identity_checked_by_user_id,
-          identity_checked_at, created_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)`
+          identity_checked_at, created_at, chat_service, chat_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12)`
       )
       .run(
         signerIdentityId,
@@ -429,11 +443,13 @@ export function addContractSigner(
         opts.displayName,
         opts.organizationName,
         opts.title ?? "",
-        opts.emailNormalized ?? null,
+        normalizeEmail(opts.emailNormalized),
         opts.identityAssuranceMethod,
         opts.identityAssuranceNote,
         opts.checkedByUserId,
-        nowIso
+        nowIso,
+        opts.chat?.service ?? null,
+        opts.chat?.id ?? null
       );
 
     deps.db

@@ -11,6 +11,7 @@ import {
   saveStampFields,
   searchContracts,
   uploadContractPdf,
+  type ChatContact,
   type ContractSearchQuery,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
@@ -31,6 +32,15 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
     expectedOrigin: services.config.expectedOrigin,
     rpName: services.config.rpName,
   };
+}
+
+const EmailSchema = z.string().trim().toLowerCase().email().max(255);
+const ChatServiceSchema = z.string().trim().min(1).max(40);
+const ChatIdSchema = z.string().trim().min(1).max(120);
+const CHAT_PAIR_MESSAGE = "Chat service and chat ID must be given together";
+
+function chatContact(service: string | undefined, id: string | undefined): ChatContact | undefined {
+  return service !== undefined && id !== undefined ? { service, id } : undefined;
 }
 
 function parseSearchParams(
@@ -107,8 +117,14 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         currency: z.string().max(8).optional(),
         supersedesContractId: z.string().nullable().optional(),
         correctionReason: z.string().max(500).nullable().optional(),
+        senderChatService: ChatServiceSchema.optional(),
+        senderChatId: ChatIdSchema.optional(),
+      })
+      .refine((v) => (v.senderChatService === undefined) === (v.senderChatId === undefined), {
+        message: CHAT_PAIR_MESSAGE,
       })
       .parse(await c.req.json());
+    const senderChat = chatContact(body.senderChatService, body.senderChatId);
 
     const res = createDraftContract(toWorkflowDeps(services), {
       tenantId: session.tenantId,
@@ -125,6 +141,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         ? { supersedesContractId: body.supersedesContractId }
         : {}),
       ...(body.correctionReason !== undefined ? { correctionReason: body.correctionReason } : {}),
+      ...(senderChat ? { senderChat } : {}),
     });
     return c.json(res, 201);
   });
@@ -403,11 +420,17 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         displayName: z.string().min(1).max(120),
         organizationName: z.string().max(120).default(""),
         title: z.string().max(120).optional(),
-        emailNormalized: z.string().email().max(255).optional(),
+        emailNormalized: EmailSchema,
+        chatService: ChatServiceSchema.optional(),
+        chatId: ChatIdSchema.optional(),
         identityAssuranceMethod: z.string().min(1).max(64),
         identityAssuranceNote: z.string().max(500).default(""),
       })
+      .refine((v) => (v.chatService === undefined) === (v.chatId === undefined), {
+        message: CHAT_PAIR_MESSAGE,
+      })
       .parse(await c.req.json());
+    const chat = chatContact(body.chatService, body.chatId);
 
     const res = addContractSigner(toWorkflowDeps(services), {
       tenantId: session.tenantId,
@@ -417,7 +440,8 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       displayName: body.displayName,
       organizationName: body.organizationName,
       ...(body.title !== undefined ? { title: body.title } : {}),
-      ...(body.emailNormalized !== undefined ? { emailNormalized: body.emailNormalized } : {}),
+      emailNormalized: body.emailNormalized,
+      ...(chat ? { chat } : {}),
       identityAssuranceMethod: body.identityAssuranceMethod,
       identityAssuranceNote: body.identityAssuranceNote,
       checkedByUserId: session.userId,
@@ -484,9 +508,11 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
     const signer = services.db
       .query(
-        `SELECT cs.id, c.tenant_id, c.status, c.current_version, cd.frozen_pdf_sha256
+        `SELECT cs.id, c.tenant_id, c.status, c.current_version, cd.frozen_pdf_sha256,
+                u.email_normalized AS creator_email
          FROM contract_signers cs
          JOIN contracts c ON c.id = cs.contract_id
+         LEFT JOIN users u ON u.id = c.created_by_user_id
          LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
          WHERE cs.id = ?1 AND c.id = ?2 AND c.tenant_id = ?3`
       )
@@ -495,11 +521,19 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       status: string;
       current_version: number;
       frozen_pdf_sha256: string | null;
+      creator_email: string | null;
     } | null;
 
     if (!signer) throw new HttpError(404, "SIGNER_NOT_FOUND", "Signer not found");
     if (signer.status === "DRAFT") {
       throw new HttpError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
+    }
+    if (!signer.creator_email) {
+      throw new HttpError(
+        400,
+        "CREATOR_EMAIL_REQUIRED",
+        "The contract creator must have an email address before inviting"
+      );
     }
 
     const issued = issueSignatureInvite(services.db, {

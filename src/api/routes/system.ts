@@ -25,7 +25,7 @@ import type { ApiServices, HonoAppEnv } from "../types.ts";
 const InitializeSchema = z.object({
   tenantName: z.string().min(1).max(120),
   ownerDisplayName: z.string().min(1).max(120),
-  ownerEmailNormalized: z.string().email().max(255).optional(),
+  ownerEmailNormalized: z.string().trim().toLowerCase().email().max(255),
 });
 
 const TimestampSettingSchema = z.object({
@@ -120,7 +120,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       {
         tenantName: body.tenantName,
         ownerDisplayName: body.ownerDisplayName,
-        ...(body.ownerEmailNormalized ? { ownerEmailNormalized: body.ownerEmailNormalized } : {}),
+        ownerEmailNormalized: body.ownerEmailNormalized,
       }
     );
 

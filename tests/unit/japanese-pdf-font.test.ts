@@ -167,6 +167,7 @@ describe("Unit: Bundled Japanese TTF Font in Stamps & Completion Certificates", 
       const { tenantId, ownerUserId } = await initializeTenantAndOwner(deps, {
         tenantName: "株式会社日本語テスト",
         ownerDisplayName: "山田太郎",
+        ownerEmailNormalized: "yamada@example.jp",
       });
       const { contractId } = createDraftContract(deps, {
         tenantId,
@@ -195,6 +196,7 @@ describe("Unit: Bundled Japanese TTF Font in Stamps & Completion Certificates", 
         roleLabel: "甲",
         displayName: "田中次郎",
         organizationName: "株式会社相手方",
+        emailNormalized: "tanaka@aite.example.jp",
         identityAssuranceMethod: "known_contact_verified",
         identityAssuranceNote: "確認済み",
         checkedByUserId: ownerUserId,

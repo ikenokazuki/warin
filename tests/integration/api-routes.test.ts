@@ -200,6 +200,7 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
         roleLabel: "契約相手",
         displayName: "高橋次郎",
         organizationName: "取引先API社",
+        emailNormalized: "takahashi@api.test",
         identityAssuranceMethod: "known_contact_verified",
         identityAssuranceNote: "既存担当メール確認",
       }),
