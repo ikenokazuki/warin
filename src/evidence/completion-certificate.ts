@@ -27,6 +27,8 @@ export interface CompletionCertificateParty {
     declaredTitle: string | null;
   };
   authMethod: string;
+  /** First 16 hex chars of SHA-256 of the passkey's COSE public key ("" if none). */
+  passkeyFingerprint: string;
   agreedServerRecordedAt: string;
   serverSignedAt: string;
   intentEventId: string;
@@ -173,6 +175,10 @@ async function renderCertificatePdf(payload: CompletionCertificatePayload): Prom
     );
     writeLine(
       `   Auth: ${p.authMethod} | Agreed (Server UTC): ${p.agreedServerRecordedAt} | Signed (Server UTC): ${p.serverSignedAt}`,
+      8.5
+    );
+    writeLine(
+      `   パスキーによる同意の署名: ${p.passkeyFingerprint ? `あり（${p.passkeyFingerprint}）` : "なし"}`,
       8.5
     );
     writeLine(`   Intent Event: ${p.intentEventId} | Op: ${p.signatureOperationId}`, 8);
@@ -424,9 +430,13 @@ export async function issueCompletionCertificate(
   const parties: CompletionCertificateParty[] = signers.map((s) => {
     const intent = db
       .query(
-        "SELECT id, auth_method, confirmed_at FROM signature_intents WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC LIMIT 1"
+        `SELECT i.id, i.auth_method, i.confirmed_at, wc.public_key
+         FROM signature_intents i
+         LEFT JOIN webauthn_credentials wc ON wc.credential_id = i.webauthn_credential_id
+         WHERE i.contract_signer_id = ?1 AND i.confirmed_at IS NOT NULL AND i.consumed_at IS NOT NULL
+         ORDER BY i.consumed_at DESC LIMIT 1`
       )
-      .get(s.id) as { id: string; auth_method: string; confirmed_at: string } | null;
+      .get(s.id) as { id: string; auth_method: string; confirmed_at: string; public_key: Uint8Array | null } | null;
 
     const sigOp = pdfSigs.find((p) => p.contract_signer_id === s.id) ?? finalPdfSig;
 
@@ -447,6 +457,7 @@ export async function issueCompletionCertificate(
         declaredTitle: s.declared_title,
       },
       authMethod: intent?.auth_method ?? "unknown",
+      passkeyFingerprint: intent?.public_key ? sha256Hex(new Uint8Array(intent.public_key)).slice(0, 16) : "",
       agreedServerRecordedAt: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
       serverSignedAt: sigOp.created_at,
       intentEventId: intent?.id ?? "",

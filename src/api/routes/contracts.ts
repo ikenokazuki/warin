@@ -16,7 +16,11 @@ import {
   type ContractSearchQuery,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
+import { buildCompletionNoticeMessage, buildInviteMessage } from "../../contracts/messages.ts";
+import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
+import { sha256Hex } from "../../crypto/hashing.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
+import type { EvidenceManifest } from "../../evidence/package.ts";
 import { issueCompletionCertificate } from "../../evidence/completion-certificate.ts";
 import { verifyEvidencePackageOffline } from "../../evidence/verifier.ts";
 import { sanitizeSvg } from "../../pdf/stamps.ts";
@@ -522,10 +526,14 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
     const signer = services.db
       .query(
-        `SELECT cs.id, c.tenant_id, c.status, c.current_version, cd.frozen_pdf_sha256,
-                u.email_normalized AS creator_email
+        `SELECT cs.id, c.tenant_id, c.status, c.current_version, c.title, cd.frozen_pdf_sha256,
+                c.sender_chat_service, c.sender_chat_id, t.name AS tenant_name,
+                u.display_name AS creator_name, u.email_normalized AS creator_email,
+                si.display_name AS signer_name, si.email_normalized AS signer_email
          FROM contract_signers cs
          JOIN contracts c ON c.id = cs.contract_id
+         JOIN tenants t ON t.id = c.tenant_id
+         JOIN signer_identities si ON si.id = cs.signer_identity_id
          LEFT JOIN users u ON u.id = c.created_by_user_id
          LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
          WHERE cs.id = ?1 AND c.id = ?2 AND c.tenant_id = ?3`
@@ -534,8 +542,15 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       id: string;
       status: string;
       current_version: number;
+      title: string;
       frozen_pdf_sha256: string | null;
+      sender_chat_service: string | null;
+      sender_chat_id: string | null;
+      tenant_name: string;
+      creator_name: string | null;
       creator_email: string | null;
+      signer_name: string;
+      signer_email: string | null;
     } | null;
 
     if (!signer) throw new HttpError(404, "SIGNER_NOT_FOUND", "Signer not found");
@@ -573,12 +588,29 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       },
     });
 
+    const signUrl = `${services.config.expectedOrigin}/sign/${issued.rawToken}`;
     return c.json(
       {
         inviteId: issued.inviteId,
         token: issued.rawToken,
-        signUrl: `${services.config.expectedOrigin}/sign/${issued.rawToken}`,
+        signUrl,
         expiresAt: issued.expiresAt,
+        inviteMessage: buildInviteMessage({
+          contractTitle: signer.title,
+          issuer: {
+            organizationName: signer.tenant_name,
+            displayName: signer.creator_name ?? "",
+            email: signer.creator_email,
+            chat:
+              signer.sender_chat_service && signer.sender_chat_id
+                ? { service: signer.sender_chat_service, id: signer.sender_chat_id }
+                : null,
+          },
+          recipient: { displayName: signer.signer_name, email: signer.signer_email ?? "" },
+          frozenPdfSha256: signer.frozen_pdf_sha256 ?? "",
+          signUrl,
+          expiresAt: issued.expiresAt,
+        }),
       },
       201
     );
@@ -773,6 +805,60 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       canonicalPayloadSha256: cert.canonicalPayloadSha256,
       certificatePdfSha256: cert.certificatePdfSha256,
       supersedesCertificateId: cert.canonicalPayload.supersedesCertificateId,
+    });
+  });
+
+  r.get("/:id/completion-notice", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const contract = services.db
+      .query("SELECT title, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { title: string; current_version: number } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+
+    const pkg = services.db
+      .query(
+        "SELECT id, manifest_cbor, package_storage_key, package_wrapped_dek_json FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2"
+      )
+      .get(id, contract.current_version) as {
+      id: string;
+      manifest_cbor: Uint8Array;
+      package_storage_key: string;
+      package_wrapped_dek_json: string;
+    } | null;
+    if (!pkg) throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "The contract has not been completed yet");
+
+    const zipBytes = services.blobStore.getBlob(pkg.package_storage_key, pkg.package_wrapped_dek_json, {
+      tenantId: session.tenantId,
+      objectId: pkg.id,
+      version: contract.current_version,
+      contentType: "application/zip",
+    });
+    const manifest = decodeStrictCbor<EvidenceManifest>(new Uint8Array(pkg.manifest_cbor));
+    const emails = new Map(
+      (
+        services.db
+          .query(
+            `SELECT cs.id, si.email_normalized FROM contract_signers cs
+             JOIN signer_identities si ON si.id = cs.signer_identity_id WHERE cs.contract_id = ?1`
+          )
+          .all(id) as Array<{ id: string; email_normalized: string | null }>
+      ).map((r) => [r.id, r.email_normalized ?? ""])
+    );
+
+    return c.json({
+      message: buildCompletionNoticeMessage({
+        contractTitle: contract.title,
+        finalPdfSha256: manifest.final_pdf.sha256,
+        frozenPdfSha256: manifest.frozen_pdf.sha256,
+        evidenceZipSha256: sha256Hex(zipBytes),
+        signers: manifest.signers.map((s) => ({
+          displayName: s.declared_name || s.display_name,
+          email: emails.get(s.signer_id) ?? "",
+          confirmedAt: s.consent.confirmed_at,
+          credentialPublicKeyFingerprint: s.consent.credential_public_key_sha256,
+        })),
+      }),
     });
   });
 
