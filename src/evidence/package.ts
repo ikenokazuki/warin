@@ -182,6 +182,7 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
          JOIN signer_identities si ON si.id = wc.signer_identity_id
          WHERE si.tenant_id = ?1 AND si.email_normalized = ?2
            AND wc.revoked_at IS NOT NULL AND wc.revoked_at <= ?3
+           AND wc.mldsa65_public_key IS NOT NULL
          LIMIT 1`
       )
       .get(cred.tenant_id, cred.email_normalized, cred.created_at) !== null;

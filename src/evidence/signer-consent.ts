@@ -47,6 +47,8 @@ export async function verifySignerConsentOffline(opts: {
   frozenPdfSha256: string;
   contractId: string;
   documentVersion: number;
+  /** Sequences of every signer the manifest lists; the intent must name exactly these. */
+  signerSequences: number[];
 }): Promise<{ status: TrustBundleVerifyStatus; reason: string; signerKeyFingerprint: string }> {
   const { files, manifest } = opts;
   const fingerprint = signerKeyFingerprint(files.credentialPublicKeyCose, files.mldsa65PublicKey);
@@ -149,6 +151,7 @@ export async function verifySignerConsentOffline(opts: {
       stampsConfigSha256?: unknown;
       rpId?: unknown;
       signer?: { signerId?: unknown; sequence?: unknown; keyFingerprint?: unknown };
+      otherSigners?: Array<{ sequence?: unknown }>;
     };
     if (canonicalizeJcs(intent) !== intentText) return invalid("INTENT_NOT_CANONICAL_JCS");
     if (intent.protocol !== "contract-sign-intent-v3") return invalid("INTENT_PROTOCOL_MISMATCH");
@@ -164,6 +167,13 @@ export async function verifySignerConsentOffline(opts: {
     // 6. the intent belongs to this signer
     if (intent.signer?.signerId !== opts.signerId || intent.signer?.sequence !== opts.sequence) {
       return invalid("INTENT_SIGNER_MISMATCH");
+    }
+    // 6b. the parties the signer consented to are exactly the signers in the package
+    const named = [intent.signer.sequence, ...(intent.otherSigners ?? []).map((s) => s.sequence)];
+    const listed = [...opts.signerSequences].sort((a, b) => a - b);
+    const namedSorted = [...named].sort((a, b) => Number(a) - Number(b));
+    if (namedSorted.length !== listed.length || namedSorted.some((s, i) => s !== listed[i])) {
+      return invalid("SIGNER_SET_MISMATCH");
     }
     // 7. the intent names exactly these two keys
     if (intent.signer?.keyFingerprint !== fingerprint) return invalid("INTENT_SIGNER_KEY_MISMATCH");

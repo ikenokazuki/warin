@@ -222,6 +222,36 @@ describe("Signing intent v3", () => {
     }
   });
 
+  test("consent to an intent made before the contract was cancelled is refused", async () => {
+    const env = await createTestEnv("intent-v3-cancelled");
+    try {
+      const fc = await createFrozenContract(env, { parties: [sato] });
+      const token = fc.signers[0]!.inviteToken;
+      const auth = await registerSignerPasskey(env, token);
+      const intent = await createSigningIntentChallenge(env.deps, { inviteToken: token });
+      const cancel = await callApi(env.app, `/contracts/${fc.contractId}/cancel`, {
+        session: sessionFor(env, fc.tenantId, fc.ownerUserId),
+        body: {},
+      });
+      expect(cancel.status).toBe(200);
+      await expect(
+        confirmSigningIntent(env.deps, {
+          inviteToken: token,
+          intentId: intent.intentId,
+          webauthnChallengeId: intent.webauthn!.challengeId,
+          webauthnResponse: await auth.authenticate(intent.webauthn!.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+          mldsa65SignatureB64: await pqConsentSignatureB64(auth, intent.canonicalIntentHash),
+        })
+      ).rejects.toThrow("INVALID_CONTRACT_TRANSITION");
+      expect(signerStatus(env, fc.signers[0]!.contractSignerId)).not.toBe("SIGNED");
+      await expect(createSigningIntentChallenge(env.deps, { inviteToken: token })).rejects.toThrow(
+        "INVALID_CONTRACT_TRANSITION"
+      );
+    } finally {
+      env.close();
+    }
+  });
+
   test("intent before enrollment is refused", async () => {
     const env = await createTestEnv("intent-v3-noenroll");
     try {

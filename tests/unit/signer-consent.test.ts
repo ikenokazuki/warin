@@ -119,6 +119,28 @@ describe("Passkey consent verification (offline)", () => {
     expect(frozenReport.overallStatus).toBe("invalid");
   });
 
+  test("a package with one signer removed is invalid even with the remaining fingerprint", async () => {
+    const files = unzipSync(zipBytes);
+    const keptFp = signerKeyFingerprint(
+      files[consentDirs[0]! + "webauthn-credential-public-key.cose"]!,
+      files[consentDirs[0]! + "mldsa65-public-key.bin"]!
+    );
+    const tampered = rezip((f) => {
+      for (const name of Object.keys(f)) if (name.startsWith(consentDirs[1]!)) delete f[name];
+      f["evidence.cbor"] = new Uint8Array(
+        encodeCanonicalCbor({ ...manifest, signers: manifest.signers.filter((s) => s.sequence === 1) })
+      );
+    });
+    const report = await verifyEvidencePackageOffline(
+      { zipBytes: tampered },
+      { trustedSignerKeyFingerprints: [keptFp] }
+    );
+    expect(report.checks.signerConsents.map((c) => c.detail ?? c.status)).toEqual([
+      expect.stringContaining("SIGNER_SET_MISMATCH"),
+    ]);
+    expect(report.overallStatus).toBe("invalid");
+  });
+
   test("re-serialized intent.json is invalid", async () => {
     const tampered = rezip((f) => {
       const key = consentDirs[0]! + "intent.json";
@@ -184,6 +206,7 @@ async function verifyCraftedIntent(rawIntentText: string) {
     frozenPdfSha256: manifest.frozen_pdf.sha256,
     contractId: manifest.contract_id,
     documentVersion: manifest.document_version,
+    signerSequences: manifest.signers.map((s) => s.sequence),
   });
 }
 

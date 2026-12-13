@@ -28,6 +28,7 @@ import {
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
+import { stampPngSize } from "../pdf/incremental.ts";
 import { freezeContractPdf, type StampFieldRecord } from "../pdf/render.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import {
@@ -304,6 +305,11 @@ export function saveStampFields(
   } | null;
   if (!contract) throw new Error("CONTRACT_NOT_FOUND");
   assertDraftMutable(contract.status);
+  for (const f of opts.fields) {
+    for (const png of [f.appearanceConfig.renderedPngBase64, f.appearanceConfig.pngBase64]) {
+      if (png !== undefined) assertStampPng(String(png));
+    }
+  }
 
   const nowIso = new Date().toISOString();
   const tx = deps.db.transaction(() => {
@@ -686,8 +692,18 @@ export function declareSignerIdentityAndReview(
   };
 }
 
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_STAMP_PNG_BYTES = 256 * 1024;
+
+/** Refuses a stamp image the final PDF renderer would refuse, so a bad image cannot block the finalize later. */
+function assertStampPng(pngBase64: string): void {
+  const png = Buffer.from(pngBase64, "base64");
+  if (png.length > MAX_STAMP_PNG_BYTES) throw new Error("INVALID_STAMP_PNG");
+  try {
+    stampPngSize(png);
+  } catch {
+    throw new Error("INVALID_STAMP_PNG");
+  }
+}
 
 export interface SignerStampUpdateInput {
   fieldId: string;
@@ -739,16 +755,7 @@ export function updateSignerOwnStampFields(
         throw new Error("STAMP_FIELD_FORBIDDEN");
       }
 
-      if (input.renderedPngBase64 !== undefined) {
-        const pngBuf = Buffer.from(input.renderedPngBase64, "base64");
-        if (
-          pngBuf.length < 8 ||
-          pngBuf.length > MAX_STAMP_PNG_BYTES ||
-          !pngBuf.subarray(0, 8).equals(PNG_MAGIC)
-        ) {
-          throw new Error("INVALID_STAMP_PNG");
-        }
-      }
+      if (input.renderedPngBase64 !== undefined) assertStampPng(input.renderedPngBase64);
 
       const prevCfg = JSON.parse(
         existingRow.appearance_config_json
@@ -1113,11 +1120,22 @@ export function buildSigningIntentV3(
   };
 }
 
+/** Consent is open only while the contract waits for signatures (not cancelled, not yet complete). */
+function assertContractOpenForConsent(db: Database, contractId: string): void {
+  const { status } = db.query("SELECT status FROM contracts WHERE id = ?1").get(contractId) as {
+    status: ContractStatus;
+  };
+  if (status !== "READY_FOR_SIGNATURE" && status !== "SIGNER_REVIEWED") {
+    throw new Error(`INVALID_CONTRACT_TRANSITION: ${status} -> SIGNED`);
+  }
+}
+
 export async function createSigningIntentChallenge(
   deps: WorkflowDeps,
   opts: { inviteToken: string }
 ) {
   const invite = lookupActiveInvite(deps.db, opts.inviteToken);
+  assertContractOpenForConsent(deps.db, invite.contractId);
   const contract = deps.db
     .query("SELECT current_version FROM contracts WHERE id = ?1")
     .get(invite.contractId) as { current_version: number };
@@ -1332,6 +1350,7 @@ export async function confirmSigningIntent(
         mldsa65Signature
       );
     if (upd.changes !== 1) throw new Error("INTENT_ALREADY_CONFIRMED");
+    assertContractOpenForConsent(deps.db, invite.contractId);
 
     const signer = deps.db
       .query("SELECT signer_status FROM contract_signers WHERE id = ?1")

@@ -3,11 +3,15 @@ import { createPqEnrollChallenge, verifyPqEnroll } from "../../src/contracts/wor
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import { signerKeyFingerprint } from "../../src/crypto/pqc/mldsa.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
+import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import {
   callApi,
+  confirmIntentWithPasskey,
   createFrozenContract,
   createTestEnv,
   enrollSignerPqKey,
+  loadEvidenceZip,
+  sealedPackageId,
   registerSignerPasskey,
   registerSignerPasskeyOnly,
   TEST_ORIGIN,
@@ -209,6 +213,25 @@ describe("enrolling the signer's ML-DSA-65 key", () => {
       await enrollSignerPqKey(env.deps, signer.inviteToken, auth2);
       expect(await passkeyState(env, signer.inviteToken)).toBe("ready");
       await expect(registerSignerPasskeyOnly(env, signer.inviteToken)).rejects.toThrow("SIGNER_PASSKEY_ALREADY_REGISTERED");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("replacing a passkey that never had a PQ key is not reported as a reset in the evidence", async () => {
+    const env = await createTestEnv("pq-enroll-replace-flag");
+    try {
+      const fc = await createFrozenContract(env, {
+        parties: [{ displayName: "乙 太郎", organizationName: "乙株式会社", email: "otsu@example.jp" }],
+      });
+      const token = fc.signers[0]!.inviteToken;
+      await registerSignerPasskeyOnly(env, token);
+      const auth2 = await registerSignerPasskeyOnly(env, token);
+      await enrollSignerPqKey(env.deps, token, auth2);
+      await confirmIntentWithPasskey(env, token, auth2);
+      const { files } = loadEvidenceZip(env, sealedPackageId(env, fc.contractId));
+      const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
+      expect(manifest.signers[0]!.consent!.registered_after_reset).toBe(false);
     } finally {
       env.close();
     }

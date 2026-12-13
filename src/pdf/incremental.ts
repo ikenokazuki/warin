@@ -1,5 +1,7 @@
-import { deflateSync } from "node:zlib";
 import * as UPNGNamespace from "@pdf-lib/upng";
+// fflate (pure JS, pinned in bun.lock) instead of node:zlib: the verifier compares the final PDF byte for byte,
+// so the compressed image streams must not depend on the runtime's zlib build.
+import { zlibSync } from "fflate";
 
 const UPNG = ((UPNGNamespace as unknown as { default?: typeof UPNGNamespace }).default ??
   UPNGNamespace) as typeof UPNGNamespace;
@@ -229,6 +231,25 @@ export interface IncrementalVisualStamp {
   pngBytes: Buffer;
 }
 
+/** Stamp images the UI makes are at most 320 px on a side; these caps keep a crafted PNG from exhausting memory. */
+export const MAX_STAMP_PNG_SIDE = 1024;
+export const MAX_STAMP_PIXELS_PER_PDF = 16 * 1024 * 1024;
+export const MAX_STAMPS_PER_PDF = 1000;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Width and height from the PNG's IHDR, read without decoding. Throws INVALID_STAMP_PNG or STAMP_PNG_TOO_LARGE. */
+export function stampPngSize(png: Uint8Array): { width: number; height: number } {
+  const buf = Buffer.from(png.buffer, png.byteOffset, png.byteLength);
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE) || buf.toString("latin1", 12, 16) !== "IHDR") {
+    throw new Error("INVALID_STAMP_PNG");
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (width === 0 || height === 0) throw new Error("INVALID_STAMP_PNG");
+  if (width > MAX_STAMP_PNG_SIDE || height > MAX_STAMP_PNG_SIDE) throw new Error("STAMP_PNG_TOO_LARGE");
+  return { width, height };
+}
+
 /**
  * Appends visual stamp annotations (with FlateDecode RGB + optional SMask alpha) as a PDF Incremental Update,
  * leaving every prior byte untouched (the frozen PDF stays a byte prefix of the result).
@@ -238,6 +259,13 @@ export function appendVisualStampsIncremental(
   stamps: IncrementalVisualStamp[]
 ): Buffer {
   if (stamps.length === 0) return existingPdf;
+  if (stamps.length > MAX_STAMPS_PER_PDF) throw new Error("STAMP_PNG_TOO_LARGE: too many stamps");
+  let totalPixels = 0;
+  for (const stamp of stamps) {
+    const { width, height } = stampPngSize(stamp.pngBytes);
+    totalPixels += width * height;
+  }
+  if (totalPixels > MAX_STAMP_PIXELS_PER_PDF) throw new Error("STAMP_PNG_TOO_LARGE: too many pixels");
 
   const state = parsePdfXrefChain(existingPdf);
   const text = existingPdf.toString("latin1");
@@ -276,8 +304,8 @@ export function appendVisualStampsIncremental(
       if (a < 255) hasTransparency = true;
     }
 
-    const rgbZ = deflateSync(rgb);
-    const alphaZ = hasTransparency ? deflateSync(alpha) : null;
+    const rgbZ = Buffer.from(zlibSync(rgb));
+    const alphaZ = hasTransparency ? Buffer.from(zlibSync(alpha)) : null;
 
     let smaskRefClause = "";
     if (alphaZ) {

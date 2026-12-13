@@ -2,11 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { inflateSync } from "node:zlib";
 import * as UPNGNamespace from "@pdf-lib/upng";
 import { PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
-import { updateSignerOwnStampFields } from "../../src/contracts/workflow.ts";
 import {
+  addContractSigner,
+  createDraftContract,
+  updateSignerOwnStampFields,
+  uploadContractPdf,
+} from "../../src/contracts/workflow.ts";
+import {
+  callApi,
   confirmIntentWithPasskey,
   createFrozenContract,
   createTestEnv,
+  initHttpSession,
+  makeSimplePdf,
   registerSignerPasskey,
 } from "../helpers/app-fixture.ts";
 
@@ -20,6 +28,11 @@ function solidPngB64(r: number, g: number, b: number): string {
   const rgba = new Uint8Array(16 * 16 * 4);
   for (let i = 0; i < 16 * 16; i++) rgba.set([r, g, b, 255], i * 4);
   return Buffer.from(UPNG.encode([rgba.buffer], 16, 16, 0)).toString("base64");
+}
+
+/** A transparent PNG wider than the renderer's cap (a few hundred bytes, so the byte limit does not catch it). */
+function oversizedPngB64(): string {
+  return Buffer.from(UPNG.encode([new Uint8Array(1025 * 8 * 4).buffer], 1025, 8, 0)).toString("base64");
 }
 
 /** First pixel (r,g,b) of every DeviceRGB image XObject in the PDF. */
@@ -94,6 +107,71 @@ describe("Stamp appearance is frozen at intent confirmation", () => {
       const pixels = await rgbImageFirstPixels(pdf);
       expect(pixels).toContain("200,0,0");
       expect(pixels).not.toContain("0,0,200");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a signer cannot save a stamp image larger than the cap", async () => {
+    const env = await createTestEnv("stamps-oversized-signer");
+    try {
+      const fc = await createFrozenContract(env, { parties: [sato] });
+      const res = await callApi(env.app, `/sign/${fc.signers[0]!.inviteToken}/stamps`, {
+        method: "PUT",
+        body: { fields: [{ fieldId: fc.signers[0]!.stampFieldId, renderedPngBase64: oversizedPngB64() }] },
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("INVALID_STAMP_PNG");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("an issuer cannot save a stamp field whose image is larger than the cap", async () => {
+    const env = await createTestEnv("stamps-oversized-issuer");
+    try {
+      const session = await initHttpSession(env.app);
+      const actor = { tenantId: session.tenantId, actorUserId: session.ownerUserId, actorRole: "owner" as const };
+      const { contractId } = createDraftContract(env.deps, {
+        tenantId: session.tenantId,
+        createdByUserId: session.ownerUserId,
+        actorRole: "owner",
+        title: "業務委託契約",
+        counterpartyName: "相手方株式会社",
+        transactionDate: "2026-12-13",
+      });
+      uploadContractPdf(env.deps, { ...actor, contractId, filename: "contract.pdf", pdfBytes: await makeSimplePdf() });
+      const signer = addContractSigner(env.deps, {
+        tenantId: session.tenantId,
+        contractId,
+        sequence: 1,
+        roleLabel: "甲",
+        displayName: sato.displayName,
+        organizationName: sato.organizationName,
+        emailNormalized: sato.email,
+        identityAssuranceMethod: "known_contact_verified",
+        identityAssuranceNote: "確認済み",
+        checkedByUserId: session.ownerUserId,
+      });
+      const res = await callApi(env.app, `/contracts/${contractId}/stamps`, {
+        session,
+        body: {
+          fields: [
+            {
+              fieldId: "f1",
+              pageIndex: 0,
+              fieldType: "company_round",
+              signerId: signer.contractSignerId,
+              xNorm: 0.1,
+              yNorm: 0.7,
+              widthNorm: 0.12,
+              heightNorm: 0.085,
+              appearanceConfig: { label: "印", renderedPngBase64: oversizedPngB64() },
+            },
+          ],
+        },
+      });
+      expect(res.status).toBe(400);
     } finally {
       env.close();
     }

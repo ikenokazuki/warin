@@ -106,7 +106,7 @@ For every signer listed in the manifest, the verifier checks the files under `si
 ## 6. Whole-Package Checks
 
 - **Document hash**: `document.pdf` matches `final_pdf` and `document-frozen.pdf` matches `frozen_pdf`.
-- **Final PDF rendering**: the verifier renders `document-frozen.pdf` again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte. Rendering is deterministic for the same input.
+- **Final PDF rendering**: the verifier renders `document-frozen.pdf` again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte. Rendering is deterministic for the same input: stamp images are decoded to RGB (plus an alpha mask when any pixel is not opaque) and compressed with fflate's `zlibSync` at its default level, never with the runtime's zlib, so the bytes do not depend on the Bun or Node build. Use the verifier from the same release tag that produced the package. Each stamp image is at most 1024 px on a side, and one PDF holds at most 1000 stamps and 16 Mi pixels in total; a package beyond these limits is invalid.
 - **Completion certificate**: the JSON and PDF match the manifest hashes.
 - **Audit chain**: every event links to the previous one and the last hash equals `audit_chain.root_hash`.
 - **TSA timestamp (optional)**: the token matches the salted commitment and chains to the pinned root (`DigiCert Trusted Root G4` bundled, or `trustedTsaRootPem`). It proves time, not who signed, so it is not a trust anchor.

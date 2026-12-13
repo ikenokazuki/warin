@@ -57,6 +57,7 @@ function mapErrorToHttpStatus(err: Error): { status: number; code: string; messa
     msg.includes("TOTP_") ||
     msg.includes("INTENT_") ||
     msg.includes("INVALID_PDF") ||
+    msg.includes("STAMP_PNG") ||
     msg.includes("SVG_") ||
     msg.includes("REQUIRED") ||
     msg.includes("UNSUPPORTED_") ||

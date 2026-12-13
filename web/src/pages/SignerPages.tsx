@@ -13,6 +13,7 @@ import {
   withPrfGet,
 } from "../lib/pq-consent-key.ts";
 import { localDateIso } from "../lib/dates.ts";
+import { passkeySetupActions, prfReportedUnavailable, type PasskeyState } from "../lib/passkey-setup.ts";
 import {
   isStampLikeFieldType,
   renderClientStampPreviewSvg,
@@ -50,7 +51,7 @@ interface SignerInviteInfo {
   invitedOrganization: string;
   identityAssuranceMethod: string;
   /** none: no passkey yet; needs_pq_enroll: passkey registered but its ML-DSA key is not enrolled yet. */
-  passkeyState: "none" | "needs_pq_enroll" | "ready";
+  passkeyState: PasskeyState;
   stampFields?: SignerStampFieldDto[];
   notice: string;
 }
@@ -621,6 +622,7 @@ export function SignerAuthenticatePage() {
   const navigate = useNavigate();
   const [passkeyState, setPasskeyState] = useState(info.passkeyState);
   const hasPasskey = passkeyState === "ready";
+  const setupActions = passkeySetupActions(passkeyState);
   const [intent, setIntent] = useState<SigningIntentChallenge | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -634,6 +636,8 @@ export function SignerAuthenticatePage() {
         options: Parameters<typeof startRegistration>[0]["optionsJSON"];
       }>(`/sign/${token}/webauthn/register/options`, { method: "POST" });
       const att = await startRegistration({ optionsJSON: regOpts.options, overrideCreateOptions: withPrfCreate });
+      // Do not register a passkey that already says it has no PRF: it could never make the PQ key.
+      if (prfReportedUnavailable(att.clientExtensionResults)) throw new Error(PRF_UNSUPPORTED_MESSAGE);
       await apiFetch(`/sign/${token}/webauthn/register/verify`, {
         method: "POST",
         body: JSON.stringify({ challengeId: regOpts.challengeId, response: att }),
@@ -731,7 +735,7 @@ export function SignerAuthenticatePage() {
 
         {err && <div className="notice notice-error">{err}</div>}
 
-        {passkeyState === "needs_pq_enroll" && (
+        {setupActions.includes("enroll_pq") && (
           <div className="notice">
             <p>
               パスキーは登録済みです。署名に使う耐量子の鍵を、このパスキーから作って登録します。もう一度パスキーで認証してください。
@@ -739,6 +743,16 @@ export function SignerAuthenticatePage() {
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleEnrollPqKey()}>
               耐量子の鍵を登録する
             </button>
+            {setupActions.includes("register") && (
+              <>
+                <p>
+                  このパスキーが手元にない場合や、この端末では耐量子の鍵を作れない場合は、対応する端末・ブラウザでパスキーを登録し直してください。前のパスキーは使えなくなります。
+                </p>
+                <button type="button" className="btn" disabled={busy} onClick={() => void handleRegisterPasskey()}>
+                  パスキーを登録し直す
+                </button>
+              </>
+            )}
           </div>
         )}
 
