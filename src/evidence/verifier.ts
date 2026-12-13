@@ -286,7 +286,7 @@ export async function verifyEvidencePackageOffline(
   return {
     overallStatus,
     verifiedAt,
-    verifierVersion: "0.3.0",
+    verifierVersion: "0.3.1",
     packageSha256,
     checks: {
       packageStructure,
@@ -364,7 +364,7 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
   return {
     overallStatus: "invalid",
     verifiedAt,
-    verifierVersion: "0.3.0",
+    verifierVersion: "0.3.1",
     packageSha256: null,
     checks: {
       packageStructure: fail,
