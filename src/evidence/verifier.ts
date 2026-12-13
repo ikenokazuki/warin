@@ -7,6 +7,12 @@ import { sha256Hex, sha384Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import type { StampFieldRecord } from "../pdf/render.ts";
 import { verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
+import {
+  checkBitcoinAnchor,
+  notProvidedAnchorCheck,
+  type BitcoinAnchorCheck,
+  type ExplorerHeaderAnswer,
+} from "./bitcoin/anchor-check.ts";
 import type { EvidenceManifest } from "./package.ts";
 import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
 import {
@@ -58,8 +64,17 @@ export interface EvidenceVerificationReport {
     tsaTimestamp: VerificationItemResult & { genTime?: string };
     signerConsents: SignerConsentCheck[];
     externalAnchor: VerificationItemResult;
+    /** Optional Bitcoin record (OpenTimestamps). Only an invalid result affects the overall status. */
+    bitcoinAnchor: BitcoinAnchorCheck;
   };
   unverifiedItems: string[];
+}
+
+/** The .ots proof stored beside the ZIP, and block headers someone fetched for its heights (none: nothing is fetched here). */
+export interface BitcoinVerifyInput {
+  otsProof?: Uint8Array;
+  headerAnswers?: ExplorerHeaderAnswer[];
+  notes?: string[];
 }
 
 function readPackageEntriesFromDir(dirPath: string): Record<string, Uint8Array> {
@@ -85,7 +100,8 @@ function readPackageEntriesFromDir(dirPath: string): Record<string, Uint8Array> 
  */
 export async function verifyEvidencePackageOffline(
   input: { zipBytes: Uint8Array } | { dirPath: string },
-  trustBundle: VerifierTrustBundle = {}
+  trustBundle: VerifierTrustBundle = {},
+  bitcoin: BitcoinVerifyInput = {}
 ): Promise<EvidenceVerificationReport> {
   const verifiedAt = new Date().toISOString();
   const unverifiedItems: string[] = [];
@@ -264,6 +280,12 @@ export async function verifyEvidencePackageOffline(
   const externalAnchor = checkExternalAnchor(trustBundle, packageSha256, signerConsents);
   if (externalAnchor.status !== "valid") unverifiedItems.push(externalAnchor.detail);
 
+  // 10. Optional Bitcoin record: the proof must commit to this very ZIP
+  const anchorCheck = bitcoin.otsProof
+    ? checkBitcoinAnchor(bitcoin.otsProof, packageSha256, bitcoin.headerAnswers ?? [])
+    : notProvidedAnchorCheck();
+  const bitcoinAnchor: BitcoinAnchorCheck = { ...anchorCheck, notes: [...anchorCheck.notes, ...(bitcoin.notes ?? [])] };
+
   // Overall status rollup
   const statuses: TrustBundleVerifyStatus[] = [
     packageStructure.status,
@@ -273,6 +295,7 @@ export async function verifyEvidencePackageOffline(
     auditChain.status,
     externalAnchor.status,
     ...(tsaTimestamp.status === "invalid" ? (["invalid"] as const) : []),
+    ...(bitcoinAnchor.status === "invalid" ? (["invalid"] as const) : []),
     ...signerConsents.map((c) => c.status),
   ];
 
@@ -297,6 +320,7 @@ export async function verifyEvidencePackageOffline(
       tsaTimestamp,
       signerConsents,
       externalAnchor,
+      bitcoinAnchor,
     },
     unverifiedItems,
   };
@@ -380,6 +404,7 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
       tsaTimestamp: { status: "indeterminate", detail: "Skipped due to structure error" },
       signerConsents: [],
       externalAnchor: { status: "indeterminate", detail: "Skipped due to structure error" },
+      bitcoinAnchor: notProvidedAnchorCheck(),
     },
     unverifiedItems: [reason],
   };
