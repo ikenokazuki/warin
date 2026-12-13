@@ -44,6 +44,38 @@ describe("Signing intent v2", () => {
     }
   });
 
+  test("a new intent supersedes the signer's unconfirmed one and drops its stamp snapshot", async () => {
+    const env = await createTestEnv("intent-v2-supersede");
+    try {
+      const fc = await createFrozenContract(env, { parties: [sato] });
+      const token = fc.signers[0]!.inviteToken;
+      const auth = await registerSignerPasskey(env, token);
+      const first = await createSigningIntentChallenge(env.deps, { inviteToken: token });
+      const second = await createSigningIntentChallenge(env.deps, { inviteToken: token });
+      const snapshot = (id: string) =>
+        (env.db.query("SELECT stamps_config_canonical_json AS s FROM signature_intents WHERE id = ?1").get(id) as { s: string | null }).s;
+      expect(snapshot(first.intentId)).toBeNull();
+      expect(snapshot(second.intentId)).not.toBeNull();
+
+      await expect(
+        confirmSigningIntent(env.deps, {
+          inviteToken: token,
+          intentId: first.intentId,
+          webauthnChallengeId: first.webauthn!.challengeId,
+          webauthnResponse: await auth.authenticate(first.webauthn!.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+        })
+      ).rejects.toThrow("INTENT_SUPERSEDED");
+      await confirmSigningIntent(env.deps, {
+        inviteToken: token,
+        intentId: second.intentId,
+        webauthnChallengeId: second.webauthn!.challengeId,
+        webauthnResponse: await auth.authenticate(second.webauthn!.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+      });
+    } finally {
+      env.close();
+    }
+  });
+
   test("raw assertion is stored", async () => {
     const env = await createTestEnv("intent-v2-raw");
     try {

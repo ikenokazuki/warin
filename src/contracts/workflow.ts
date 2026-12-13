@@ -1191,6 +1191,12 @@ export async function createSigningIntentChallenge(
     nowMs,
   });
 
+  // Only the newest intent can be confirmed; drop older snapshots so repeated attempts do not pile up.
+  deps.db
+    .query(
+      "UPDATE signature_intents SET stamps_config_canonical_json = NULL WHERE contract_signer_id = ?1 AND confirmed_at IS NULL"
+    )
+    .run(invite.contractSignerId);
   deps.db
     .query(
       `INSERT INTO signature_intents (
@@ -1242,6 +1248,7 @@ export async function confirmSigningIntent(
     document_version: number;
     document_sha256: string;
     stamps_config_sha256: string;
+    stamps_config_canonical_json: string | null;
     confirmed_at: string | null;
     consumed_at: string | null;
     expires_at: string;
@@ -1251,6 +1258,7 @@ export async function confirmSigningIntent(
   if (intentRow.confirmed_at !== null || intentRow.consumed_at !== null) {
     throw new Error("INTENT_ALREADY_CONFIRMED_OR_CONSUMED");
   }
+  if (intentRow.stamps_config_canonical_json === null) throw new Error("INTENT_SUPERSEDED");
   if (nowMs > Date.parse(intentRow.expires_at)) {
     throw new Error("INTENT_EXPIRED");
   }
