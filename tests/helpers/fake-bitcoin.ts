@@ -11,6 +11,8 @@ export interface FakeBitcoin {
   confirm(height: number): void;
   /** "METHOD /path" of every request received. */
   requests: string[];
+  /** Height → txid (display order) of the last transaction this calendar put in a block at that height. */
+  txids: Map<number, string>;
   stop(): void;
 }
 
@@ -20,6 +22,10 @@ export interface FakeBitcoinOptions {
   calendarDelayMs?: number;
   explorerDown?: boolean;
   redirectTo?: string;
+  /** The calendar lies: the block its proof points at (as this server's explorer serves it) has another merkle root. */
+  badAttestation?: boolean;
+  /** Once confirmed, GET /timestamp answers with these bytes instead of a path into a block. */
+  upgradeBody?: Uint8Array;
 }
 
 export const FAKE_BLOCK_TIME = 1797174547; // 2026-12-13T15:09:07Z
@@ -54,6 +60,7 @@ function header(merkleRoot: Buffer): { hash: string; headerHex: string } {
 
 export function startFakeBitcoin(opts: FakeBitcoinOptions = {}): FakeBitcoin {
   const requests: string[] = [];
+  const txids = new Map<number, string>();
   const blocks = new Map<number, { good: { hash: string; headerHex: string }; bad: { hash: string; headerHex: string } }>();
   let confirmedHeight: number | null = null;
   let calendarUrl = "";
@@ -103,13 +110,15 @@ export function startFakeBitcoin(opts: FakeBitcoinOptions = {}): FakeBitcoin {
       const ts = /^\/timestamp\/([0-9a-f]+)$/.exec(url.pathname);
       if (req.method === "GET" && ts) {
         if (confirmedHeight === null) return new Response("Pending confirmation in Bitcoin blockchain", { status: 404 });
+        if (opts.upgradeBody) return new Response(Buffer.from(opts.upgradeBody));
         const commitment = Buffer.from(ts[1]!, "hex");
         const sibling = randomBytes(32);
         const txid = dsha(Buffer.concat([TX_PREFIX, commitment, TX_SUFFIX]));
         const root = dsha(Buffer.concat([txid, sibling]));
         const wrongRoot = Buffer.from(root);
         wrongRoot[0] = wrongRoot[0]! ^ 0xff;
-        blocks.set(confirmedHeight, { good: header(root), bad: header(wrongRoot) });
+        blocks.set(confirmedHeight, { good: header(opts.badAttestation ? wrongRoot : root), bad: header(wrongRoot) });
+        txids.set(confirmedHeight, Buffer.from(txid).reverse().toString("hex"));
         const tree = Buffer.concat([
           Buffer.from([0xf1]),
           varbytes(TX_PREFIX),
@@ -139,6 +148,7 @@ export function startFakeBitcoin(opts: FakeBitcoinOptions = {}): FakeBitcoin {
       confirmedHeight = height;
     },
     requests,
+    txids,
     stop() {
       server.stop(true);
     },

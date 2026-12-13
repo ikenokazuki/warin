@@ -100,33 +100,65 @@ function configuredPendingNodes(ts: OtsTimestamp, calendars: readonly string[]):
   return out;
 }
 
+const hasBitcoin = (node: OtsTimestamp): boolean =>
+  node.attestations.some((a) => a.kind === "bitcoin") || node.ops.some(({ next }) => hasBitcoin(next));
+
+/** Configured calendars in the proof whose branch has not reached a Bitcoin block yet. */
+function waitingCalendars(proof: Uint8Array, calendars: readonly string[]): Array<{ node: OtsTimestamp; uri: string }> {
+  return configuredPendingNodes(parseOtsFile(proof).timestamp, calendars).filter(({ node }) => !hasBitcoin(node));
+}
+
+/**
+ * Asks every configured calendar still waiting in the proof for its upgrade and merges each answer into a fresh copy.
+ * An answer is kept only if the whole proof still reads within the format limits. Throws if the stored proof is unreadable.
+ */
+async function mergeUpgrades(deps: BitcoinAnchorJobDeps, proof: Uint8Array): Promise<Uint8Array> {
+  let current = proof;
+  for (const { node, uri } of waitingCalendars(current, deps.network.calendars)) {
+    let tree: OtsTimestamp | null;
+    try {
+      tree = await fetchUpgrade(uri, node.msg, deps.network);
+    } catch {
+      continue; // One calendar failing (or answering garbage) leaves the proof as it was; ask again next time.
+    }
+    if (!tree) continue;
+    const file = parseOtsFile(current);
+    const target = configuredPendingNodes(file.timestamp, deps.network.calendars).find(
+      (p) => p.uri === uri && Buffer.from(p.node.msg).equals(Buffer.from(node.msg))
+    );
+    if (!target) continue;
+    try {
+      mergeTimestamp(target.node, tree);
+      const merged = serializeOtsFile(file);
+      parseOtsFile(merged);
+      current = merged;
+    } catch {
+      // The merged proof would break the format limits: drop this answer.
+    }
+  }
+  return current;
+}
+
 async function upgrade(deps: BitcoinAnchorJobDeps, row: BitcoinAnchorRow, now: Date): Promise<void> {
   if (now.toISOString() >= row.poll_deadline_at) return fail(deps.db, row, now, "NO_BITCOIN_ATTESTATION");
-  let file;
+  let proof: Uint8Array;
   try {
-    file = parseOtsFile(new Uint8Array(row.proof_ots ?? new Uint8Array()));
+    proof = await mergeUpgrades(deps, new Uint8Array(row.proof_ots ?? new Uint8Array()));
   } catch (err) {
     return fail(deps.db, row, now, err instanceof OtsFormatError ? err.code : "OTS_INVALID");
   }
-  for (const { node, uri } of configuredPendingNodes(file.timestamp, deps.network.calendars)) {
-    try {
-      const tree = await fetchUpgrade(uri, node.msg, deps.network);
-      if (tree) mergeTimestamp(node, tree);
-    } catch {
-      // One calendar failing (or answering garbage) leaves the proof as it was; ask again next time.
-    }
-  }
+  const file = parseOtsFile(proof);
   const heights = bitcoinHeights(file);
   if (heights.length === 0) {
     const attempt = row.attempt_count + 1;
     update(deps.db, row, now, { attempt_count: attempt, next_attempt_at: later(now, backoff(FIRST_POLL_MS * 2, attempt)) });
     return;
   }
-  const tx = findBitcoinTransaction(file.timestamp);
   const height = Math.min(...heights);
+  const tx = findBitcoinTransaction(file.timestamp, height);
   const ok = update(deps.db, row, now, {
     status: "anchored",
-    proof_ots: serializeOtsFile(file),
+    proof_ots: proof,
     lowest_height: height,
     txid: tx?.txid ?? null,
     op_return_hex: tx?.opReturnHex ?? null,
@@ -144,9 +176,23 @@ async function check(deps: BitcoinAnchorJobDeps, row: BitcoinAnchorRow, now: Dat
     }
   };
   if (row.check_deadline_at && now.toISOString() >= row.check_deadline_at) {
+    // What the last check saw still stands; having seen nothing, the record cannot be checked.
+    const last = row.check_result_json ? (JSON.parse(row.check_result_json) as { detail?: string }).detail : undefined;
+    if (last === "ALL_MISMATCH" || last === "CONFLICT") {
+      return finish({ status: last === "ALL_MISMATCH" ? "mismatch" : "conflict" }, JSON.parse(row.checked_with_json ?? "[]"));
+    }
     return finish({ status: "unverifiable" }, []);
   }
-  const proof = new Uint8Array(row.proof_ots ?? new Uint8Array());
+  const stored = new Uint8Array(row.proof_ots ?? new Uint8Array());
+  const canWait = now.toISOString() < row.poll_deadline_at;
+  let proof: Uint8Array = stored;
+  if (canWait) {
+    try {
+      proof = await mergeUpgrades(deps, stored);
+    } catch {
+      // Unreadable proof: the check below reports why.
+    }
+  }
   const answers = await fetchHeaderAnswers(
     bitcoinHeightsForLookup(proof, CHECK_HEIGHTS),
     deps.network.explorers,
@@ -154,7 +200,11 @@ async function check(deps: BitcoinAnchorJobDeps, row: BitcoinAnchorRow, now: Dat
     deps.headerCache ?? defaultHeaderCache
   );
   const result = checkBitcoinAnchor(proof, row.zip_sha256, answers);
-  const recorded = { check_result_json: JSON.stringify(result), checked_with_json: JSON.stringify(result.checkedWith) };
+  const recorded = {
+    ...(proof === stored ? {} : { proof_ots: proof, lowest_height: result.lowestHeight }),
+    check_result_json: JSON.stringify(result),
+    checked_with_json: JSON.stringify(result.checkedWith),
+  };
   if (result.status === "valid" && result.matched) {
     return finish(
       {
@@ -162,14 +212,21 @@ async function check(deps: BitcoinAnchorJobDeps, row: BitcoinAnchorRow, now: Dat
         matched_height: result.matched.height,
         block_hash: result.matched.blockHash,
         block_time: result.matched.blockTime,
+        txid: result.transaction?.txid ?? null,
+        op_return_hex: result.transaction?.opReturnHex ?? null,
         ...recorded,
       },
       result.checkedWith
     );
   }
-  if (result.detail === "ALL_MISMATCH") return finish({ status: "mismatch", ...recorded }, result.checkedWith);
-  if (result.detail === "CONFLICT") return finish({ status: "conflict", ...recorded }, result.checkedWith);
-  if (result.status === "invalid") return fail(deps.db, row, now, result.detail);
+  if (result.detail === "ALL_MISMATCH" || result.detail === "CONFLICT") {
+    // A calendar still waiting may yet point at a block that matches: settle only when none is left to ask.
+    if (!canWait || waitingCalendars(proof, deps.network.calendars).length === 0) {
+      return finish({ status: result.detail === "ALL_MISMATCH" ? "mismatch" : "conflict", ...recorded }, result.checkedWith);
+    }
+  } else if (result.status === "invalid") {
+    return fail(deps.db, row, now, result.detail);
+  }
   const attempt = row.attempt_count + 1;
   update(deps.db, row, now, { ...recorded, attempt_count: attempt, next_attempt_at: later(now, backoff(FIRST_CHECK_RETRY_MS, attempt)) });
 }
@@ -190,12 +247,16 @@ export async function runBitcoinAnchorJobOnce(deps: BitcoinAnchorJobDeps): Promi
          ORDER BY next_attempt_at LIMIT ?2`
       )
       .all(now.toISOString(), ROWS_PER_TICK) as BitcoinAnchorRow[];
+    let processed = 0;
     for (const row of rows) {
+      // Turned off mid-pass (consent withdrawn): send nothing more.
+      if (!isBitcoinAnchorEnabled(deps.db)) break;
       if (row.status === "queued") await submit(deps, row, now);
       else if (row.status === "pending") await upgrade(deps, row, now);
       else await check(deps, row, now);
+      processed++;
     }
-    return { processed: rows.length };
+    return { processed };
   } finally {
     running = false;
   }

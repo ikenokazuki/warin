@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sha256Hex } from "../../src/crypto/hashing.ts";
+import { createHash } from "node:crypto";
+import { sha256Bytes, sha256Hex } from "../../src/crypto/hashing.ts";
 import {
   bitcoinHeightsForLookup,
   checkBitcoinAnchor,
@@ -9,7 +10,14 @@ import {
   type ExplorerHeaderAnswer,
 } from "../../src/evidence/bitcoin/anchor-check.ts";
 import { explorerLinks } from "../../src/evidence/bitcoin/explorers.ts";
-import { parseOtsFile, serializeOtsFile, type OtsTimestamp } from "../../src/evidence/bitcoin/ots.ts";
+import {
+  findBitcoinTransaction,
+  listAttestations,
+  parseOtsFile,
+  serializeOtsFile,
+  type OtsOp,
+  type OtsTimestamp,
+} from "../../src/evidence/bitcoin/ots.ts";
 
 const FIXTURES = join(import.meta.dir, "../fixtures/ots");
 const readFixture = (name: string) => new Uint8Array(readFileSync(join(FIXTURES, name)));
@@ -26,6 +34,15 @@ const TXID = "353881ff6fe8c2146faaa44b5119f7111f3a9607199bcdf89288088d96305b49";
 function flipHex(h: string, index: number): string {
   const c = h[index] === "0" ? "1" : "0";
   return h.slice(0, index) + c + h.slice(index + 1);
+}
+
+/** A self-consistent header for another block: one merkle-root byte changed and the block hash recomputed. */
+function otherBlock(byte = 40): { headerHex: string; blockHashHex: string } {
+  const header = Buffer.from(block.headerHex, "hex");
+  header[byte]! ^= 0x01;
+  const once = createHash("sha256").update(header).digest();
+  const blockHashHex = Buffer.from(createHash("sha256").update(once).digest()).reverse().toString("hex");
+  return { headerHex: header.toString("hex"), blockHashHex };
 }
 
 const answer = (over: Partial<ExplorerHeaderAnswer> = {}): ExplorerHeaderAnswer => ({
@@ -51,6 +68,37 @@ function withExtraBitcoinAttestation(height: number): Uint8Array {
   };
   visit(f.timestamp);
   return serializeOtsFile(f);
+}
+
+/** A proof for the ZIP with two transactions: nonce 1 reaches height a, nonce 2 reaches height b. */
+function twoTransactionProof(a: number, b: number): Uint8Array {
+  const chain = (ops: OtsOp[], height: number): OtsTimestamp => {
+    const [op, ...rest] = ops;
+    const leaf: OtsTimestamp = { msg: new Uint8Array(), attestations: [{ kind: "bitcoin", height }], ops: [] };
+    return op ? { msg: new Uint8Array(), attestations: [], ops: [{ op, next: chain(rest, height) }] } : leaf;
+  };
+  const branch = (nonce: number): OtsOp[] => [
+    { kind: "append", arg: Uint8Array.of(nonce) },
+    { kind: "sha256" },
+    { kind: "prepend", arg: Uint8Array.from(Buffer.from("01000000016a20", "hex")) },
+    { kind: "append", arg: new Uint8Array(4) },
+    { kind: "sha256" },
+    { kind: "sha256" },
+  ];
+  const digest = sha256Bytes(zip);
+  const one = chain(branch(1), a);
+  const two = chain(branch(2), b);
+  return serializeOtsFile({ digest, timestamp: { msg: digest, attestations: [], ops: [...one.ops, ...two.ops] } });
+}
+
+/** An answer for height whose header carries the given merkle root, hash computed to match. */
+function headerAnswerFor(height: number, merkleRoot: Uint8Array): ExplorerHeaderAnswer {
+  const header = Buffer.alloc(80);
+  Buffer.from(merkleRoot).copy(header, 36);
+  header.writeUInt32LE(1797174547, 68);
+  const once = createHash("sha256").update(header).digest();
+  const blockHashHex = Buffer.from(createHash("sha256").update(once).digest()).reverse().toString("hex");
+  return answer({ height, headerHex: header.toString("hex"), blockHashHex });
 }
 
 describe("checkBitcoinAnchor", () => {
@@ -91,16 +139,28 @@ describe("checkBitcoinAnchor", () => {
   });
 
   test("wrong header from every explorer is invalid", () => {
-    const r = checkBitcoinAnchor(complete, sha256Hex(zip), [answer({ headerHex: flipHex(block.headerHex, 40) })]);
+    const r = checkBitcoinAnchor(complete, sha256Hex(zip), [answer(otherBlock())]);
     expect([r.status, r.detail]).toEqual(["invalid", "ALL_MISMATCH"]);
   });
 
   test("one explorer matches and one does not is a conflict", () => {
     const r = checkBitcoinAnchor(complete, sha256Hex(zip), [
       answer(),
-      blockstream({ headerHex: flipHex(block.headerHex, 40) }),
+      blockstream(otherBlock()),
     ]);
     expect([r.status, r.detail, r.attestations[0]!.result]).toEqual(["indeterminate", "CONFLICT", "conflict"]);
+  });
+
+  test("a header that does not hash to the explorer's own block hash is that explorer's error, not a mismatch", () => {
+    const r = checkBitcoinAnchor(complete, sha256Hex(zip), [
+      answer({ headerHex: flipHex(block.headerHex, 80) }),
+      blockstream(),
+    ]);
+    expect([r.status, r.detail]).toEqual(["valid", "MATCHED"]);
+    expect(r.attestations[0]!.explorers[0]).toEqual({ name: "mempool.space", result: "error", detail: "HEADER_HASH_MISMATCH" });
+    expect(r.checkedWith).toEqual(["Blockstream"]);
+    const alone = checkBitcoinAnchor(complete, sha256Hex(zip), [answer({ headerHex: flipHex(block.headerHex, 80) })]);
+    expect([alone.status, alone.detail]).toEqual(["indeterminate", "NOT_CHECKED"]);
   });
 
   test("an explorer error is not counted", () => {
@@ -116,7 +176,7 @@ describe("checkBitcoinAnchor", () => {
     const proof = withExtraBitcoinAttestation(979990);
     const r = checkBitcoinAnchor(proof, sha256Hex(zip), [
       answer(),
-      answer({ height: 979990, headerHex: flipHex(block.headerHex, 80) }),
+      answer({ height: 979990, ...otherBlock(50) }),
     ]);
     expect(r.status).toBe("valid");
     expect(r.matched?.height).toBe(979994);
@@ -124,9 +184,24 @@ describe("checkBitcoinAnchor", () => {
     expect(r.notes.some((n) => n.includes("979990"))).toBe(true);
   });
 
+  test("the transaction shown belongs to the matched height, not to the first one in the proof", () => {
+    const proof = twoTransactionProof(900000, 900005);
+    const tree = parseOtsFile(proof).timestamp;
+    const rootOf = (height: number) =>
+      listAttestations(tree).find((x) => x.attestation.kind === "bitcoin" && x.attestation.height === height)!.msg;
+    const r = checkBitcoinAnchor(proof, sha256Hex(zip), [
+      headerAnswerFor(900000, new Uint8Array(32)),
+      headerAnswerFor(900005, rootOf(900005)),
+    ]);
+    expect([r.status, r.matched?.height, r.lowestHeight]).toEqual(["valid", 900005, 900000]);
+    expect(r.transaction).toEqual(findBitcoinTransaction(tree, 900005)!);
+    expect(r.transaction).not.toEqual(findBitcoinTransaction(tree, 900000)!);
+    expect(r.links.tx[0]!.url).toContain(r.transaction!.txid);
+  });
+
   test("mismatch with an unchecked attestation left is indeterminate", () => {
     const proof = withExtraBitcoinAttestation(979990);
-    const r = checkBitcoinAnchor(proof, sha256Hex(zip), [answer({ headerHex: flipHex(block.headerHex, 40) })]);
+    const r = checkBitcoinAnchor(proof, sha256Hex(zip), [answer(otherBlock())]);
     expect([r.status, r.detail]).toEqual(["indeterminate", "PARTIALLY_CHECKED"]);
   });
 

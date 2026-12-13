@@ -89,8 +89,9 @@ export function checkBitcoinAnchor(
   const pendingCalendars = [
     ...new Set(all.flatMap((a) => (a.attestation.kind === "pending" ? [a.attestation.uri] : []))),
   ];
-  const transaction = findBitcoinTransaction(file.timestamp) ?? undefined;
   const lowestHeight = bitcoin.length > 0 ? Math.min(...bitcoin.map((b) => b.height)) : null;
+  // Until a height matches, the links point at the lowest height, so the transaction shown is the one leading there.
+  const transaction = findBitcoinTransaction(file.timestamp, lowestHeight ?? undefined) ?? undefined;
   const digestHex = Buffer.from(file.digest).toString("hex");
 
   const base: BitcoinAnchorCheck = {
@@ -125,8 +126,12 @@ export function checkBitcoinAnchor(
           explorers.push({ name: ans.explorerName, result: "error", detail: ans.error ?? "NO_ANSWER" });
           continue;
         }
-        if (!checkedWith.includes(ans.explorerName)) checkedWith.push(ans.explorerName);
         const res = checkHeader(ans.headerHex, ans.blockHashHex, msg);
+        if (res.result === "error") {
+          explorers.push({ name: ans.explorerName, result: "error", detail: res.detail ?? "BAD_HEADER" });
+          continue;
+        }
+        if (!checkedWith.includes(ans.explorerName)) checkedWith.push(ans.explorerName);
         explorers.push({ name: ans.explorerName, result: res.result });
         if (res.result === "match" && res.blockTime) {
           matchedAnswer = { blockHash: ans.blockHashHex.toLowerCase(), blockTime: res.blockTime };
@@ -148,12 +153,15 @@ export function checkBitcoinAnchor(
 
   if (matches.length > 0) {
     const matched = matches[0]!;
+    const matchedTx = findBitcoinTransaction(file.timestamp, matched.height) ?? undefined;
+    const { transaction: _lowest, ...rest } = checked;
     return {
-      ...checked,
+      ...rest,
+      ...(matchedTx ? { transaction: matchedTx } : {}),
       status: "valid",
       detail: "MATCHED",
       matched,
-      links: explorerLinks({ height: matched.height, blockHash: matched.blockHash, txid: transaction?.txid ?? null }),
+      links: explorerLinks({ height: matched.height, blockHash: matched.blockHash, txid: matchedTx?.txid ?? null }),
     };
   }
   const has = (r: AttestationResult) => attestations.some((a) => a.result === r);
