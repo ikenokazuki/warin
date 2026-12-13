@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
+import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import {
   completeSignerSignature,
   confirmSigningIntent,
@@ -16,6 +17,7 @@ import {
   confirmIntentWithPasskey,
   createFrozenContract,
   createTestEnv,
+  loadEvidenceZip,
   registerSignerPasskey,
   sessionFor,
   TEST_ORIGIN,
@@ -164,6 +166,31 @@ describe("Passkey reuse per counterparty email within a tenant", () => {
 
       expect(await hasPasskey(env, b.signers[0]!.inviteToken)).toBe(false);
       await registerSignerPasskey(env, b.signers[0]!.inviteToken);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a passkey registered after a reset is marked so in the evidence", async () => {
+    const env = await createTestEnv("passkey-after-reset");
+    try {
+      const a = await createFrozenContract(env, { parties: [satoA] });
+      await registerSignerPasskey(env, a.signers[0]!.inviteToken);
+      const b = await addFrozenContract(env, { tenantId: a.tenantId, ownerUserId: a.ownerUserId, parties: [satoB] });
+      const reset = await callApi(env.app, `/contracts/${b.contractId}/signers/${b.signers[0]!.contractSignerId}/passkeys/reset`, {
+        session: sessionFor(env, a.tenantId, a.ownerUserId),
+        body: {},
+      });
+      expect(reset.status).toBe(200);
+
+      const auth = await registerSignerPasskey(env, b.signers[0]!.inviteToken);
+      const intent = await confirmIntentWithPasskey(env, b.signers[0]!.inviteToken, auth);
+      const done = await completeSignerSignature(env.deps, { inviteToken: b.signers[0]!.inviteToken, intentId: intent.intentId });
+      const { files } = loadEvidenceZip(env, done.evidencePackageId!);
+      const consent = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!).signers[0]!.consent;
+      expect(consent.registered_after_reset).toBe(true);
+      const dir = `signer-consents/000001-${b.signers[0]!.contractSignerId}/`;
+      expect(JSON.parse(Buffer.from(files[dir + "webauthn-credential.json"]!).toString("utf8")).registeredAfterReset).toBe(true);
     } finally {
       env.close();
     }
