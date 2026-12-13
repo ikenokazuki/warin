@@ -24,7 +24,7 @@
   - **連絡先の必須化**: 発行者と全署名者のメールアドレスは必須、チャットの連絡先（サービス名と ID）は任意です。どちらも署名意思（intent）に入り、パスキーの署名の対象になります。
   - **パスキーの使い回し**: 同じテナントの同じメールアドレスの署名者は、別の契約でも登録済みのパスキーで署名できます。登録できるパスキーはメールアドレスごとに 1 つで、端末を変えるときは発行者（owner / admin）が再設定します（監査イベント `SIGNER_PASSKEYS_RESET`）。
 - **パスキーによる同意の証拠**: 署名意思の JCS 正規化の SHA-256 をそのまま WebAuthn のチャレンジにし、確定前の PDF の SHA-256・押印設定の SHA-256・全当事者の連絡先に対するパスキーの署名の生データ（`clientDataJSON`・`authenticatorData`・署名・COSE 公開鍵）を Evidence Package に入れます。オフライン Verifier CLI はサーバーなしでこの署名を検算します。
-- **連絡文のコピー**: メール送信機能（SMTP）は持ちません。招待文と完了通知（Evidence Package ZIP の SHA-256 を記載、ZIP は添付しない）を画面からコピーし、発行者が自分のメール・チャットで送ります。
+- **連絡文のコピー**: メール送信機能（SMTP）は持ちません。招待文と完了通知（Evidence Package ZIP の SHA-256 と署名者のパスキーの指紋を全桁で記載、時刻は日本時間、ZIP は添付しない）を画面からコピーし、発行者が自分のメール・チャットで送ります。
 - **単一コンテナ内の 2 UID/GID プロセス分離**:
   - `Application Process` (`UID/GID 10001`): Bun + Hono + React SPA、WebAuthn・管理者ログインの TOTP、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK` 専用)、監査チェーン生成。PAdES / ML-DSA 秘密鍵・`SIGNING_KEK` への読み取り権限なし。
   - `Signer Worker` (`UID/GID 10002`): PAdES-B-B 署名、ML-DSA-65 署名、Stage Attestation 署名、Worker 専用 `fsync` ハッシュチェーンジャーナル。SQLite・Web API・`DATA_MWK` へのアクセス権限なし。

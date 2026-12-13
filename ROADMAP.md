@@ -24,6 +24,15 @@
 - 作成画面の取引年月日と相手方の日付印の既定値を、UTC ではなくブラウザの現地の日付に修正
 - favicon（SVG）を追加
 
+## 証拠の検証の強化と整理（実装済み・未リリース）
+- `webauthn-credential.json` のハッシュを Manifest（`credential_record_sha256`）に入れて検証する。v0.2.0・v0.2.1 で封印した Evidence Package は互換性がなく、`invalid` になる
+- 署名意思の `envelopeId`・`documentVersion` が Manifest と一致すること、`intent.json` が JCS の正規形そのものであることを検証する
+- 完了通知・合意締結証明書・Verifier CLI の出力に、署名者のパスキーの指紋を全 64 桁で載せる。CLI・検証 API は 64 桁でない指紋を断り、検証画面と `POST /api/v1/verify/package` でも指紋を渡せる
+- 招待文・完了通知の時刻を日本時間で書く
+- 同意していない古い署名意思の押印設定の写しを消し、古い署名意思での同意は `INTENT_SUPERSEDED` で断る
+- 前の署名者を待つ案内をエラー表示から通常の案内に変える
+- v0.2.0 より前の環境のための発行者のメールアドレスの登録画面（`PUT /api/v1/auth/me/email`）と、署名者の TOTP の残りのコードを削除
+
 ## 次期優先項目（未着手・計画中）
 1. **PAdES 長期署名拡張 (`PAdES-B-T` / `PAdES-B-LT` / `PAdES-B-LTA`)**:
    - CMS unsigned attribute への署名タイムスタンプ埋込（`B-T`）
