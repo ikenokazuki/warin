@@ -3,6 +3,7 @@ import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { canonicalizeJcs } from "../crypto/canonicalization.ts";
 import { sha256Hex, uuidv7 } from "../crypto/hashing.ts";
+import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import { loadJapanesePdfFont } from "../pdf/font.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import { appendAuditEvent } from "./audit-chain.ts";
@@ -27,8 +28,8 @@ export interface CompletionCertificateParty {
     declaredTitle: string | null;
   };
   authMethod: string;
-  /** SHA-256 hex of the passkey's COSE public key ("" if none), as passed to the verifier's --signer-fingerprint. */
-  passkeyFingerprint: string;
+  /** signerKeyFingerprint of the passkey and the ML-DSA-65 key ("" if none), as passed to the verifier's --signer-fingerprint. */
+  signerKeyFingerprint: string;
   agreedServerRecordedAt: string;
   serverSignedAt: string;
   intentEventId: string;
@@ -178,7 +179,7 @@ async function renderCertificatePdf(payload: CompletionCertificatePayload): Prom
       8.5
     );
     writeLine(
-      `   パスキーによる同意の署名: ${p.passkeyFingerprint ? `あり（${p.passkeyFingerprint}）` : "なし"}`,
+      `   同意の署名（パスキーと耐量子の鍵）: ${p.signerKeyFingerprint ? `あり（鍵の指紋 ${p.signerKeyFingerprint}）` : "なし"}`,
       8.5
     );
     writeLine(`   Intent Event: ${p.intentEventId} | Op: ${p.signatureOperationId}`, 8);
@@ -430,13 +431,19 @@ export async function issueCompletionCertificate(
   const parties: CompletionCertificateParty[] = signers.map((s) => {
     const intent = db
       .query(
-        `SELECT i.id, i.auth_method, i.confirmed_at, wc.public_key
+        `SELECT i.id, i.auth_method, i.confirmed_at, wc.public_key, wc.mldsa65_public_key
          FROM signature_intents i
          LEFT JOIN webauthn_credentials wc ON wc.credential_id = i.webauthn_credential_id
          WHERE i.contract_signer_id = ?1 AND i.confirmed_at IS NOT NULL AND i.consumed_at IS NOT NULL
          ORDER BY i.consumed_at DESC LIMIT 1`
       )
-      .get(s.id) as { id: string; auth_method: string; confirmed_at: string; public_key: Uint8Array | null } | null;
+      .get(s.id) as {
+      id: string;
+      auth_method: string;
+      confirmed_at: string;
+      public_key: Uint8Array | null;
+      mldsa65_public_key: Uint8Array | null;
+    } | null;
 
     const sigOp = pdfSigs.find((p) => p.contract_signer_id === s.id) ?? finalPdfSig;
 
@@ -457,7 +464,10 @@ export async function issueCompletionCertificate(
         declaredTitle: s.declared_title,
       },
       authMethod: intent?.auth_method ?? "unknown",
-      passkeyFingerprint: intent?.public_key ? sha256Hex(new Uint8Array(intent.public_key)) : "",
+      signerKeyFingerprint:
+        intent?.public_key && intent.mldsa65_public_key
+          ? signerKeyFingerprint(new Uint8Array(intent.public_key), new Uint8Array(intent.mldsa65_public_key))
+          : "",
       agreedServerRecordedAt: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
       serverSignedAt: sigOp.created_at,
       intentEventId: intent?.id ?? "",

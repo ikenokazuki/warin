@@ -206,7 +206,7 @@ describe("enrolling the signer's ML-DSA-65 key", () => {
       expect(rows[0]!.revoked_at).not.toBeNull();
       expect(rows[1]!.revoked_at).toBeNull();
 
-      await enrollSignerPqKey(env, signer.inviteToken, auth2);
+      await enrollSignerPqKey(env.deps, signer.inviteToken, auth2);
       expect(await passkeyState(env, signer.inviteToken)).toBe("ready");
       await expect(registerSignerPasskeyOnly(env, signer.inviteToken)).rejects.toThrow("SIGNER_PASSKEY_ALREADY_REGISTERED");
     } finally {

@@ -1110,8 +1110,8 @@ export interface SigningIntentParty {
   chat: ChatContact | null;
 }
 
-export interface SigningIntentV2 {
-  protocol: "contract-sign-intent-v2";
+export interface SigningIntentV3 {
+  protocol: "contract-sign-intent-v3";
   envelopeId: string;
   contractTitle: string;
   documentVersion: number;
@@ -1123,7 +1123,8 @@ export interface SigningIntentV2 {
     email: string;
     chat: ChatContact | null;
   };
-  signer: SigningIntentParty & { signerId: string };
+  /** keyFingerprint: signerKeyFingerprint of the passkey and the ML-DSA-65 key that sign this intent. */
+  signer: SigningIntentParty & { signerId: string; keyFingerprint: string };
   otherSigners: SigningIntentParty[];
   counterpartyName: string;
   action: "APPROVE_AND_SIGN";
@@ -1136,8 +1137,8 @@ function chatOrNull(service: string | null, id: string | null): ChatContact | nu
   return service && id ? { service, id } : null;
 }
 
-/** Builds the v2 intent the signer's passkey signs over (design 5.3). Every party must have an email. */
-export function buildSigningIntentV2(
+/** Builds the v3 intent the signer's passkey and ML-DSA-65 key sign over. Every party must have an email. */
+export function buildSigningIntentV3(
   db: Database,
   opts: {
     contractId: string;
@@ -1146,8 +1147,9 @@ export function buildSigningIntentV2(
     nonce: string;
     expiresAt: string;
     stampsConfigSha256: string;
+    signerKeyFingerprint: string;
   }
-): SigningIntentV2 {
+): SigningIntentV3 {
   const contract = db
     .query(
       `SELECT c.title, c.counterparty_name, c.current_version, c.sender_chat_service, c.sender_chat_id,
@@ -1208,7 +1210,7 @@ export function buildSigningIntentV2(
   if (!self) throw new Error("SIGNER_NOT_FOUND");
 
   return {
-    protocol: "contract-sign-intent-v2",
+    protocol: "contract-sign-intent-v3",
     envelopeId: opts.contractId,
     contractTitle: contract.title,
     documentVersion: contract.current_version,
@@ -1220,7 +1222,7 @@ export function buildSigningIntentV2(
       email: contract.creator_email,
       chat: chatOrNull(contract.sender_chat_service, contract.sender_chat_id),
     },
-    signer: { signerId: self.id, ...toParty(self) },
+    signer: { signerId: self.id, ...toParty(self), keyFingerprint: opts.signerKeyFingerprint },
     otherSigners: signerRows.filter((r) => r.id !== self.id).map(toParty),
     counterpartyName: contract.counterparty_name,
     action: "APPROVE_AND_SIGN",
@@ -1256,17 +1258,25 @@ export async function createSigningIntentChallenge(
     throw new Error("CONTRACT_NOT_FROZEN");
   }
 
+  // The signer's group holds one active passkey; it must carry an enrolled ML-DSA-65 key.
+  const cred = listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId).find(
+    (c) => c.mldsa65_public_key !== null
+  );
+  if (!cred?.mldsa65_public_key) throw new Error("SIGNER_PQ_KEY_NOT_ENROLLED");
+  const pqPublicKey = new Uint8Array(cred.mldsa65_public_key);
+
   const stamps = loadStampsConfigCanonical(deps.db, invite.contractId, contract.current_version);
   const nowMs = Date.now();
   const expiresAt = new Date(nowMs + APP_PROTOCOL_CONSTANTS.CHALLENGE_TTL_MS).toISOString();
   const intentId = uuidv7();
-  const intentObj = buildSigningIntentV2(deps.db, {
+  const intentObj = buildSigningIntentV3(deps.db, {
     contractId: invite.contractId,
     contractSignerId: invite.contractSignerId,
     rpId: deps.rpId,
     nonce: randomTokenBase64Url(16),
     expiresAt,
     stampsConfigSha256: stamps.sha256,
+    signerKeyFingerprint: signerKeyFingerprint(new Uint8Array(cred.public_key), pqPublicKey),
   });
   const canonicalIntentJson = canonicalizeJcs(intentObj);
   const canonicalIntentHash = sha256Hex(canonicalIntentJson);
@@ -1313,6 +1323,8 @@ export async function createSigningIntentChallenge(
     intentId,
     canonicalIntentHash,
     intentPayload: intentObj,
+    /** Lets the browser check that the passkey it used derives the enrolled ML-DSA key. */
+    pqPublicKeySha256: sha256Hex(pqPublicKey),
     expiresAt,
     webauthn: { challengeId: webauthnData.challengeId, options: webauthnData.options },
   };
@@ -1325,16 +1337,23 @@ export async function confirmSigningIntent(
     intentId: string;
     webauthnChallengeId: string;
     webauthnResponse: AuthenticationResponseJSON;
+    /** ML-DSA-65 signature (base64) over the 32-byte canonical intent hash, context warin-signer-consent-v1. */
+    mldsa65SignatureB64: string;
     nowMs?: number;
   }
 ): Promise<{ intentId: string; confirmedAt: string }> {
   const nowMs = opts.nowMs ?? Date.now();
   const invite = lookupActiveInvite(deps.db, opts.inviteToken, nowMs);
 
+  const ext = opts.webauthnResponse.clientExtensionResults as { prf?: { results?: unknown } } | undefined;
+  if (ext?.prf?.results !== undefined) throw new Error("PRF_OUTPUT_MUST_NOT_BE_SENT");
+
   const intentRow = deps.db
     .query("SELECT * FROM signature_intents WHERE id = ?1 AND contract_signer_id = ?2")
     .get(opts.intentId, invite.contractSignerId) as {
     id: string;
+    canonical_intent_json: string;
+    canonical_intent_hash: string;
     document_version: number;
     document_sha256: string;
     stamps_config_sha256: string;
@@ -1378,6 +1397,23 @@ export async function confirmSigningIntent(
   if (summary.intentId !== intentRow.id) {
     throw new Error("CHALLENGE_INTENT_BINDING_MISMATCH");
   }
+
+  const cred = listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId).find(
+    (c) => c.credential_id === summary.credentialId
+  );
+  if (!cred?.mldsa65_public_key) throw new Error("SIGNER_PQ_KEY_NOT_ENROLLED");
+  const pqPublicKey = new Uint8Array(cred.mldsa65_public_key);
+  const mldsa65Signature = new Uint8Array(Buffer.from(opts.mldsa65SignatureB64, "base64"));
+  const intentHashBytes = new Uint8Array(Buffer.from(intentRow.canonical_intent_hash, "hex"));
+  if (!verifyMlDsa65(mldsa65Signature, intentHashBytes, pqPublicKey, PQ_CONTEXTS.SIGNER_CONSENT)) {
+    throw new Error("PQ_SIGNATURE_INVALID");
+  }
+  const keyFingerprint = signerKeyFingerprint(new Uint8Array(cred.public_key), pqPublicKey);
+  const intentPayload = JSON.parse(intentRow.canonical_intent_json) as SigningIntentV3;
+  if (intentPayload.signer.keyFingerprint !== keyFingerprint) {
+    throw new Error("SIGNER_KEY_CHANGED_AFTER_INTENT_ISSUED");
+  }
+
   const authMethod = "webauthn";
   const authResultSummary: Record<string, unknown> = {
     method: authMethod,
@@ -1387,6 +1423,7 @@ export async function confirmSigningIntent(
     origin: summary.expectedOrigin,
     challengeHash: summary.challengeHash,
     counterAnomalyWarning: summary.counterAnomalyWarning,
+    signerKeyFingerprint: keyFingerprint,
   };
 
   const confirmedAt = new Date(nowMs).toISOString();
@@ -1399,7 +1436,7 @@ export async function confirmSigningIntent(
       .query(
         `UPDATE signature_intents SET auth_method = ?1, auth_result_json = ?2, confirmed_at = ?3,
            webauthn_credential_id = ?4, webauthn_client_data_json = ?5, webauthn_authenticator_data = ?6,
-           webauthn_signature = ?7, webauthn_user_handle = ?8
+           webauthn_signature = ?7, webauthn_user_handle = ?8, mldsa65_signature = ?10
          WHERE id = ?9 AND confirmed_at IS NULL`
       )
       .run(
@@ -1411,7 +1448,8 @@ export async function confirmSigningIntent(
         summary.rawAuthenticatorData,
         summary.rawSignature,
         summary.userHandle,
-        intentRow.id
+        intentRow.id,
+        mldsa65Signature
       );
     if (upd.changes !== 1) throw new Error("INTENT_ALREADY_CONFIRMED");
 

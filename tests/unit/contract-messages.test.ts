@@ -49,8 +49,8 @@ describe("Copyable messages", () => {
       frozenPdfSha256: frozen,
       evidenceZipSha256: "c".repeat(64),
       signers: [
-        { displayName: "佐藤 花子", email: "sato@example.jp", confirmedAt: "2026-12-13T01:00:00.000Z", credentialPublicKeyFingerprint: "0123456789abcdef".repeat(4) },
-        { displayName: "鈴木 一郎", email: "suzuki@example.jp", confirmedAt: "2026-12-13T02:00:00.000Z", credentialPublicKeyFingerprint: "fedcba9876543210".repeat(4) },
+        { displayName: "佐藤 花子", email: "sato@example.jp", confirmedAt: "2026-12-13T01:00:00.000Z", signerKeyFingerprint: "0123456789abcdef".repeat(4) },
+        { displayName: "鈴木 一郎", email: "suzuki@example.jp", confirmedAt: "2026-12-13T02:00:00.000Z", signerKeyFingerprint: "fedcba9876543210".repeat(4) },
       ],
     });
     for (const s of [

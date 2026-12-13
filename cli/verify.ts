@@ -26,7 +26,7 @@ function parseArgs(argv: string[]): {
   }
   if (!packagePath) {
     console.error(
-      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--trust-bundle <trust.json>] [--signer-fingerprint <sha256-hex>]... [--json]"
+      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--trust-bundle <trust.json>] [--signer-fingerprint <signer-key-fingerprint>]... [--json]"
     );
     process.exit(2);
   }
@@ -45,14 +45,14 @@ async function main(): Promise<void> {
     trustBundle = JSON.parse(readFileSync(args.trustBundlePath, "utf8")) as VerifierTrustBundle;
   }
   if (args.signerFingerprints.length > 0) {
-    trustBundle.trustedSignerCredentialFingerprints = [
-      ...(trustBundle.trustedSignerCredentialFingerprints ?? []),
+    trustBundle.trustedSignerKeyFingerprints = [
+      ...(trustBundle.trustedSignerKeyFingerprints ?? []),
       ...args.signerFingerprints,
     ];
   }
   const malformed = [
     ...(trustBundle.trustedPqcFingerprints ?? []),
-    ...(trustBundle.trustedSignerCredentialFingerprints ?? []),
+    ...(trustBundle.trustedSignerKeyFingerprints ?? []),
   ].filter((fp) => !SHA256_HEX.test(fp));
   if (malformed.length > 0) {
     console.error(`Fingerprints must be the full SHA-256 (64 hex characters): ${malformed.join(", ")}`);
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
     console.log(`- TSA Token:    ${report.checks.tsaTimestamp.status} (${report.checks.tsaTimestamp.detail})`);
     for (const c of report.checks.signerConsents) {
       console.log(
-        `- Consent #${c.sequence}: ${c.status} (${c.detail}) fp=${c.credentialPublicKeyFingerprint}`
+        `- Consent #${c.sequence}: ${c.status} (${c.detail}) key=${c.signerKeyFingerprint}`
       );
     }
     if (report.unverifiedItems.length > 0) {

@@ -23,6 +23,7 @@ import {
   TEST_ORIGIN,
   TEST_RP_ID,
   type TestEnv,
+  pqConsentSignatureB64,
 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
@@ -92,6 +93,7 @@ describe("Passkey reuse per counterparty email within a tenant", () => {
             intentId: intent.intentId,
             webauthnChallengeId: intent.webauthn.challengeId,
             webauthnResponse: await satoAuth.authenticate(intent.webauthn.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+            mldsa65SignatureB64: await pqConsentSignatureB64(satoAuth, intent.canonicalIntentHash),
           })
         ).rejects.toThrow(/WEBAUTHN_CREDENTIAL_OWNER_MISMATCH|WEBAUTHN_CREDENTIAL_NOT_FOUND/);
       }
@@ -238,6 +240,7 @@ describe("Passkey reuse per counterparty email within a tenant", () => {
           intentId: intent.intentId,
           webauthnChallengeId: intent.webauthn.challengeId,
           webauthnResponse: await auth.authenticate(intent.webauthn.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+          mldsa65SignatureB64: await pqConsentSignatureB64(auth, intent.canonicalIntentHash),
         })
       ).rejects.toThrow(/WEBAUTHN_CREDENTIAL_NOT_FOUND|WEBAUTHN_CREDENTIAL_OWNER_MISMATCH/);
     } finally {

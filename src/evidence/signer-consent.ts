@@ -1,7 +1,12 @@
 import { verifyAuthenticationResponse, type AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { canonicalizeJcs } from "../crypto/canonicalization.ts";
 import { sha256Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
-import type { TrustBundleVerifyStatus } from "../crypto/pqc/mldsa.ts";
+import {
+  PQ_CONTEXTS,
+  signerKeyFingerprint,
+  verifyMlDsa65,
+  type TrustBundleVerifyStatus,
+} from "../crypto/pqc/mldsa.ts";
 import type { SignerConsentManifest } from "./package.ts";
 
 export const SIGNER_CONSENT_FILE_NAMES = {
@@ -12,6 +17,8 @@ export const SIGNER_CONSENT_FILE_NAMES = {
   signature: "webauthn-signature.bin",
   credentialPublicKeyCose: "webauthn-credential-public-key.cose",
   credentialRecordJson: "webauthn-credential.json",
+  mldsa65PublicKey: "mldsa65-public-key.bin",
+  mldsa65Signature: "mldsa65-signature.bin",
 } as const;
 
 export interface SignerConsentFiles {
@@ -22,10 +29,12 @@ export interface SignerConsentFiles {
   signature: Uint8Array;
   credentialPublicKeyCose: Uint8Array;
   credentialRecordJson: Uint8Array;
+  mldsa65PublicKey: Uint8Array;
+  mldsa65Signature: Uint8Array;
 }
 
 export const CONSENT_KEY_NOT_EXTERNALLY_BOUND =
-  "パスキーの署名は数学的に正しいが、公開鍵と本人の結び付けは外部で確かめていない（運営側の登録記録による）";
+  "パスキーと耐量子の鍵の署名は数学的に正しいが、公開鍵と本人の結び付けは外部で確かめていない（運営側の登録記録による）";
 
 const FLAG_USER_PRESENT = 0x01;
 const FLAG_USER_VERIFIED = 0x04;
@@ -34,8 +43,8 @@ const b64url = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base6
 const utf8 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("utf8");
 
 /**
- * Verifies one signer's passkey consent without the server (design 5.8, checks 1-6).
- * valid only when the credential fingerprint is in the caller's trust bundle.
+ * Verifies one signer's consent without the server: the passkey assertion and the ML-DSA-65 signature
+ * over the same intent. valid only when the signer key fingerprint is in the caller's trust bundle.
  */
 export async function verifySignerConsentOffline(opts: {
   files: SignerConsentFiles;
@@ -45,19 +54,25 @@ export async function verifySignerConsentOffline(opts: {
   frozenPdfSha256: string;
   contractId: string;
   documentVersion: number;
-  trustedCredentialFingerprints: Set<string>;
-}): Promise<{ status: TrustBundleVerifyStatus; reason: string; credentialPublicKeyFingerprint: string }> {
+  trustedSignerKeyFingerprints: Set<string>;
+}): Promise<{ status: TrustBundleVerifyStatus; reason: string; signerKeyFingerprint: string }> {
   const { files, manifest } = opts;
-  const fingerprint = sha256Hex(files.credentialPublicKeyCose);
+  const fingerprint = signerKeyFingerprint(files.credentialPublicKeyCose, files.mldsa65PublicKey);
   const invalid = (reason: string) => ({
     status: "invalid" as const,
     reason,
-    credentialPublicKeyFingerprint: fingerprint,
+    signerKeyFingerprint: fingerprint,
   });
 
   try {
-    if (!timingSafeEqualHex(fingerprint, manifest.credential_public_key_sha256)) {
+    if (!timingSafeEqualHex(sha256Hex(files.credentialPublicKeyCose), manifest.credential_public_key_sha256)) {
       return invalid("CREDENTIAL_PUBLIC_KEY_HASH_MISMATCH");
+    }
+    if (!timingSafeEqualHex(sha256Hex(files.mldsa65PublicKey), manifest.mldsa65_public_key_sha256)) {
+      return invalid("PQ_PUBLIC_KEY_HASH_MISMATCH");
+    }
+    if (!timingSafeEqualHex(fingerprint, manifest.signer_key_fingerprint)) {
+      return invalid("SIGNER_KEY_FINGERPRINT_MISMATCH");
     }
     if (!timingSafeEqualHex(sha256Hex(files.credentialRecordJson), manifest.credential_record_sha256)) {
       return invalid("CREDENTIAL_RECORD_HASH_MISMATCH");
@@ -119,6 +134,18 @@ export async function verifySignerConsentOffline(opts: {
     });
     if (!verification.verified) return invalid("PASSKEY_SIGNATURE_INVALID");
 
+    // 4b. ML-DSA-65 signature over the same intent hash with the signer's own PQ key
+    if (
+      !verifyMlDsa65(
+        files.mldsa65Signature,
+        new Uint8Array(Buffer.from(intentSha256, "hex")),
+        files.mldsa65PublicKey,
+        PQ_CONTEXTS.SIGNER_CONSENT
+      )
+    ) {
+      return invalid("PQ_SIGNATURE_INVALID");
+    }
+
     // 5. the intent is canonical JCS (one reading for every parser) and points at this contract,
     //    the frozen PDF and the exported stamp configuration
     const intentText = utf8(files.intentJson);
@@ -129,10 +156,10 @@ export async function verifySignerConsentOffline(opts: {
       documentSha256?: unknown;
       stampsConfigSha256?: unknown;
       rpId?: unknown;
-      signer?: { signerId?: unknown; sequence?: unknown };
+      signer?: { signerId?: unknown; sequence?: unknown; keyFingerprint?: unknown };
     };
     if (canonicalizeJcs(intent) !== intentText) return invalid("INTENT_NOT_CANONICAL_JCS");
-    if (intent.protocol !== "contract-sign-intent-v2") return invalid("INTENT_PROTOCOL_MISMATCH");
+    if (intent.protocol !== "contract-sign-intent-v3") return invalid("INTENT_PROTOCOL_MISMATCH");
     if (intent.envelopeId !== opts.contractId) return invalid("INTENT_ENVELOPE_MISMATCH");
     if (intent.documentVersion !== opts.documentVersion) return invalid("INTENT_DOCUMENT_VERSION_MISMATCH");
     if (intent.rpId !== manifest.rp_id) return invalid("INTENT_RP_ID_MISMATCH");
@@ -146,16 +173,18 @@ export async function verifySignerConsentOffline(opts: {
     if (intent.signer?.signerId !== opts.signerId || intent.signer?.sequence !== opts.sequence) {
       return invalid("INTENT_SIGNER_MISMATCH");
     }
+    // 7. the intent names exactly these two keys
+    if (intent.signer?.keyFingerprint !== fingerprint) return invalid("INTENT_SIGNER_KEY_MISMATCH");
   } catch (err) {
     return invalid(`CONSENT_EVIDENCE_MALFORMED: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  if (opts.trustedCredentialFingerprints.has(fingerprint)) {
+  if (opts.trustedSignerKeyFingerprints.has(fingerprint)) {
     return {
       status: "valid",
-      reason: "Passkey signature verified against a trusted credential fingerprint",
-      credentialPublicKeyFingerprint: fingerprint,
+      reason: "Passkey and ML-DSA-65 signatures verified against a trusted signer key fingerprint",
+      signerKeyFingerprint: fingerprint,
     };
   }
-  return { status: "indeterminate", reason: CONSENT_KEY_NOT_EXTERNALLY_BOUND, credentialPublicKeyFingerprint: fingerprint };
+  return { status: "indeterminate", reason: CONSENT_KEY_NOT_EXTERNALLY_BOUND, signerKeyFingerprint: fingerprint };
 }

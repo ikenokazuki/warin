@@ -30,6 +30,7 @@ import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
+import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 describe("Unit: Bundled Japanese TTF Font in Stamps & Completion Certificates", () => {
@@ -223,6 +224,7 @@ describe("Unit: Bundled Japanese TTF Font in Stamps & Completion Certificates", 
         challengeId: reg.challengeId,
         response: await auth.register(reg.options.challenge, deps.expectedOrigin, deps.rpId),
       });
+      await enrollSignerPqKey(deps, inv.rawToken, auth);
       const intent = await createSigningIntentChallenge(deps, { inviteToken: inv.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: inv.rawToken,
@@ -233,6 +235,7 @@ describe("Unit: Bundled Japanese TTF Font in Stamps & Completion Certificates", 
           deps.expectedOrigin,
           deps.rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth, intent.canonicalIntentHash),
       });
       await completeSignerSignature(deps, { inviteToken: inv.rawToken, intentId: intent.intentId });
 

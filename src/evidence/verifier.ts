@@ -29,8 +29,8 @@ export interface VerifierTrustBundle {
   trustedPqcFingerprints?: string[];
   trustedCaPems?: string[];
   trustedTsaRootPem?: string;
-  /** SHA-256 hex of the signers' COSE public keys, obtained outside the operator's server. */
-  trustedSignerCredentialFingerprints?: string[];
+  /** Signer key fingerprints (passkey + ML-DSA-65 key), obtained outside the operator's server. */
+  trustedSignerKeyFingerprints?: string[];
 }
 
 export interface SignerConsentCheck {
@@ -38,7 +38,7 @@ export interface SignerConsentCheck {
   sequence: number;
   status: TrustBundleVerifyStatus;
   detail: string;
-  credentialPublicKeyFingerprint: string;
+  signerKeyFingerprint: string;
 }
 
 export interface VerificationItemResult {
@@ -308,8 +308,8 @@ export async function verifyEvidencePackageOffline(
   }
 
   // 8. Passkey consent per signer: invalid fails the package, indeterminate is only noted
-  const trustedCredentialFingerprints = new Set(
-    (trustBundle.trustedSignerCredentialFingerprints ?? []).map((s) => s.toLowerCase())
+  const trustedSignerKeyFingerprints = new Set(
+    (trustBundle.trustedSignerKeyFingerprints ?? []).map((s) => s.toLowerCase())
   );
   const signerConsents: SignerConsentCheck[] = [];
   for (const signer of manifest.signers) {
@@ -324,7 +324,7 @@ export async function verifyEvidencePackageOffline(
         sequence: signer.sequence,
         status: "invalid",
         detail: `SIGNER_CONSENT_EVIDENCE_MISSING: ${signer.consent ? missingConsent.join(", ") : "manifest consent"}`,
-        credentialPublicKeyFingerprint: "",
+        signerKeyFingerprint: "",
       });
       continue;
     }
@@ -336,17 +336,17 @@ export async function verifyEvidencePackageOffline(
       frozenPdfSha256,
       contractId: manifest.contract_id,
       documentVersion: manifest.document_version,
-      trustedCredentialFingerprints,
+      trustedSignerKeyFingerprints,
     });
     signerConsents.push({
       signerId: signer.signer_id,
       sequence: signer.sequence,
       status: res.status,
       detail: res.reason,
-      credentialPublicKeyFingerprint: res.credentialPublicKeyFingerprint,
+      signerKeyFingerprint: res.signerKeyFingerprint,
     });
     if (res.status === "indeterminate") {
-      unverifiedItems.push(`署名者 #${signer.sequence} のパスキー公開鍵を外部で確かめていない（indeterminate）`);
+      unverifiedItems.push(`署名者 #${signer.sequence} の鍵の指紋を外部で確かめていない（indeterminate）`);
     }
   }
 

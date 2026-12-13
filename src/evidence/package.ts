@@ -3,6 +3,7 @@ import { zipSync } from "fflate";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
+import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import { validatePdfSignaturesOffline } from "../pdf/signing/validation.ts";
 import type { SignerClient } from "../process/uds-client.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
@@ -19,6 +20,10 @@ export interface SignerConsentManifest {
   credential_id: string;
   /** SHA-256 of the COSE public key bytes; the same passkey yields the same value in every package. */
   credential_public_key_sha256: string;
+  /** SHA-256 of mldsa65-public-key.bin (the ML-DSA-65 key derived from the passkey PRF in the signer's browser). */
+  mldsa65_public_key_sha256: string;
+  /** signerKeyFingerprint of both public keys: what the intent names and what a verifier pins. */
+  signer_key_fingerprint: string;
   /** SHA-256 of webauthn-credential.json (registration record: AAGUID, backup flags, where and when). */
   credential_record_sha256: string;
   rp_id: string;
@@ -131,7 +136,8 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
   const intent = db
     .query(
       `SELECT id, canonical_intent_json, stamps_config_sha256, stamps_config_canonical_json, confirmed_at,
-              webauthn_credential_id, webauthn_client_data_json, webauthn_authenticator_data, webauthn_signature
+              webauthn_credential_id, webauthn_client_data_json, webauthn_authenticator_data, webauthn_signature,
+              mldsa65_signature
        FROM signature_intents
        WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL AND consumed_at IS NOT NULL
        ORDER BY consumed_at DESC LIMIT 1`
@@ -146,6 +152,7 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
     webauthn_client_data_json: Uint8Array | null;
     webauthn_authenticator_data: Uint8Array | null;
     webauthn_signature: Uint8Array | null;
+    mldsa65_signature: Uint8Array | null;
   } | null;
   const challenge = intent
     ? (db
@@ -159,7 +166,7 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
   const cred = intent?.webauthn_credential_id
     ? (db
         .query(
-          `SELECT wc.credential_id, wc.public_key, wc.aaguid, wc.backup_eligible, wc.backup_state, wc.created_at,
+          `SELECT wc.credential_id, wc.public_key, wc.mldsa65_public_key, wc.aaguid, wc.backup_eligible, wc.backup_state, wc.created_at,
                   si.tenant_id, si.email_normalized, cs.contract_id AS registered_in_contract_id
            FROM webauthn_credentials wc
            JOIN signer_identities si ON si.id = wc.signer_identity_id
@@ -169,6 +176,7 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
         .get(intent.webauthn_credential_id) as {
         credential_id: string;
         public_key: Uint8Array;
+        mldsa65_public_key: Uint8Array | null;
         aaguid: string | null;
         backup_eligible: number;
         backup_state: number;
@@ -185,8 +193,9 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
     !intent.webauthn_client_data_json ||
     !intent.webauthn_authenticator_data ||
     !intent.webauthn_signature ||
+    !intent.mldsa65_signature ||
     !challenge ||
-    !cred
+    !cred?.mldsa65_public_key
   ) {
     throw new Error(`SIGNER_CONSENT_EVIDENCE_MISSING: ${contractSignerId}`);
   }
@@ -205,6 +214,7 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
 
   const intentBytes = Buffer.from(intent.canonical_intent_json, "utf8");
   const publicKey = new Uint8Array(cred.public_key);
+  const mldsa65PublicKey = new Uint8Array(cred.mldsa65_public_key);
   const credentialRecord = new Uint8Array(
     Buffer.from(
       JSON.stringify(
@@ -229,6 +239,8 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
     stamps_config_sha256: intent.stamps_config_sha256,
     credential_id: cred.credential_id,
     credential_public_key_sha256: sha256Hex(publicKey),
+    mldsa65_public_key_sha256: sha256Hex(mldsa65PublicKey),
+    signer_key_fingerprint: signerKeyFingerprint(publicKey, mldsa65PublicKey),
     credential_record_sha256: sha256Hex(credentialRecord),
     rp_id: challenge.expected_rp_id,
     origin: challenge.expected_origin,
@@ -247,6 +259,8 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
       "webauthn-signature.bin": new Uint8Array(intent.webauthn_signature),
       "webauthn-credential-public-key.cose": publicKey,
       "webauthn-credential.json": credentialRecord,
+      "mldsa65-public-key.bin": mldsa65PublicKey,
+      "mldsa65-signature.bin": new Uint8Array(intent.mldsa65_signature),
     },
   };
 }

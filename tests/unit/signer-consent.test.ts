@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { unzipSync, zipSync } from "fflate";
 import { canonicalizeJcs, decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
+import { signerKeyFingerprint } from "../../src/crypto/pqc/mldsa.ts";
 import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import { verifySignerConsentOffline } from "../../src/evidence/signer-consent.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
@@ -13,6 +14,7 @@ import {
   signAllParties,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
+import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 let env: TestEnv;
@@ -66,27 +68,31 @@ describe("Passkey consent verification (offline)", () => {
 
   test("consent verifies as valid with fingerprint", async () => {
     const files = unzipSync(zipBytes);
-    const fps = consentDirs.map((d) => sha256Hex(files[d + "webauthn-credential-public-key.cose"]!));
+    const fps = consentDirs.map((d) =>
+      signerKeyFingerprint(files[d + "webauthn-credential-public-key.cose"]!, files[d + "mldsa65-public-key.bin"]!)
+    );
     const report = await verifyEvidencePackageOffline(
       { zipBytes },
-      { trustedPqcFingerprints: [pqcFingerprint], trustedSignerCredentialFingerprints: fps }
+      { trustedPqcFingerprints: [pqcFingerprint], trustedSignerKeyFingerprints: fps }
     );
     expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid", "valid"]);
-    expect(report.checks.signerConsents[0]!.credentialPublicKeyFingerprint).toBe(fps[0]!);
+    expect(report.checks.signerConsents[0]!.signerKeyFingerprint).toBe(fps[0]!);
     expect(report.overallStatus).toBe("valid");
   });
 
   test("the verify API takes signer fingerprints and refuses malformed ones", async () => {
     const files = unzipSync(zipBytes);
-    const fps = consentDirs.map((d) => sha256Hex(files[d + "webauthn-credential-public-key.cose"]!));
+    const fps = consentDirs.map((d) =>
+      signerKeyFingerprint(files[d + "webauthn-credential-public-key.cose"]!, files[d + "mldsa65-public-key.bin"]!)
+    );
     const body = { packageZipBase64: Buffer.from(zipBytes).toString("base64"), trustedPqcFingerprints: [pqcFingerprint] };
-    const res = await callApi(env.app, "/verify/package", { body: { ...body, trustedSignerCredentialFingerprints: fps } });
+    const res = await callApi(env.app, "/verify/package", { body: { ...body, trustedSignerKeyFingerprints: fps } });
     expect(res.status).toBe(200);
     const report = (await res.json()) as { checks: { signerConsents: Array<{ status: string }> } };
     expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid", "valid"]);
 
     const prefix = await callApi(env.app, "/verify/package", {
-      body: { ...body, trustedSignerCredentialFingerprints: [fps[0]!.slice(0, 16)] },
+      body: { ...body, trustedSignerKeyFingerprints: [fps[0]!.slice(0, 16)] },
     });
     expect(prefix.status).toBe(400);
   });
@@ -99,6 +105,8 @@ describe("Passkey consent verification (offline)", () => {
       "webauthn-signature.bin",
       "stamps-config.json",
       "webauthn-credential.json",
+      "mldsa65-public-key.bin",
+      "mldsa65-signature.bin",
     ];
     for (const name of targets) {
       const tampered = rezip((f) => {
@@ -140,15 +148,19 @@ describe("Passkey consent verification (offline)", () => {
 });
 
 /**
- * Signs intentText with a fresh passkey and verifies it as signer #1's consent, so the checks
- * after the signature (intent content, canonical form) can be exercised on their own.
+ * Signs intentText with a fresh passkey and its PRF-derived ML-DSA key (the intent's key fingerprint is
+ * swapped for theirs) and verifies it as signer #1's consent, so the checks after the signatures
+ * (intent content, canonical form) can be exercised on their own.
  */
-async function verifyCraftedIntent(intentText: string) {
+async function verifyCraftedIntent(rawIntentText: string) {
   const files = unzipSync(zipBytes);
   const dir = consentDirs[0]!;
   const consent = manifest.signers[0]!.consent;
   const auth = new TestVirtualAuthenticator();
   await auth.init();
+  const pq = await derivePqConsentKey(auth.prf(PQ_PRF_SALT));
+  const keyFingerprint = signerKeyFingerprint(auth.publicKeyCose(), pq.publicKey);
+  const intentText = rawIntentText.replace(consent.signer_key_fingerprint, keyFingerprint);
   const intentBytes = new Uint8Array(Buffer.from(intentText, "utf8"));
   const intentSha256 = sha256Hex(intentBytes);
   const assertion = await auth.authenticate(Buffer.from(intentSha256, "hex").toString("base64url"), consent.origin, consent.rp_id);
@@ -163,14 +175,23 @@ async function verifyCraftedIntent(intentText: string) {
       signature: fromB64(assertion.response.signature),
       credentialPublicKeyCose: cose,
       credentialRecordJson: files[dir + "webauthn-credential.json"]!,
+      mldsa65PublicKey: pq.publicKey,
+      mldsa65Signature: signPqConsent(pq.secretKey, intentSha256),
     },
-    manifest: { ...consent, intent_sha256: intentSha256, credential_id: assertion.id, credential_public_key_sha256: sha256Hex(cose) },
+    manifest: {
+      ...consent,
+      intent_sha256: intentSha256,
+      credential_id: assertion.id,
+      credential_public_key_sha256: sha256Hex(cose),
+      mldsa65_public_key_sha256: sha256Hex(pq.publicKey),
+      signer_key_fingerprint: keyFingerprint,
+    },
     signerId: manifest.signers[0]!.signer_id,
     sequence: 1,
     frozenPdfSha256: manifest.frozen_pdf.sha256,
     contractId: manifest.contract_id,
     documentVersion: manifest.document_version,
-    trustedCredentialFingerprints: new Set(),
+    trustedSignerKeyFingerprints: new Set(),
   });
 }
 

@@ -6,6 +6,7 @@ import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
 import {
   bytesToBase64,
   derivePqConsentKey,
+  signPqConsent,
   signPqEnroll,
   takePrfOutput,
   withPrfCreate,
@@ -581,6 +582,9 @@ interface IntentParty {
 
 interface SigningIntentChallenge {
   intentId: string;
+  canonicalIntentHash: string;
+  /** SHA-256 of the enrolled ML-DSA public key, to catch a different passkey before signing. */
+  pqPublicKeySha256: string;
   intentPayload: {
     documentSha256: string;
     contractTitle: string;
@@ -727,13 +731,25 @@ export function SignerAuthenticatePage() {
     setBusy(true);
     let confirmed = false;
     try {
-      const assertion = await startAuthentication({ optionsJSON: intent.webauthn.options });
+      const assertion = await startAuthentication({ optionsJSON: intent.webauthn.options, overrideGetOptions: withPrfGet });
+      const { response, prfOutput } = takePrfOutput(assertion);
+      if (!prfOutput) throw new Error(PRF_UNSUPPORTED_MESSAGE);
+      const { publicKey, secretKey } = await derivePqConsentKey(prfOutput);
+      const pkHash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(publicKey))))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      if (pkHash !== intent.pqPublicKeySha256) {
+        secretKey.fill(0);
+        throw new Error("登録したパスキーとは別のパスキーで認証しました。このメールアドレスで登録したパスキーで、もう一度お試しください。");
+      }
+      const mldsa65Signature = signPqConsent(secretKey, intent.canonicalIntentHash);
       await apiFetch(`/sign/${token}/intent/confirm`, {
         method: "POST",
         body: JSON.stringify({
           intentId: intent.intentId,
           webauthnChallengeId: intent.webauthn.challengeId,
-          webauthnResponse: assertion,
+          webauthnResponse: response,
+          mldsa65SignatureB64: bytesToBase64(mldsa65Signature),
         }),
       });
       confirmed = true;

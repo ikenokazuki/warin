@@ -307,6 +307,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
         intentId: z.string().min(1),
         webauthnChallengeId: z.string().min(1),
         webauthnResponse: z.object({ id: z.string().min(1) }).loose(),
+        mldsa65SignatureB64: z.string().min(1).max(8192),
       })
       .parse(await c.req.json());
 
@@ -315,6 +316,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       intentId: body.intentId,
       webauthnChallengeId: body.webauthnChallengeId,
       webauthnResponse: body.webauthnResponse as unknown as AuthenticationResponseJSON,
+      mldsa65SignatureB64: body.mldsa65SignatureB64,
     });
     return c.json(res);
   });

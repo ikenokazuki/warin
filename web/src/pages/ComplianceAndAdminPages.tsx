@@ -308,7 +308,7 @@ export function VerifyPage() {
         body: JSON.stringify({
           packageZipBase64: btoa(bin),
           ...(fps.length > 0 ? { trustedPqcFingerprints: fps } : {}),
-          ...(signerFps.length > 0 ? { trustedSignerCredentialFingerprints: signerFps } : {}),
+          ...(signerFps.length > 0 ? { trustedSignerKeyFingerprints: signerFps } : {}),
         }),
       });
       setReport(res);
@@ -320,14 +320,14 @@ export function VerifyPage() {
   return (
     <div className="card">
       <h2>Evidence Package ローカル検証</h2>
-      <p>エクスポート済みの Evidence Package (ZIP) をアップロードして検証します。Trust Bundle を指定しない場合、PQC公開鍵信頼性は indeterminate と判定されます。署名者のパスキーの指紋を入れない場合、パスキーによる同意は indeterminate と判定されます（指紋は完了通知や、署名者本人から運営者を通さずに受け取ったものを使ってください）。</p>
+      <p>エクスポート済みの Evidence Package (ZIP) をアップロードして検証します。Trust Bundle を指定しない場合、PQC公開鍵信頼性は indeterminate と判定されます。署名者の鍵の指紋を入れない場合、署名者の同意（パスキーと耐量子の鍵の署名）は indeterminate と判定されます（指紋は完了通知や、署名者本人から運営者を通さずに受け取ったものを使ってください）。</p>
       {err && <div className="notice notice-error">{err}</div>}
       <form onSubmit={(e) => void handleVerify(e)}>
         <label>Evidence Package ZIP *</label>
         <input type="file" accept=".zip" onChange={(e) => setPkgFile(e.target.files?.[0] ?? null)} required />
         <label>信頼済み ML-DSA 公開鍵フィンガープリント（SHA-256 hex、任意・カンマ区切り）</label>
         <input value={trustFingerprints} onChange={(e) => setTrustFingerprints(e.target.value)} />
-        <label>署名者のパスキーの公開鍵フィンガープリント（SHA-256 hex 64 文字、任意・カンマ区切り）</label>
+        <label>署名者の鍵の指紋（SHA-256 hex 64 文字、任意・カンマ区切り）</label>
         <input value={signerFingerprints} onChange={(e) => setSignerFingerprints(e.target.value)} />
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>

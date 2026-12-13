@@ -11,6 +11,8 @@ import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
+import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
+import { pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 let tempDir: string;
@@ -278,6 +280,25 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
     });
     expect(regVer.status).toBe(200);
 
+    const enrollOpts = (await (
+      await fetch(`${baseUrl}/api/v1/sign/${token}/pq/enroll/options`, {
+        method: "POST",
+        headers: { Origin: expectedOrigin },
+      })
+    ).json()) as { challengeId: string; options: { challenge: string } };
+    const pqKey = await derivePqConsentKey(signerAuth.prf(PQ_PRF_SALT));
+    const enrollRes = await fetch(`${baseUrl}/api/v1/sign/${token}/pq/enroll/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: expectedOrigin },
+      body: JSON.stringify({
+        challengeId: enrollOpts.challengeId,
+        response: await signerAuth.authenticate(enrollOpts.options.challenge, expectedOrigin, rpId),
+        mldsa65PublicKey: Buffer.from(pqKey.publicKey).toString("base64"),
+        mldsa65Signature: Buffer.from(signPqEnroll(pqKey.secretKey, enrollOpts.options.challenge)).toString("base64"),
+      }),
+    });
+    expect(enrollRes.status).toBe(200);
+
     const intentReq = (await (
       await fetch(`${baseUrl}/api/v1/sign/${token}/intent`, {
         method: "POST",
@@ -286,6 +307,7 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
       })
     ).json()) as {
       intentId: string;
+      canonicalIntentHash: string;
       webauthn: { challengeId: string; options: { challenge: string } };
     };
 
@@ -300,6 +322,7 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
           expectedOrigin,
           rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(signerAuth, intentReq.canonicalIntentHash),
       }),
     });
     expect(confirmRes.status).toBe(200);

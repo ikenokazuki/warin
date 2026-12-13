@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { formatJapanTime } from "../../src/contracts/messages.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
+import { signerKeyFingerprint } from "../../src/crypto/pqc/mldsa.ts";
 import {
   callApi,
   createFrozenContract,
@@ -53,12 +54,15 @@ describe("Completion notice and invite message endpoints", () => {
 
       const { files } = loadEvidenceZip(env, pkgId);
       const dir = `signer-consents/000001-${fc.signers[0]!.contractSignerId}/`;
-      const fingerprint = sha256Hex(files[dir + "webauthn-credential-public-key.cose"]!);
+      const fingerprint = signerKeyFingerprint(
+        files[dir + "webauthn-credential-public-key.cose"]!,
+        files[dir + "mldsa65-public-key.bin"]!
+      );
       expect(message).toContain(fingerprint);
       const cert = JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as {
-        parties: Array<{ passkeyFingerprint: string }>;
+        parties: Array<{ signerKeyFingerprint: string }>;
       };
-      expect(cert.parties[0]!.passkeyFingerprint).toBe(fingerprint);
+      expect(cert.parties[0]!.signerKeyFingerprint).toBe(fingerprint);
     } finally {
       env.close();
     }

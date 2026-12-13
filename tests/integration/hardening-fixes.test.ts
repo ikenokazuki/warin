@@ -43,6 +43,7 @@ import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
+import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 const webcrypto = globalThis.crypto;
@@ -528,6 +529,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         challengeId: regB.challengeId,
         response: await authB.register(regB.options.challenge, deps.expectedOrigin, deps.rpId),
       });
+      await enrollSignerPqKey(deps, invB.rawToken, authB);
       const intentB = await createSigningIntentChallenge(deps, { inviteToken: invB.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: invB.rawToken,
@@ -538,6 +540,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
           deps.expectedOrigin,
           deps.rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(authB, intentB.canonicalIntentHash),
       });
       await completeSignerSignature(deps, { inviteToken: invB.rawToken, intentId: intentB.intentId });
 
@@ -556,6 +559,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         challengeId: reg2.challengeId,
         response: await auth2.register(reg2.options.challenge, deps.expectedOrigin, deps.rpId),
       });
+      await enrollSignerPqKey(deps, inv2.rawToken, auth2);
       const intent2 = await createSigningIntentChallenge(deps, { inviteToken: inv2.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: inv2.rawToken,
@@ -566,6 +570,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
           deps.expectedOrigin,
           deps.rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth2, intent2.canonicalIntentHash),
       });
 
       // Sequence enforcement: Signer 2 attempting completion before Signer 1 must return 409 conflict
@@ -615,6 +620,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         challengeId: reg1.challengeId,
         response: await auth1.register(reg1.options.challenge, deps.expectedOrigin, deps.rpId),
       });
+      await enrollSignerPqKey(deps, inv1.rawToken, auth1);
       const intent1 = await createSigningIntentChallenge(deps, { inviteToken: inv1.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: inv1.rawToken,
@@ -625,6 +631,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
           deps.expectedOrigin,
           deps.rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth1, intent1.canonicalIntentHash),
       });
 
       // Worker failure rollback: crash recovers SERVER_SIGNING back to READY_FOR_SIGNATURE
@@ -1158,6 +1165,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         challengeId: reg1.challengeId,
         response: await auth1.register(reg1.options.challenge, deps.expectedOrigin, deps.rpId),
       });
+      await enrollSignerPqKey(deps, inv1.rawToken, auth1);
       const intent1 = await createSigningIntentChallenge(deps, { inviteToken: inv1.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: inv1.rawToken,
@@ -1168,6 +1176,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
           deps.expectedOrigin,
           deps.rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth1, intent1.canonicalIntentHash),
       });
       const res1 = await completeSignerSignature(deps, {
         inviteToken: inv1.rawToken,
@@ -1211,6 +1220,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         challengeId: reg2.challengeId,
         response: await auth2.register(reg2.options.challenge, deps.expectedOrigin, deps.rpId),
       });
+      await enrollSignerPqKey(deps, inv2.rawToken, auth2);
       const intent2 = await createSigningIntentChallenge(deps, { inviteToken: inv2.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: inv2.rawToken,
@@ -1221,6 +1231,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
           deps.expectedOrigin,
           deps.rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth2, intent2.canonicalIntentHash),
       });
       const res2 = await completeSignerSignature(deps, {
         inviteToken: inv2.rawToken,

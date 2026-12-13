@@ -859,7 +859,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
           displayName: s.declared_name || s.display_name,
           email: emails.get(s.signer_id) ?? "",
           confirmedAt: s.consent.confirmed_at,
-          credentialPublicKeyFingerprint: s.consent.credential_public_key_sha256,
+          signerKeyFingerprint: s.consent.signer_key_fingerprint,
         })),
       }),
     });

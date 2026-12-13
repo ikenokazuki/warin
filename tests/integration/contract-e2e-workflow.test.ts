@@ -40,6 +40,7 @@ import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
+import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 async function createSamplePdfBytes(): Promise<Uint8Array> {
@@ -222,6 +223,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         challengeId: reg1Opts.challengeId,
         response: await auth1.register(reg1Opts.options.challenge, expectedOrigin, rpId),
       });
+      await enrollSignerPqKey(deps, inv1.rawToken, auth1);
       const intent1 = await createSigningIntentChallenge(deps, { inviteToken: inv1.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: inv1.rawToken,
@@ -232,6 +234,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
           expectedOrigin,
           rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth1, intent1.canonicalIntentHash),
       });
       const res1 = await completeSignerSignature(deps, {
         inviteToken: inv1.rawToken,
@@ -254,6 +257,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         challengeId: reg2Opts.challengeId,
         response: await auth2.register(reg2Opts.options.challenge, expectedOrigin, rpId),
       });
+      await enrollSignerPqKey(deps, inv2.rawToken, auth2);
       const intent2 = await createSigningIntentChallenge(deps, { inviteToken: inv2.rawToken });
       await confirmSigningIntent(deps, {
         inviteToken: inv2.rawToken,
@@ -264,6 +268,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
           expectedOrigin,
           rpId
         ),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth2, intent2.canonicalIntentHash),
       });
       const res2 = await completeSignerSignature(deps, {
         inviteToken: inv2.rawToken,

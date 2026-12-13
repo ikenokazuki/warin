@@ -46,7 +46,7 @@ export function buildCompletionNoticeMessage(i: {
   finalPdfSha256: string;
   frozenPdfSha256: string;
   evidenceZipSha256: string;
-  signers: Array<{ displayName: string; email: string; confirmedAt: string; credentialPublicKeyFingerprint: string }>;
+  signers: Array<{ displayName: string; email: string; confirmedAt: string; signerKeyFingerprint: string }>;
 }): string {
   return [
     `【締結完了のお知らせ】${i.contractTitle}`,
@@ -63,8 +63,8 @@ export function buildCompletionNoticeMessage(i: {
     ...i.signers.flatMap((s, n) => [
       `${n + 1}. ${s.displayName}（${s.email}）`,
       `   同意の日時: ${formatJapanTime(s.confirmedAt)}`,
-      "   パスキーの公開鍵のフィンガープリント（SHA-256）:",
-      `   ${s.credentialPublicKeyFingerprint}`,
+      "   鍵の指紋（SHA-256、パスキーと耐量子の鍵）:",
+      `   ${s.signerKeyFingerprint}`,
     ]),
     "",
     "最終 PDF を添付します。証拠パッケージは発行者が保管し、上の SHA-256 で同一性を確かめられます。この連絡を記録として保存してください。",

@@ -23,7 +23,7 @@ describe("verifier CLI fingerprint arguments", () => {
     const dir = mkdtempSync(join(tmpdir(), "verify-cli-"));
     try {
       const bundle = join(dir, "trust.json");
-      writeFileSync(bundle, JSON.stringify({ trustedSignerCredentialFingerprints: ["not-a-hash"] }));
+      writeFileSync(bundle, JSON.stringify({ trustedSignerKeyFingerprints: ["not-a-hash"] }));
       const run = runCli(["--trust-bundle", bundle]);
       expect(run.status).toBe(2);
       expect(run.stderr).toContain("not-a-hash");

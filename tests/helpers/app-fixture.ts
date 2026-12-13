@@ -33,7 +33,7 @@ import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
-import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
+import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
 
 export const TEST_ORIGIN = "http://127.0.0.1";
@@ -245,18 +245,18 @@ export async function registerSignerPasskey(
   auth?: TestVirtualAuthenticator
 ): Promise<TestVirtualAuthenticator> {
   const authenticator = await registerSignerPasskeyOnly(env, inviteToken, auth);
-  await enrollSignerPqKey(env, inviteToken, authenticator);
+  await enrollSignerPqKey(env.deps, inviteToken, authenticator);
   return authenticator;
 }
 
 /** Enrolls the ML-DSA key derived from the authenticator's PRF, as the signer's browser does. */
-export async function enrollSignerPqKey(env: TestEnv, inviteToken: string, auth: TestVirtualAuthenticator): Promise<void> {
-  const ch = await createPqEnrollChallenge(env.deps, inviteToken);
+export async function enrollSignerPqKey(deps: WorkflowDeps, inviteToken: string, auth: TestVirtualAuthenticator): Promise<void> {
+  const ch = await createPqEnrollChallenge(deps, inviteToken);
   const { publicKey, secretKey } = await derivePqConsentKey(auth.prf(PQ_PRF_SALT));
-  await verifyPqEnroll(env.deps, {
+  await verifyPqEnroll(deps, {
     inviteToken,
     challengeId: ch.challengeId,
-    webauthnResponse: await auth.authenticate(ch.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+    webauthnResponse: await auth.authenticate(ch.options.challenge, deps.expectedOrigin, deps.rpId),
     mldsa65PublicKeyB64: Buffer.from(publicKey).toString("base64"),
     mldsa65SignatureB64: Buffer.from(signPqEnroll(secretKey, ch.options.challenge)).toString("base64"),
   });
@@ -285,7 +285,13 @@ export async function registerSignerPasskeyOnly(
   return authenticator;
 }
 
-/** Creates a signing intent and confirms it with the authenticator's passkey. */
+/** The browser's ML-DSA-65 consent signature (base64) over the canonical intent hash, from the authenticator's PRF. */
+export async function pqConsentSignatureB64(auth: TestVirtualAuthenticator, canonicalIntentHash: string): Promise<string> {
+  const { secretKey } = await derivePqConsentKey(auth.prf(PQ_PRF_SALT));
+  return Buffer.from(signPqConsent(secretKey, canonicalIntentHash)).toString("base64");
+}
+
+/** Creates a signing intent and confirms it with the authenticator's passkey and its PRF-derived ML-DSA key. */
 export async function confirmIntentWithPasskey(
   env: TestEnv,
   inviteToken: string,
@@ -297,6 +303,7 @@ export async function confirmIntentWithPasskey(
     intentId: intent.intentId,
     webauthnChallengeId: intent.webauthn!.challengeId,
     webauthnResponse: await auth.authenticate(intent.webauthn!.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+    mldsa65SignatureB64: await pqConsentSignatureB64(auth, intent.canonicalIntentHash),
   });
   return intent;
 }
