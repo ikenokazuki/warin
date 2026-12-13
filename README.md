@@ -170,6 +170,7 @@ DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・St
 - 脅威モデル（鍵管理・境界前提）: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
 - 運用手順（バックアップ・復元・鍵ローテーション）: [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - 法的スコープと要件対照表: [docs/LEGAL_SCOPE.md](docs/LEGAL_SCOPE.md)
+- 電子契約の締結等に関する説明書（導入組織が名前・設定を書き入れて、裁判所・取引先などに仕組みを説明するひな形）: [docs/CONTRACT_EXPLANATION_TEMPLATE.md](docs/CONTRACT_EXPLANATION_TEMPLATE.md)
 - ロードマップ: [ROADMAP.md](ROADMAP.md)
 - 実装完了報告・技術評価: [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) / [docs/IMPLEMENTATION_REVIEW.md](docs/IMPLEMENTATION_REVIEW.md)
 
