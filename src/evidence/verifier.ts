@@ -368,7 +368,7 @@ export async function verifyEvidencePackageOffline(
   return {
     overallStatus,
     verifiedAt,
-    verifierVersion: "0.2.0",
+    verifierVersion: "0.2.1",
     checks: {
       packageStructure,
       documentHash,
@@ -402,7 +402,7 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
   return {
     overallStatus: "invalid",
     verifiedAt,
-    verifierVersion: "0.2.0",
+    verifierVersion: "0.2.1",
     checks: {
       packageStructure: fail,
       documentHash: { status: "indeterminate", detail: "Skipped due to structure error" },
