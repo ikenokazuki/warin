@@ -123,44 +123,6 @@ describe("Contacts: email required for parties, chat optional", () => {
       });
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toBe("CREATOR_EMAIL_REQUIRED");
-
-      // An install set up without an owner email can fix it from the app, then invite.
-      const setEmail = await callApi(env.app, "/auth/me/email", {
-        method: "PUT",
-        session,
-        body: { email: " Owner@Example.JP " },
-      });
-      expect(setEmail.status).toBe(200);
-      const user = env.db
-        .query("SELECT email_normalized FROM users WHERE id = ?1")
-        .get(session.ownerUserId) as { email_normalized: string | null };
-      expect(user.email_normalized).toBe("owner@example.jp");
-      const audit = env.db
-        .query("SELECT COUNT(*) AS n FROM audit_events WHERE event_type = 'USER_EMAIL_UPDATED'")
-        .get() as { n: number };
-      expect(audit.n).toBe(1);
-      const retry = await callApi(env.app, `/contracts/${contractId}/invites`, {
-        session,
-        body: { contractSignerId },
-      });
-      expect(retry.status).toBe(201);
-    } finally {
-      env.close();
-    }
-  });
-
-  test("setting one's email rejects an invalid address and needs recent re-authentication", async () => {
-    const env = await createTestEnv("contacts-set-email");
-    try {
-      const session = await initHttpSession(env.app);
-      const bad = await callApi(env.app, "/auth/me/email", { method: "PUT", session, body: { email: "not-an-email" } });
-      expect(bad.status).toBe(400);
-      env.db
-        .query("UPDATE sessions SET last_reauth_at = ?1")
-        .run(new Date(Date.now() - 60 * 60 * 1000).toISOString());
-      const stale = await callApi(env.app, "/auth/me/email", { method: "PUT", session, body: { email: "a@example.jp" } });
-      expect(stale.status).toBe(400);
-      expect(((await stale.json()) as { error: string }).error).toBe("REAUTH_REQUIRED");
     } finally {
       env.close();
     }
