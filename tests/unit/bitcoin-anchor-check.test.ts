@@ -105,7 +105,7 @@ describe("checkBitcoinAnchor", () => {
 
   test("an explorer error is not counted", () => {
     const r = checkBitcoinAnchor(complete, sha256Hex(zip), [
-      answer({ blockHashHex: undefined, headerHex: undefined, error: "HTTP_503" }),
+      { explorerId: "mempool", explorerName: "mempool.space", height: 979994, error: "HTTP_503" },
       blockstream(),
     ]);
     expect(r.status).toBe("valid");
