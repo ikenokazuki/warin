@@ -32,6 +32,10 @@
 - **第三者 RFC 3161 TSA 連携（DigiCert / オプトイン制）**:
   - 従来の FreeTSA（サーバー不安定・HTTP 500 発生のため廃止）に代わり、管理者の明示同意時のみ **DigiCert Timestamp Authority** (`http://timestamp.digicert.com`) へ salt 付きハッシュコミットメントのみを送信します（PDF 本文や個人情報は外部送信しません）。
   - 取得失敗・検証失敗時は契約締結をブロックせず失敗レコード（`failed` / `verification_failed` + エラーコード）を保持し、合意締結証明書および詳細画面から再試行できます。
+- **Bitcoin への記録（OpenTimestamps、任意・オプトイン）**:
+  - 管理者が同意して有効にしたときだけ、締結の完了時に証拠パッケージ（ZIP）の SHA-256 を OpenTimestamps の公開の calendar（3 か所）に送り、Bitcoin のブロックチェーンに記録します。送るのはハッシュだけで、契約の情報は送りません。サーバーはウォレットも鍵も持ちません。
+  - 完成した証明（標準の `.ots`）は ZIP の横に保管し、詳細画面からダウンロードできます。記録されたブロックは 2 つの explorer（mempool.space・Blockstream）から取り寄せたヘッダで照合し、確認のリンクを表示します。OpenTimestamps の公式の道具（`ots verify`）や自分の Bitcoin のノードでも、Warin なしで確かめられます。
+  - 詳しい説明（ブロックチェーンと OpenTimestamps の仕組み・確かめ方）: [docs/BITCOIN_TIMESTAMP.md](docs/BITCOIN_TIMESTAMP.md)
 - **合意締結証明書・Evidence Package**: 全当事者完了後に、同梱日本語フォント（`BIZUDGothic-Regular.ttf` 全グリフ埋込）を用いた人向け PDF と機械可読 JCS JSON の「合意締結証明書」、および ZIP 形式の Evidence Package（`jp-contract-evidence-v3`）を生成。運営者の署名による封印はなく、完全性の起点は完了通知の ZIP の SHA-256 と署名者の鍵の指紋です。
 - **電子帳簿保存法考慮**: 取引日・取引金額・取引先の範囲/複合検索（AND/OR）、原本上書き・物理削除の禁止、訂正契約関連付け、CSV・ZIP 一括エクスポート。
 
@@ -96,9 +100,13 @@ v0.3.0 は DB と証拠パッケージの形式が変わり、旧版の DB は�
 bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <完了通知の 64 桁>
 # または、全署名者の鍵の指紋を運営者を通さずに受け取っている場合（複数指定可）
 bun run cli/verify.ts --package ./evidence-contract.zip --signer-fingerprint <64 桁> --signer-fingerprint <64 桁>
+# Bitcoin への記録の証明（.ots）も確かめる（--bitcoin-check を付けると mempool.space と Blockstream にブロックの番号を問い合わせて照合）
+bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁> --ots ./evidence-contract.zip.ots --bitcoin-check
 ```
 
 DB やネットワークに接続せず、署名者ごとのパスキーと `ML-DSA-65` の署名・鍵の指紋・署名意思と確定 PDF の一致、最終 PDF の描き直しの一致、合意締結証明書、監査ハッシュチェーン、RFC 3161 TSA トークン（`DigiCert Trusted Root G4` 同梱）を検証し、`valid` / `invalid` / `indeterminate` を出力します。全体を `valid` にできるのは、完了通知の ZIP の SHA-256 が検証する ZIP と一致するか、全署名者の鍵の指紋を渡したときだけです。どちらも無ければ、中身の確認が全部通っても全体は `indeterminate` になります（項目ごとの結果は表示します）。違う SHA-256 を渡すと `invalid` です。値は SHA-256 の 64 文字で渡し、形式の違うものは受け付けません。画面の検証と `POST /api/v1/verify/package`（`packageSha256`・`trustedSignerKeyFingerprints`）でも同じように渡せます。終了コードは `invalid` のとき 1、それ以外は 0 です。
+
+`--ots` を付けると、Bitcoin への記録の証明がその ZIP のものかを確かめます（`checks.bitcoinAnchor`）。別の ZIP の証明や壊れた証明は全体を `invalid` にしますが、証明が無くても・照合できなくても全体の判定は変わりません。`--ots` だけならネットワークに接続しません。`--bitcoin-check`（既定の 2 つの explorer）か `--bitcoin-esplora <URL>`（自分で選んだ Esplora 形式の API、何度でも）を付けたときだけ、ブロックの番号を問い合わせてヘッダと照合します。
 
 ---
 
@@ -113,6 +121,7 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 3. **PDF リーダーの署名パネルには何も表示されない・日本の総務大臣認定時刻認証業務（認定 TSA）との連携は未実装**
    - PDF には電子署名を埋め込まず、検証は Verifier CLI と検証画面で行います。
    - 現行の DigiCert TSA は国際的な一般 RFC 3161 プロバイダであり、日本の総務大臣認定タイムスタンプではありません。時刻証明の署名は耐量子ではなく、取り直し（アーカイブ タイムスタンプ）も未実装です。
+   - Bitcoin への記録（OpenTimestamps）も、日本の総務大臣認定タイムスタンプではありません。
 4. **メール配信連携（SMTP / トランザクションメール API）**
    - 自動メール送信機能はありません。招待文・完了通知を画面からコピーするか `mailto:` リンクで、発行者が自分のメール・チャットから送ります。
 5. **多ノード冗長化（HA）および外部 DB / オブジェクトストレージ対応**
@@ -168,7 +177,8 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 - アーキテクチャ概要: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Evidence Package 仕様: [docs/evidence-format/SPEC.md](docs/evidence-format/SPEC.md)
 - 脅威モデル（鍵管理・境界前提）: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
-- 運用手順（バックアップ・復元・署名者の鍵・v0.2.x からの更新）: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- 運用手順（バックアップ・復元・署名者の鍵・v0.2.x からの更新・Bitcoin への記録）: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- Bitcoin への記録（OpenTimestamps）の説明書（ブロックチェーンに詳しくない方向け）: [docs/BITCOIN_TIMESTAMP.md](docs/BITCOIN_TIMESTAMP.md)
 - 法的スコープと要件対照表: [docs/LEGAL_SCOPE.md](docs/LEGAL_SCOPE.md)
 - 電子契約の締結等に関する説明書（導入組織が名前・設定を書き入れて、裁判所・取引先などに仕組みを説明するひな形）: [docs/CONTRACT_EXPLANATION_TEMPLATE.md](docs/CONTRACT_EXPLANATION_TEMPLATE.md)
 - ロードマップ: [ROADMAP.md](ROADMAP.md)
