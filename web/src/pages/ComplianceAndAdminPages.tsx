@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Link, useLoaderData, useRevalidator } from "react-router";
 import { apiFetch } from "../lib/api.ts";
+import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
 
 /** Screen 10: Electronic Bookkeeping Act Search & Export */
 export function SearchPage() {
@@ -285,10 +286,18 @@ function splitFingerprints(text: string): string[] {
 }
 
 /** Screen 13: Local Evidence Package Verifier */
+/** The Bitcoin part of a report, when a proof was given. */
+function bitcoinCheckOf(report: Record<string, unknown> | null): BitcoinCheckView | null {
+  const check = (report?.["checks"] as { bitcoinAnchor?: BitcoinCheckView } | undefined)?.bitcoinAnchor;
+  return check && check.detail !== "NOT_PROVIDED" ? check : null;
+}
+
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [packageSha256, setPackageSha256] = useState("");
   const [signerFingerprints, setSignerFingerprints] = useState("");
+  const [otsFile, setOtsFile] = useState<File | null>(null);
+  const [bitcoinLookup, setBitcoinLookup] = useState(false);
   const [report, setReport] = useState<Record<string, unknown> | null>(null);
   const [err, setErr] = useState("");
 
@@ -297,9 +306,11 @@ export function VerifyPage() {
     if (!pkgFile) return;
     setErr("");
     try {
-      const buf = new Uint8Array(await pkgFile.arrayBuffer());
-      let bin = "";
-      for (const b of buf) bin += String.fromCharCode(b);
+      const toBase64 = async (file: File) => {
+        let bin = "";
+        for (const b of new Uint8Array(await file.arrayBuffer())) bin += String.fromCharCode(b);
+        return btoa(bin);
+      };
       const zipSha = packageSha256.trim();
       const signerFps = splitFingerprints(signerFingerprints);
       const malformed = [...(zipSha ? [zipSha] : []), ...signerFps].filter((fp) => !/^[0-9a-fA-F]{64}$/.test(fp));
@@ -310,9 +321,10 @@ export function VerifyPage() {
       const res = await apiFetch<Record<string, unknown>>("/verify/package", {
         method: "POST",
         body: JSON.stringify({
-          packageZipBase64: btoa(bin),
+          packageZipBase64: await toBase64(pkgFile),
           ...(zipSha ? { packageSha256: zipSha } : {}),
           ...(signerFps.length > 0 ? { trustedSignerKeyFingerprints: signerFps } : {}),
+          ...(otsFile ? { otsProofBase64: await toBase64(otsFile), bitcoinLookup } : {}),
         }),
       });
       setReport(res);
@@ -339,8 +351,15 @@ export function VerifyPage() {
         <input value={packageSha256} onChange={(e) => setPackageSha256(e.target.value)} />
         <label>署名者の鍵の指紋（SHA-256 hex 64 文字、任意・カンマ区切り）</label>
         <input value={signerFingerprints} onChange={(e) => setSignerFingerprints(e.target.value)} />
+        <label>Bitcoin への記録の証明（evidence-contract-….zip.ots、任意）</label>
+        <input type="file" accept=".ots" onChange={(e) => setOtsFile(e.target.files?.[0] ?? null)} />
+        <label>
+          <input type="checkbox" checked={bitcoinLookup} onChange={(e) => setBitcoinLookup(e.target.checked)} /> Bitcoin
+          のブロックを取りに行って照合する（このサーバーが mempool.space と Blockstream に問い合わせます）
+        </label>
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>
+      {bitcoinCheckOf(report) && <BitcoinCheckResult check={bitcoinCheckOf(report)!} />}
       {report && <pre className="mono" style={{ marginTop: 16 }}>{JSON.stringify(report, null, 2)}</pre>}
     </div>
   );

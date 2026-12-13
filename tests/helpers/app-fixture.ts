@@ -28,6 +28,7 @@ import {
   type WorkflowDeps,
 } from "../../src/contracts/workflow.ts";
 import { openDatabase } from "../../src/db/database.ts";
+import type { BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
@@ -47,8 +48,9 @@ export interface TestEnv {
 /** One app + workflow deps sharing a throwaway data dir. Call close() in finally. */
 export async function createTestEnv(
   prefix: string,
-  opts: { setupToken?: string | undefined } = { setupToken: TEST_SETUP_TOKEN }
+  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig } = {}
 ): Promise<TestEnv> {
+  const setupToken = "setupToken" in opts ? opts.setupToken : TEST_SETUP_TOKEN;
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
   const dataMwk32 = new Uint8Array(crypto.randomBytes(32));
   const db = openDatabase(join(dir, "db.sqlite"));
@@ -68,7 +70,8 @@ export async function createTestEnv(
     db,
     blobStore,
     dataMwk32,
-    ...(opts.setupToken ? { setupToken: opts.setupToken } : {}),
+    ...(setupToken ? { setupToken } : {}),
+    ...(opts.bitcoinNetwork ? { bitcoinNetwork: opts.bitcoinNetwork } : {}),
   });
   const deps: WorkflowDeps = {
     db,

@@ -125,3 +125,69 @@ export function BitcoinAnchorCard({ contractId, anchor }: { contractId: string; 
     </div>
   );
 }
+
+/** The bitcoinAnchor part of a verification report (POST /verify/package). */
+export interface BitcoinCheckView {
+  status: "valid" | "invalid" | "indeterminate";
+  detail: string;
+  lowestHeight: number | null;
+  matched?: { height: number; blockHash: string; blockTime: string };
+  transaction?: { txid: string; opReturnHex: string };
+  checkedWith: string[];
+  links: ExplorerLinkSet;
+  notes: string[];
+}
+
+function checkSentence(check: BitcoinCheckView): string {
+  if (check.matched) {
+    return `Bitcoin のブロック 第 ${check.matched.height} 番（${japanTimeMinutes(check.matched.blockTime)}）に記録されていることを、このサーバーが ${check.checkedWith.join(" と ")} に問い合わせて照合しました。`;
+  }
+  if (check.detail === "ZIP_SHA256_MISMATCH") return "この .ots は別の ZIP の証明です（入れた ZIP と一致しません）。";
+  if (check.detail.startsWith("OTS_")) return `.ots を読めませんでした（${check.detail}）。`;
+  if (check.detail === "PENDING_ONLY") {
+    return "まだ Bitcoin のブロックに入っていない「待ち」の証明です。OpenTimestamps の公式の道具（ots）の upgrade で完成させられます。";
+  }
+  if (check.detail === "ALL_MISMATCH") return "照合で一致しませんでした。";
+  if (check.detail === "CONFLICT") return "照合の結果が食い違いました。リンク先や公式の道具（ots）で確かめてください。";
+  if (check.detail === "PARTIALLY_CHECKED") return "一部のブロックだけ照合でき、一致はしませんでした。";
+  return check.lowestHeight !== null ? `記録されたブロック: 第 ${check.lowestHeight} 番（未照合）` : "照合していません。";
+}
+
+/** The Bitcoin part shown above the raw report on the verify page. */
+export function BitcoinCheckResult({ check }: { check: BitcoinCheckView }) {
+  const badge = check.status === "valid" ? "badge-valid" : check.status === "invalid" ? "badge-invalid" : "badge-indeterminate";
+  const height = check.matched?.height ?? check.lowestHeight;
+  return (
+    <div className="card">
+      <h3>
+        Bitcoin への記録 <span className={`badge ${badge}`}>{check.status}</span>
+      </h3>
+      <p>{checkSentence(check)}</p>
+      {check.notes.includes("BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER") && (
+        <p>このサーバーでは Bitcoin の照合を有効にしていません。下の方法でご自身で確かめられます。</p>
+      )}
+      <ExplorerLinkList links={check.links} />
+      {check.transaction && (
+        <p>
+          この取引に書かれた値: <span className="mono">{check.transaction.opReturnHex}</span>
+          （取引のページの OP_RETURN の欄に同じ値があります）
+        </p>
+      )}
+      <h4>自分で確かめるには</h4>
+      <ul>
+        <li>上のリンクを開き、ブロックの番号と時刻、取引の値を見比べる（第三者のサイトです）。</li>
+        <li>
+          OpenTimestamps の公式の道具で確かめる: <span className="mono">ots verify -f evidence.zip evidence.zip.ots</span>
+          （ご自身の Bitcoin のノードが要ります）
+        </li>
+        {height !== null && (
+          <li>
+            ご自身の Bitcoin のノードで見る: <span className="mono">bitcoin-cli getblockhash {height}</span> の後に{" "}
+            <span className="mono">bitcoin-cli getblockheader &lt;ハッシュ&gt;</span>
+          </li>
+        )}
+      </ul>
+      <BitcoinAnchorNotes />
+    </div>
+  );
+}

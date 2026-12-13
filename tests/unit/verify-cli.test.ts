@@ -31,4 +31,16 @@ describe("verifier CLI fingerprint arguments", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("--bitcoin-check without --ots is refused", () => {
+    const run = runCli(["--bitcoin-check"]);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("--ots");
+  });
+
+  test("--bitcoin-esplora accepts only http and https", () => {
+    const run = runCli(["--ots", "/nonexistent/evidence.zip.ots", "--bitcoin-esplora", "ftp://x"]);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("ftp://x");
+  });
 });

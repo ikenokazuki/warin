@@ -2,7 +2,11 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { verifyAuditChain, type StoredAuditEvent } from "../../evidence/audit-chain.ts";
-import { SHA256_HEX, verifyEvidencePackageOffline } from "../../evidence/verifier.ts";
+import { bitcoinHeightsForLookup } from "../../evidence/bitcoin/anchor-check.ts";
+import { isBitcoinAnchorEnabled } from "../../evidence/bitcoin/anchor-store.ts";
+import { DEFAULT_BITCOIN_NETWORK, defaultHeaderCache, fetchHeaderAnswers } from "../../evidence/bitcoin/network.ts";
+import { MAX_OTS_PROOF_BYTES } from "../../evidence/bitcoin/ots.ts";
+import { SHA256_HEX, verifyEvidencePackageOffline, type BitcoinVerifyInput } from "../../evidence/verifier.ts";
 import { HttpError, requireSession } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
@@ -15,12 +19,37 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
         packageZipBase64: z.string().min(1),
         packageSha256: z.string().regex(SHA256_HEX).optional(),
         trustedSignerKeyFingerprints: z.array(z.string().regex(SHA256_HEX)).optional(),
+        otsProofBase64: z.string().min(1).optional(),
+        bitcoinLookup: z.boolean().optional(),
       })
       .parse(await c.req.json());
 
     const zipBytes = new Uint8Array(Buffer.from(body.packageZipBase64, "base64"));
     if (zipBytes.length > APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES) {
       throw new HttpError(413, "PACKAGE_TOO_LARGE", "Evidence package exceeds size limit");
+    }
+
+    const bitcoin: BitcoinVerifyInput = {};
+    if (body.otsProofBase64) {
+      const otsProof = new Uint8Array(Buffer.from(body.otsProofBase64, "base64"));
+      if (otsProof.length > MAX_OTS_PROOF_BYTES) {
+        throw new HttpError(413, "OTS_PROOF_TOO_LARGE", "OpenTimestamps proof exceeds size limit");
+      }
+      bitcoin.otsProof = otsProof;
+      if (body.bitcoinLookup) {
+        if (isBitcoinAnchorEnabled(services.db)) {
+          // Only block heights go out, to the fixed explorers; answers are cached for 24 hours.
+          const network = services.bitcoinNetwork ?? DEFAULT_BITCOIN_NETWORK;
+          bitcoin.headerAnswers = await fetchHeaderAnswers(
+            bitcoinHeightsForLookup(otsProof, 3),
+            network.explorers,
+            network,
+            defaultHeaderCache
+          );
+        } else {
+          bitcoin.notes = ["BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER"];
+        }
+      }
     }
 
     const report = await verifyEvidencePackageOffline(
@@ -30,7 +59,8 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
         ...(body.trustedSignerKeyFingerprints
           ? { trustedSignerKeyFingerprints: body.trustedSignerKeyFingerprints }
           : {}),
-      }
+      },
+      bitcoin
     );
     return c.json(report);
   });
