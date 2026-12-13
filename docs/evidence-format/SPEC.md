@@ -1,31 +1,27 @@
-# Evidence Package Public Format Specification (`jp-contract-evidence-v2`)
+# Evidence Package Public Format Specification (`jp-contract-evidence-v3`)
+
+Every signature in a v3 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`; verify v2 packages with the release that sealed them.
 
 ## 1. Archive Layout (ZIP)
 
 ```text
 evidence-contract-<id>.zip
-├── document.pdf                         # Final PAdES-B-B signed PDF
-├── document-frozen.pdf                  # Frozen PDF every signer's intent points at (before any signature)
+├── document.pdf                         # Final PDF: document-frozen.pdf + one incremental update drawing every consented stamp
+├── document-frozen.pdf                  # Frozen PDF every signer's intent points at
 ├── completion-certificate.pdf           # Human-readable Agreement Completion Certificate
 ├── completion-certificate.json          # RFC 8785 JCS canonical JSON certificate
-├── evidence.cbor                        # RFC 8949 Core Deterministic CBOR Evidence Manifest
-├── evidence.mldsa.sig                   # Raw FIPS 204 ML-DSA-65 signature over evidence.cbor
-├── evidence-public-key.bin              # Raw 1952-byte ML-DSA-65 public key
+├── evidence.cbor                        # RFC 8949 Core Deterministic CBOR Evidence Manifest (not signed)
 ├── signer-consents/
 │   └── 000001-<signer_id>/              # One directory per signer (sequence zero-padded to 6 digits)
-│       ├── intent.json                  # Signing intent v2, RFC 8785 JCS bytes exactly as signed
+│       ├── intent.json                  # Signing intent v3, RFC 8785 JCS bytes exactly as signed
 │       ├── stamps-config.json           # JCS of every stamp field at intent time (incl. rendered PNGs)
 │       ├── webauthn-client-data.json    # clientDataJSON bytes returned by the authenticator
 │       ├── webauthn-authenticator-data.bin
 │       ├── webauthn-signature.bin
 │       ├── webauthn-credential-public-key.cose
-│       └── webauthn-credential.json     # credentialId, AAGUID, backup flags, registration contract/time (hash in the manifest)
-├── stage-attestations/
-│   ├── 000001-<event_id>.cbor           # Deterministic CBOR Stage Attestation
-│   └── 000001-<event_id>.sig            # Raw ML-DSA-65 signature (context: jp-contract-stage-attestation-v1)
-├── signer-certificates/
-│   ├── ca.pem                           # Organization Local CA certificate
-│   └── signer.pem                       # PAdES Witness Signer certificate
+│       ├── webauthn-credential.json     # credentialId, AAGUID, backup flags, registration contract/time
+│       ├── mldsa65-public-key.bin       # Raw 1952-byte ML-DSA-65 public key derived from the passkey PRF
+│       └── mldsa65-signature.bin        # Raw 3309-byte FIPS 204 ML-DSA-65 signature over SHA-256(intent.json)
 ├── tsa/                                 # Present only when TSA was requested
 │   ├── request.tsq                      # DER RFC 3161 TimeStampReq
 │   ├── response.tsr                     # DER RFC 3161 TimeStampResp (if attached)
@@ -34,24 +30,31 @@ evidence-contract-<id>.zip
 └── verification-report.json             # Snapshot at sealing time
 ```
 
-## 2. Canonicalization & Cryptographic Rules
+## 2. Signer Keys
 
-- **Evidence Manifest (`evidence.cbor`)**: Encoded with RFC 8949 Core Deterministic CBOR (bytewise sorted map keys, definite lengths, integer-only monetary amounts). Signed with FIPS 204 `ML-DSA-65` using context `jp-contract-evidence-manifest-v1`.
-- **Stage Attestations**: Encoded with RFC 8949 Core Deterministic CBOR and signed with `ML-DSA-65` using context `jp-contract-stage-attestation-v1`.
-- **Completion Certificate (`completion-certificate.json`)**: Encoded with RFC 8785 JCS. Intentionally omits the final `evidence.cbor` hash to avoid circular dependencies.
-- **Salted TSA Commitment**: `SHA-256("jp-contract-evidence-core-commitment-v1:" || salt_32bytes || cbor(core_commitment))`. Never transmits PDF contents or PII to TSA.
-- **Signing intent (`intent.json`)**: RFC 8785 JCS of the object below. The WebAuthn challenge the signer's passkey answered is the 32 raw bytes of `SHA-256(intent.json)`, so the passkey signature covers the whole intent. Re-serializing the file (whitespace, key order) breaks verification by design.
+- **PRF input (salt)**: the constant `SHA-256("warin/pq-consent-key/v1")` (32 bytes), added by the browser; the server never sees it in its options and never receives the PRF output.
+- **Seed**: HKDF-SHA-256 with ikm = the 32-byte PRF output, empty salt, info `"warin ml-dsa-65 seed v1"`, length 32.
+- **Key pair**: `ml_dsa65.keygen(seed)` (`@noble/post-quantum`). A synced passkey yields the same key on every device.
+- **Signer key fingerprint**: `SHA-256(JCS({"mldsa65PublicKey": base64url(ML-DSA-65 public key), "passkeyPublicKey": base64url(COSE public key)}))`, lowercase hex. It pins both keys at once.
+- **ML-DSA-65 contexts**: `warin-signer-consent-v1` for consents, `warin-pq-enroll-v1` for the proof of possession at enrollment.
+
+## 3. Canonicalization & Cryptographic Rules
+
+- **Evidence Manifest (`evidence.cbor`)**: RFC 8949 Core Deterministic CBOR (bytewise sorted map keys, definite lengths, integer-only monetary amounts). It is not signed: its integrity comes from the ZIP SHA-256 kept outside the package and from the signers' own signatures.
+- **Completion Certificate (`completion-certificate.json`)**: RFC 8785 JCS. Intentionally omits the final `evidence.cbor` hash to avoid circular dependencies.
+- **Salted TSA Commitment**: `SHA-256("jp-contract-evidence-core-commitment-v1:" || salt_32bytes || cbor(core_commitment))`, where `core_commitment` is `{ commitment_version: 2, contract_id, document_version, final_pdf_sha256, frozen_pdf_sha256, signer_intent_sha256: [intent_sha256 of each signer, in signer order], audit_chain_root }`. Never transmits PDF contents or PII to the TSA.
+- **Signing intent (`intent.json`)**: RFC 8785 JCS of the object below. The WebAuthn challenge is the 32 raw bytes of `SHA-256(intent.json)`, and the ML-DSA-65 signature is over the same 32 bytes, so both signatures cover the whole intent. Re-serializing the file (whitespace, key order) breaks verification by design.
 
 ```json
 {
-  "protocol": "contract-sign-intent-v2",
+  "protocol": "contract-sign-intent-v3",
   "envelopeId": "<contract id>",
   "contractTitle": "<title>",
   "documentVersion": 1,
   "documentSha256": "<SHA-256 of document-frozen.pdf>",
   "stampsConfigSha256": "<SHA-256 of stamps-config.json>",
   "issuer": { "organizationName": "...", "userDisplayName": "...", "email": "...", "chat": { "service": "...", "id": "..." } },
-  "signer": { "signerId": "...", "sequence": 2, "displayName": "...", "organizationName": "...", "email": "...", "chat": null },
+  "signer": { "signerId": "...", "sequence": 2, "displayName": "...", "organizationName": "...", "email": "...", "chat": null, "keyFingerprint": "<signer key fingerprint>" },
   "otherSigners": [{ "sequence": 1, "displayName": "...", "organizationName": "...", "email": "...", "chat": null }],
   "counterpartyName": "...",
   "action": "APPROVE_AND_SIGN",
@@ -63,9 +66,12 @@ evidence-contract-<id>.zip
 
 `chat` is `null` when no chat contact was entered.
 
-## 3. Manifest Fields Added in v2
+## 4. Manifest Fields
 
+- `final_pdf`: `{ filename, size_bytes, sha256, sha384 }` of `document.pdf`.
 - `frozen_pdf`: `{ size_bytes, sha256 }` of `document-frozen.pdf`.
+- `audit_chain`: `{ root_hash, event_count }`.
+- `tsa`: `{ attached, provider_id, status, gen_time, token_sha256, commitment_version, commitment_salt_b64, message_imprint }`.
 - `signers[].consent` (one per signer):
 
 | Field | Meaning |
@@ -74,37 +80,45 @@ evidence-contract-<id>.zip
 | `intent_sha256` | `SHA-256(intent.json)` |
 | `stamps_config_sha256` | `SHA-256(stamps-config.json)` |
 | `credential_id` | WebAuthn credential ID (base64url) |
-| `credential_public_key_sha256` | `SHA-256` of the COSE public key bytes (the credential fingerprint) |
+| `credential_public_key_sha256` | `SHA-256` of the COSE public key bytes |
+| `mldsa65_public_key_sha256` | `SHA-256(mldsa65-public-key.bin)` |
+| `signer_key_fingerprint` | Signer key fingerprint of both public keys (section 2) |
 | `credential_record_sha256` | `SHA-256(webauthn-credential.json)` |
 | `rp_id`, `origin` | RP ID and origin the challenge was issued for |
 | `confirmed_at` | Server UTC time the intent was confirmed |
 | `registered_in_contract_id`, `registered_at` | Contract and time the passkey was registered |
 | `registered_after_reset` | A passkey of the same email was revoked by the issuer before this one was registered |
 
-A counterparty reuses one passkey per email within an organization, so the same `credential_public_key_sha256` appears in every package that person signed. Comparing packages shows that the same key signed each of them.
+A counterparty reuses one passkey per email within an organization, so the same `signer_key_fingerprint` appears in every package that person signed.
 
-## 4. Passkey Consent Verification
+## 5. Per-Signer Consent Verification
 
-For every signer listed in the manifest, the verifier checks the files under `signer-consents/<seq6>-<signer_id>/`. Any failure makes that signer `invalid`:
+For every signer listed in the manifest, the verifier checks the files under `signer-consents/<seq6>-<signer_id>/`. Any failure makes that signer `invalid`; when every check passes, the signer is `valid`:
 
-1. `SHA-256(intent.json)` equals `intent_sha256`, `SHA-256(webauthn-credential-public-key.cose)` equals `credential_public_key_sha256`, and `SHA-256(webauthn-credential.json)` equals `credential_record_sha256`.
+1. `SHA-256(intent.json)` equals `intent_sha256`; the COSE key, the ML-DSA-65 public key and `webauthn-credential.json` hash to `credential_public_key_sha256`, `mldsa65_public_key_sha256` and `credential_record_sha256`; the fingerprint computed from the two public keys equals `signer_key_fingerprint`.
 2. `clientDataJSON.type` is `webauthn.get`, its `challenge` (base64url-decoded) equals `SHA-256(intent.json)`, and its `origin` equals the manifest `origin`.
 3. The first 32 bytes of `authenticatorData` equal `SHA-256(rp_id)`, and the User Present and User Verified flags are set.
-4. The signature over `authenticatorData || SHA-256(clientDataJSON)` verifies with the COSE public key (ES256, RS256 or EdDSA).
-5. `intent.json` is byte-for-byte the RFC 8785 JCS form of its own content (no whitespace, no `\u` escapes JCS would not write, no duplicate keys), so every parser reads the same values. It has `protocol` `contract-sign-intent-v2`, `envelopeId` equal to the manifest `contract_id`, `documentVersion` equal to the manifest `document_version`, `rpId` equal to the manifest `rp_id`, `documentSha256` equal to `SHA-256(document-frozen.pdf)`, and `stampsConfigSha256` equal to `SHA-256(stamps-config.json)` and to the manifest value.
-6. `intent.json` `signer.signerId` and `signer.sequence` match the manifest signer, and every signer has a complete set of consent files.
+4. The passkey signature over `authenticatorData || SHA-256(clientDataJSON)` verifies with the COSE public key (ES256, RS256 or EdDSA).
+5. The ML-DSA-65 signature over `SHA-256(intent.json)` verifies with the ML-DSA-65 public key under context `warin-signer-consent-v1`. A consent without it is `invalid`.
+6. `intent.json` is byte-for-byte the RFC 8785 JCS form of its own content. It has `protocol` `contract-sign-intent-v3`, `envelopeId` equal to the manifest `contract_id`, `documentVersion` equal to the manifest `document_version`, `rpId` equal to the manifest `rp_id`, `documentSha256` equal to `SHA-256(document-frozen.pdf)`, `stampsConfigSha256` equal to `SHA-256(stamps-config.json)` and to the manifest value, and `signer.keyFingerprint` equal to the computed fingerprint.
+7. `signer.signerId` and `signer.sequence` match the manifest signer, and every signer has a complete set of consent files.
 
-When all checks pass, the signer is `valid` only if `credential_public_key_sha256` is in the caller's trust bundle (`trustedSignerCredentialFingerprints`). Otherwise it is `indeterminate`: the passkey signature is mathematically correct, but the link between the public key and the person has not been confirmed outside the operator's registration records.
+## 6. Whole-Package Checks
 
-`document-frozen.pdf` must also match `frozen_pdf` in the manifest; a mismatch makes the document check `invalid`.
+- **Document hash**: `document.pdf` matches `final_pdf` and `document-frozen.pdf` matches `frozen_pdf`.
+- **Final PDF rendering**: the verifier renders `document-frozen.pdf` again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte. Rendering is deterministic for the same input.
+- **Completion certificate**: the JSON and PDF match the manifest hashes.
+- **Audit chain**: every event links to the previous one and the last hash equals `audit_chain.root_hash`.
+- **TSA timestamp (optional)**: the token matches the salted commitment and chains to the pinned root (`DigiCert Trusted Root G4` bundled, or `trustedTsaRootPem`). It proves time, not who signed, so it is not a trust anchor.
 
-## 5. Trust Anchor & 3-State Verification Semantics
+## 7. External Anchor & 3-State Semantics
 
-The standalone verifier (`cli/verify.ts`) evaluates each check independently as:
-- `valid`: Cryptographically verified AND matched against an externally supplied Trust Bundle (`trustedPqcFingerprints` SHA-256 hex / CA PEMs / pinned TSA Root CA / `trustedSignerCredentialFingerprints`).
-- `invalid`: Hash mismatch, ByteRange gap, broken audit chain, failed cryptographic signature, or a passkey consent check above failing.
-- `indeterminate`: Mathematically consistent, but external Trust Bundle / revocation status / TSA token / credential fingerprint is absent or untrusted. Never reports `valid` when trust anchors are missing.
+Each check is reported as `valid`, `invalid` or `indeterminate`. The overall status is `valid` only when the external anchor is `valid`:
 
-The overall status takes `invalid` from the TSA timestamp and from passkey consents, but not their `indeterminate`; those are listed under unverified items instead. The in-app verification never places the operator's own stored passkey keys in the trust bundle.
+- **External anchor `valid`**: the caller gave the ZIP SHA-256 from the completion notice and it equals the SHA-256 of the ZIP being verified, or every signer's key fingerprint is in `trustedSignerKeyFingerprints`.
+- **External anchor `invalid`**: the given ZIP SHA-256 differs from the ZIP.
+- **External anchor `indeterminate`**: neither was given (or the input is a directory, which has no ZIP hash). The other checks are still reported item by item.
 
-Signer credential fingerprints can be passed in the trust bundle JSON or with `--signer-fingerprint <sha256-hex>` (repeatable). Every fingerprint must be the full 64-hex SHA-256; the CLI exits with status 2 on anything else instead of silently matching nothing. The web verifier and `POST /api/v1/verify/package` take the same values as `trustedSignerCredentialFingerprints` (and reject malformed ones with 400). The completion notice and the completion certificate show the full fingerprint. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`.
+Any `invalid` item makes the overall status `invalid`; otherwise an `indeterminate` external anchor makes it `indeterminate`. A TSA timestamp counts only when it is `invalid`. The in-app verification never trusts values stored in the operator's database.
+
+Inputs: the CLI takes `--package-sha256 <64 hex>` and `--signer-fingerprint <64 hex>` (repeatable), or the same values in a trust bundle JSON (`packageSha256`, `trustedSignerKeyFingerprints`, `trustedTsaRootPem`). Every value must be the full 64-hex SHA-256; the CLI exits with status 2 on anything else. The CLI exits with status 1 when the overall status is `invalid`, otherwise 0. The web verifier and `POST /api/v1/verify/package` take `packageSha256` and `trustedSignerKeyFingerprints` and reject malformed values with 400. The completion notice shows the full ZIP SHA-256 and every signer key fingerprint; the completion certificate shows the fingerprints.

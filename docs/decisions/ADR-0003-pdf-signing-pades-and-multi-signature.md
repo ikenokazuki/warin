@@ -1,5 +1,7 @@
 # ADR-0003: PAdES-B-B (`ETSI.CAdES.detached`) 署名と Incremental Update 複数署名
 
+> v0.3.0 で撤去した（運営者の鍵・署名専用プロセスを外したため、PDF への電子署名をやめ、最終 PDF は印影の 1 回の追記で作る）。現在の仕組みは [docs/ARCHITECTURE.md](../ARCHITECTURE.md)。以下は履歴として残す。
+
 - ステータス: Accepted（Step 0 PoC-2 で実証済み）
 - 日付: 2026-12-12
 
