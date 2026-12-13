@@ -22,7 +22,7 @@ v0.3.0 は DB のスキーマと証拠パッケージの形式（`jp-contract-ev
 2. コンテナを止め、旧版のデータディレクトリと旧版のイメージを残しておく（旧版の証拠パッケージは、旧版のタグの検証プログラムで検証する）。
 3. 新しいデータディレクトリを `./scripts/podman-init-data.sh <新しいデータディレクトリ> <secrets ディレクトリ>` で作る（`DATA_MWK` は旧版のものを使い続けてもよい）。
 4. Podman secret `contract-signing-kek` は使わなくなるので消す（`podman secret rm contract-signing-kek`）。Quadlet などの起動設定から、signing-kek の secret、`/run/ipc` の tmpfs、`SETUID` / `SETGID` の capability を外す。
-5. 新しいイメージで起動し、初期設定から始める。
+5. 新しいイメージで起動し、初期設定から始める。初期設定は最初にアクセスした人が行えるので、外から接続できる状態なら起動の直後に済ませる（または済ませるまで外からの接続を止める）。
 
 ## 4. HTTPS・Caddy・閉域網運用
 

@@ -519,7 +519,7 @@ export async function sealEvidencePackage(
   // Build verification-report.json snapshot
   const initialReport = {
     generatedAt: new Date().toISOString(),
-    softwareVersion: "0.2.1",
+    softwareVersion: "0.3.0",
     pdfSha256: manifest.final_pdf.sha256,
     auditChainValid: auditVerified.valid,
     tsaStatus: manifest.tsa.status,
