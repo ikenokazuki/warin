@@ -119,6 +119,31 @@ Each check is reported as `valid`, `invalid` or `indeterminate`. The overall sta
 - **External anchor `invalid`**: the given ZIP SHA-256 differs from the ZIP.
 - **External anchor `indeterminate`**: neither was given (or the input is a directory, which has no ZIP hash). The other checks are still reported item by item.
 
-Any `invalid` item makes the overall status `invalid`; otherwise an `indeterminate` external anchor makes it `indeterminate`. A TSA timestamp counts only when it is `invalid`. The in-app verification never trusts values stored in the operator's database.
+Any `invalid` item makes the overall status `invalid`; otherwise an `indeterminate` external anchor makes it `indeterminate`. A TSA timestamp and a Bitcoin record (section 8) count only when they are `invalid`. The in-app verification never trusts values stored in the operator's database.
 
 Inputs: the CLI takes `--package-sha256 <64 hex>` and `--signer-fingerprint <64 hex>` (repeatable), or the same values in a trust bundle JSON (`packageSha256`, `trustedSignerKeyFingerprints`, `trustedTsaRootPem`). Every value must be the full 64-hex SHA-256; the CLI exits with status 2 on anything else. The CLI exits with status 1 when the overall status is `invalid`, otherwise 0. The web verifier and `POST /api/v1/verify/package` take `packageSha256` and `trustedSignerKeyFingerprints` and reject malformed values with 400. The completion notice shows the full ZIP SHA-256 and every signer key fingerprint; the completion certificate shows the fingerprints.
+
+## 8. OpenTimestamps Proof (optional, beside the ZIP)
+
+When an administrator has turned Bitcoin anchoring on, the server records the sealed package in Bitcoin through OpenTimestamps. The proof is a separate file and is not inside the ZIP, so the ZIP and its SHA-256 stay exactly as sealed.
+
+- **What is recorded**: `SHA-256` of the ZIP bytes (the same value as the completion notice). Nothing else leaves the server.
+- **File name**: `<ZIP file name>.ots`, e.g. `evidence-contract-<id>.zip.ots` (download `GET /api/v1/contracts/:id/evidence.ots`; the bulk export puts it beside each ZIP and lists its SHA-256 in `manifest.json`).
+- **Format**: the standard OpenTimestamps detached proof, readable by the official client (`ots info`, `ots verify`, `ots upgrade`). Warin accepts only SHA-256 as the file hash. Limits: 65,536 bytes per proof, tree depth 256, 10,000 nodes, 4,096 bytes per operation argument or result.
+
+Verification steps:
+
+1. Parse the proof. The file hash must equal `SHA-256` of the ZIP; otherwise `invalid` with detail `ZIP_SHA256_MISMATCH`. An unreadable proof is `invalid` with an `OTS_*` detail.
+2. Collect every Bitcoin attestation (height `h`, value `m` reached by applying the operations from the digest).
+3. For each height, ask explorers for the block hash and the 80-byte header (`GET <api>/block-height/<h>` and `GET <api>/block/<hash>/header`, Esplora format). A header matches when the reversed double SHA-256 of the header equals the block hash and header bytes 36–68 equal `m` (internal byte order). The block time is header bytes 68–72 (unsigned 32-bit little-endian UNIX seconds).
+4. An attestation is `match` when every answering explorer matches, `mismatch` when every one mismatches, `conflict` when they disagree, `unchecked` when none answered.
+
+`checks.bitcoinAnchor.status` and `detail`:
+
+- `valid` / `MATCHED`: at least one attestation matched; `matched` names the lowest matching height, its block hash and block time.
+- `invalid` / `OTS_*`, `ZIP_SHA256_MISMATCH`, or `ALL_MISMATCH` (at least one attestation was checked, every checked one mismatched, none is left unchecked).
+- `indeterminate` / `NOT_PROVIDED` (no proof given), `PENDING_ONLY` (no Bitcoin attestation yet), `NOT_CHECKED` (no header answers), `PARTIALLY_CHECKED` (some mismatched, some unchecked), `CONFLICT` (explorers disagree), `ZIP_SHA256_UNKNOWN` (a directory was verified).
+
+The result also carries `lowestHeight`, `attestations` (per height and per explorer), `pendingCalendars`, `transaction` (the txid and the `OP_RETURN` value when the proof shows the Bitcoin transaction), `checkedWith`, `links` (explorer pages) and `notes`. Only `invalid` affects the overall status; a missing or unchecked proof never makes a package `invalid` or keeps it from `valid`.
+
+Inputs: the CLI takes `--ots <file>` (no network) and, to fetch headers, `--bitcoin-check` (mempool.space and Blockstream) or `--bitcoin-esplora <http(s) URL>` (repeatable); either without `--ots`, or a non-http(s) URL, exits with status 2. The CLI looks up at most 10 heights. `POST /api/v1/verify/package` takes `otsProofBase64` (413 `OTS_PROOF_TOO_LARGE` above 65,536 bytes) and `bitcoinLookup: true`; the server then asks its fixed explorers about at most 3 heights, and only when Bitcoin anchoring is turned on there (otherwise the note `BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER`).
