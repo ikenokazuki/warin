@@ -77,9 +77,15 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   app.use("*", securityHeadersMiddleware());
 
   app.onError((err, c) => {
-    const mapped = mapErrorToHttpStatus(err);
+    // A body that is not JSON (c.req.json() throws SyntaxError) is the client's error, not a logged 500.
+    const mapped =
+      err instanceof SyntaxError && c.req.method !== "GET"
+        ? { status: 400, code: "INVALID_JSON", message: "Request body is not valid JSON" }
+        : mapErrorToHttpStatus(err);
     if (mapped.status >= 500) {
-      console.error(`[app-server] ${c.req.method} ${c.req.path} failed (requestId=${c.get("requestId") ?? "unknown"}):`, err);
+      // Never log invite tokens (stored only as SHA-256); JSON-quote the path so it cannot forge log lines.
+      const path = JSON.stringify(c.req.path.replace(/^\/api\/v1\/sign\/[^/]+/, "/api/v1/sign/:token"));
+      console.error(`[app-server] ${c.req.method} ${path} failed (requestId=${c.get("requestId") ?? "unknown"}):`, err);
     }
     return c.json(
       {

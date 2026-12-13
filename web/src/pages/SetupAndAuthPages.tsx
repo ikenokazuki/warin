@@ -103,7 +103,7 @@ export function SetupPage() {
               required
             />
             <p id="setup-token-help" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              サーバーの起動ログに「setup token」として出ています（例: <code>podman logs japanese-contract</code>）。起動のたびに変わります。
+              サーバーの起動ログに「setup token」として出ています（例: <code>podman logs warin</code>。Quadlet で動かしているときは <code>journalctl --user -u japanese-contract</code>）。起動のたびに変わります。
             </p>
             <label>組織名</label>
             <input value={tenantName} onChange={(e) => setTenantName(e.target.value)} required />

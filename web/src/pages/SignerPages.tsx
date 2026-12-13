@@ -871,7 +871,7 @@ export function SignerCompletedPage() {
             <p className="mono" style={{ wordBreak: "break-all" }}>{fingerprint}</p>
             <CopyButton text={fingerprint} label="指紋をコピー" />
             <p style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              この値を控えておくと、あとで証拠パッケージがあなたの鍵で署名されたことを、自分で確かめられます（検証プログラムの <code>--signer-fingerprint</code>）。この画面を離れると、もう表示されません。
+              この値を自分で控えておくと、発行者から届く完了通知に頼らずに、証拠パッケージがあなたの鍵で署名されたことを確かめられます（検証プログラムの <code>--signer-fingerprint</code>）。
             </p>
           </section>
         )}

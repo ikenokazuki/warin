@@ -10,6 +10,15 @@ import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../web/src/lib/pq
 const BASE_URL = process.env["SMOKE_BASE_URL"] ?? "http://127.0.0.1:13000";
 const RP_ID = "127.0.0.1";
 const ORIGIN = BASE_URL;
+const CONTAINER = process.env["SMOKE_CONTAINER"] ?? "jc-prod-smoke";
+
+/** The one-time setup token the server prints to its startup log (stderr). */
+function readSetupToken(): string {
+  const logs = spawnSync("podman", ["logs", CONTAINER], { encoding: "utf8" });
+  const token = `${logs.stdout}${logs.stderr}`.match(/setup token[^:]*: ([A-Za-z0-9_-]{43})/)?.[1];
+  if (!token) throw new Error(`no setup token in the logs of ${CONTAINER}`);
+  return token;
+}
 
 async function waitForHealth(): Promise<void> {
   let lastErr = "";
@@ -63,6 +72,7 @@ if (phase === "full") {
       tenantName: "Smoke Test Corp",
       ownerDisplayName: "Smoke Owner",
       ownerEmailNormalized: "owner@smoke.local",
+      setupToken: readSetupToken(),
     }),
   });
   if (initRes.status !== 201) throw new Error(`setup/initialize failed: ${initRes.status}`);

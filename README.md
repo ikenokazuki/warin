@@ -81,7 +81,7 @@ podman run -d --name warin \
 
 > **補足**: コンテナは UID/GID 10001 の 1 プロセスで動き、capability を持ちません。データディレクトリは `scripts/podman-init-data.sh` が UID 10001 の持ち物にします。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
 
-> **初期設定**: 起動後の画面で行う初期設定（組織と最初の管理者の登録）には、サーバーの起動ログに出る使い捨てのトークンが要ります（例: `podman logs japanese-contract` の「setup token」の行）。トークンはメモリにだけあり、起動のたびに変わります。初期設定が済んだあとの起動では出ません。
+> **初期設定**: 起動後の画面で行う初期設定（組織と最初の管理者の登録）には、サーバーの起動ログに出る使い捨てのトークンが要ります（「setup token」の行。例: `podman logs warin`、Quadlet で動かしているときは `journalctl --user -u japanese-contract`）。トークンはメモリにだけあり、起動のたびに変わります。初期設定が済んだあとの起動では出ません。
 
 ### 3.4 v0.2.x からの更新
 

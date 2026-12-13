@@ -26,6 +26,61 @@ describe("server errors are logged", () => {
   });
 });
 
+describe("what the 500 log may contain", () => {
+  test("an invite token in the path is not written to the log, and the path cannot forge log lines", async () => {
+    const env = await createTestEnv("error-logging-token");
+    const logged: string[] = [];
+    const originalError = console.error;
+    const token = "INVITE-TOKEN-SECRET-0123456789";
+    try {
+      env.db.close();
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map((a) => (a instanceof Error ? a.message : String(a))).join(" "));
+      };
+      const res = await env.app.fetch(
+        new Request(`http://127.0.0.1/api/v1/sign/${token}%0A[app-server]%20forged`, {
+          headers: { Origin: "http://127.0.0.1" },
+        }),
+        { peerIp: "127.0.0.1" }
+      );
+      console.error = originalError;
+      expect(res.status).toBe(500);
+      expect(logged.length).toBeGreaterThan(0);
+      expect(logged.some((l) => l.includes(token))).toBe(false);
+      expect(logged.some((l) => l.includes("\n[app-server] forged"))).toBe(false);
+    } finally {
+      console.error = originalError;
+      rmSync(env.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a malformed JSON body is a 400, not a logged 500", async () => {
+    const env = await createTestEnv("error-logging-json");
+    const logged: string[] = [];
+    const originalError = console.error;
+    try {
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map(String).join(" "));
+      };
+      const res = await env.app.fetch(
+        new Request("http://127.0.0.1/api/v1/setup/initialize", {
+          method: "POST",
+          headers: { Origin: "http://127.0.0.1", "Content-Type": "application/json" },
+          body: "{bad",
+        }),
+        { peerIp: "127.0.0.1" }
+      );
+      console.error = originalError;
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("INVALID_JSON");
+      expect(logged).toEqual([]);
+    } finally {
+      console.error = originalError;
+      env.close();
+    }
+  });
+});
+
 describe("package verification is rate limited", () => {
   test("the 11th request within a minute from one address gets 429", async () => {
     const env = await createTestEnv("verify-rate-limit");
