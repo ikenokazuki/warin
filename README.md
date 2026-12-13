@@ -110,7 +110,7 @@ bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁
 
 DB やネットワークに接続せず、署名者ごとのパスキーと `ML-DSA-65` の署名・鍵の指紋・署名意思と確定 PDF の一致、最終 PDF の描き直しの一致、合意締結証明書、監査ハッシュチェーン、RFC 3161 TSA トークン（`DigiCert Trusted Root G4` 同梱）を検証し、`valid` / `invalid` / `indeterminate` を出力します。全体を `valid` にできるのは、完了通知の ZIP の SHA-256 が検証する ZIP と一致するか、全署名者の鍵の指紋を渡したときだけです。どちらも無ければ、中身の確認が全部通っても全体は `indeterminate` になります（項目ごとの結果は表示します）。違う SHA-256 を渡すと `invalid` です。値は SHA-256 の 64 文字で渡し、形式の違うものは受け付けません。画面の検証と `POST /api/v1/verify/package`（`packageSha256`・`trustedSignerKeyFingerprints`）でも同じように渡せます。終了コードは `invalid` のとき 1、それ以外は 0 です。
 
-`--ots` を付けると、Bitcoin への記録の証明がその ZIP のものかを確かめます（`checks.bitcoinAnchor`）。別の ZIP の証明や壊れた証明は全体を `invalid` にしますが、証明が無くても・照合できなくても全体の判定は変わりません。`--ots` だけならネットワークに接続しません。`--bitcoin-check`（既定の 2 つの explorer）か `--bitcoin-esplora <URL>`（自分で選んだ Esplora 形式の API、何度でも）を付けたときだけ、ブロックの番号を問い合わせてヘッダと照合します。
+`--ots` を付けると、Bitcoin への記録の証明がその ZIP のものかを確かめます（`checks.bitcoinAnchor`）。別の ZIP の証明や壊れた証明、照合したブロックがどれも証明と合わないとき（`ALL_MISMATCH`）は全体を `invalid` にしますが、証明が無くても・照合できなくても全体の判定は変わりません。`--ots` だけならネットワークに接続しません。`--bitcoin-check`（既定の 2 つの explorer）か `--bitcoin-esplora <URL>`（自分で選んだ Esplora 形式の API、何度でも）を付けたときだけ、ブロックの番号を問い合わせてヘッダと照合します。
 
 ---
 

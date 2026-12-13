@@ -112,6 +112,25 @@ describe("OpenTimestamps proof format", () => {
     expect(findBitcoinTransaction(f.timestamp)).toBeNull();
   });
 
+  test("the transaction shown is the one that leads to the asked height", () => {
+    const BITCOIN_TAG = fromHex("0588960d73d71901");
+    const bitcoinAtt = (height: number) => concat([0x00], BITCOIN_TAG, varbytes(varuint(height)));
+    const P = fromHex("01000000016a20");
+    const S = fromHex("00000000");
+    const branch = (nonce: number, height: number) =>
+      concat(appendOp([nonce]), SHA256, prependOp(P), appendOp(S), SHA256, SHA256, bitcoinAtt(height));
+    const f = parseOtsFile(fileWithTree(concat([0xff], branch(1, 900005), branch(2, 900000))));
+    const txOf = (nonce: number) => {
+      const c = sha256Bytes(concat(f.digest, [nonce]));
+      const txid = hex(Uint8Array.from(sha256Bytes(sha256Bytes(concat(P, c, S)))).reverse());
+      return { txid, opReturnHex: hex(c) };
+    };
+    expect(findBitcoinTransaction(f.timestamp)).toEqual(txOf(1));
+    expect(findBitcoinTransaction(f.timestamp, 900000)).toEqual(txOf(2));
+    expect(findBitcoinTransaction(f.timestamp, 900005)).toEqual(txOf(1));
+    expect(findBitcoinTransaction(f.timestamp, 900001)).toBeNull();
+  });
+
   test("merging the three raw calendar answers equals the pending fixture", () => {
     const digest = sha256Bytes(zip);
     const f = newPendingFile(digest);
@@ -175,6 +194,47 @@ describe("OpenTimestamps proof format", () => {
   test("a varuint that never ends is refused", () => {
     const bytes = concat(complete.slice(0, 31), new Array(10).fill(0x80), complete.slice(32));
     expectCode(() => parseOtsFile(bytes), "OTS_BAD_VARUINT");
+  });
+
+  test("a proof with thousands of distinct attestations at one node is read quickly", () => {
+    const parts: Uint8Array[] = [];
+    let size = HEADER_LENGTH;
+    let n = 0;
+    while (size + 26 < MAX_OTS_PROOF_BYTES) {
+      parts.push(concat([0xff], unknownAtt([n >> 8, n & 0xff])));
+      size += 13;
+      n++;
+    }
+    parts.push(unknownAtt([0xff, 0xff]));
+    const file = fileWithTree(concat(...parts));
+    expect(n).toBeGreaterThan(4000);
+    const started = performance.now();
+    const f = parseOtsFile(file);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(listAttestations(f.timestamp)).toHaveLength(n + 1);
+  });
+
+  test("a proof with thousands of sibling operations at one node is read quickly", () => {
+    const child = (i: number) => concat(appendOp([i >> 8, i & 0xff]), unknownAtt());
+    const parts: Uint8Array[] = [];
+    let size = HEADER_LENGTH;
+    let n = 0;
+    while (size + 31 < MAX_OTS_PROOF_BYTES) {
+      parts.push(concat([0xff], child(n)));
+      size += 16;
+      n++;
+    }
+    parts.push(child(0xffff));
+    const file = fileWithTree(concat(...parts));
+    expect(n).toBeGreaterThan(4000);
+    const started = performance.now();
+    const f = parseOtsFile(file);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(f.timestamp.ops).toHaveLength(n + 1);
+    const mergeStarted = performance.now();
+    mergeTimestamp(f.timestamp, parseOtsFile(file).timestamp);
+    expect(performance.now() - mergeStarted).toBeLessThan(1000);
+    expect(f.timestamp.ops).toHaveLength(n + 1);
   });
 
   test("unknown attestation is kept and skipped", () => {

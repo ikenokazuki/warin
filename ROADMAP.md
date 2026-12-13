@@ -55,7 +55,7 @@
 ## v0.4.0（Bitcoin への記録）
 - 任意（既定は無効・管理者の同意で有効）で、締結の完了時に証拠パッケージの ZIP の SHA-256 を OpenTimestamps の公開の calendar（3 か所）に送り、Bitcoin のブロックチェーンに記録する。送るのはハッシュだけで、サーバーはウォレットも鍵も持たない
 - 標準の `.ots` を ZIP の横に保管し、詳細画面・一括エクスポートで渡す。定期処理が待ちの証明を完成させ、2 つの explorer（mempool.space・Blockstream）から取り寄せたヘッダで照合する。詳細画面に状態・ブロックの番号と時刻（日本時間）・確認のリンクを出す
-- 検証用プログラム（`--ots`・`--bitcoin-check`・`--bitcoin-esplora`）・検証画面・`POST /api/v1/verify/package`（`otsProofBase64`・`bitcoinLookup`）で証明を確かめる。別の ZIP の証明や壊れた証明だけが全体を `invalid` にする
+- 検証用プログラム（`--ots`・`--bitcoin-check`・`--bitcoin-esplora`）・検証画面・`POST /api/v1/verify/package`（`otsProofBase64`・`bitcoinLookup`）で証明を確かめる。別の ZIP の証明・壊れた証明・照合したブロックがどれも証明と合わないとき（`ALL_MISMATCH`）だけが全体を `invalid` にする
 - `.ots` の読み書きは自前（依存は `@noble/hashes` だけ）。公式の道具（`ots`）と同じバイト列を出し、読み合える
 - 説明書 `docs/BITCOIN_TIMESTAMP.md`（ブロックチェーンと OpenTimestamps の仕組み、自分で確かめる方法）を足す
 

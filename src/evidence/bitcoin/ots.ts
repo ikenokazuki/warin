@@ -138,7 +138,7 @@ class Writer {
 }
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
-  return Buffer.compare(Buffer.from(a), Buffer.from(b));
+  return Buffer.compare(a, b);
 }
 
 function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -213,18 +213,28 @@ function readTimestamp(r: Reader, msg: Uint8Array, depth: number, counter: { nod
   if (depth > MAX_DEPTH) throw new OtsFormatError("OTS_TOO_DEEP");
   if (++counter.nodes > MAX_NODES) throw new OtsFormatError("OTS_TOO_MANY_NODES");
   const ts: OtsTimestamp = { msg, attestations: [], ops: [] };
+  const seenAttestations = new Set<string>();
+  const opsByKey = new Map<string, OtsTimestamp>();
 
   const readTagOrAttestation = (tag: number) => {
     if (tag === 0x00) {
       const att = readAttestation(r);
-      if (!ts.attestations.some((a) => compareAttestations(a, att) === 0)) ts.attestations.push(att);
+      const key = attestationKey(att);
+      if (!seenAttestations.has(key)) {
+        seenAttestations.add(key);
+        ts.attestations.push(att);
+      }
       return;
     }
     const op = readOp(r, tag);
     const next = readTimestamp(r, applyOp(op, msg), depth + 1, counter);
-    const existing = ts.ops.find((o) => compareOps(o.op, op) === 0);
-    if (existing) mergeTimestamp(existing.next, next);
-    else ts.ops.push({ op, next });
+    const key = opKey(op);
+    const existing = opsByKey.get(key);
+    if (existing) mergeTimestamp(existing, next);
+    else {
+      opsByKey.set(key, next);
+      ts.ops.push({ op, next });
+    }
   };
 
   let tag = r.byte();
@@ -243,6 +253,17 @@ function attestationTag(a: OtsAttestation): Uint8Array {
 }
 
 /** Same order as the reference implementation, so that serialized proofs are byte-identical. */
+// Keys equal exactly when compareAttestations / compareOps return 0, so lookups replace linear scans.
+function attestationKey(a: OtsAttestation): string {
+  if (a.kind === "pending") return `p:${a.uri}`;
+  if (a.kind === "bitcoin") return `b:${a.height}`;
+  return `u:${Buffer.from(a.tag).toString("hex")}:${Buffer.from(a.payload).toString("hex")}`;
+}
+
+function opKey(op: OtsOp): string {
+  return "arg" in op ? `${op.kind}:${Buffer.from(op.arg).toString("hex")}` : op.kind;
+}
+
 function compareAttestations(a: OtsAttestation, b: OtsAttestation): number {
   const byTag = compareBytes(attestationTag(a), attestationTag(b));
   if (byTag !== 0) return byTag;
@@ -340,13 +361,22 @@ export function newPendingFile(digest: Uint8Array): OtsFile {
 
 export function mergeTimestamp(into: OtsTimestamp, other: OtsTimestamp): void {
   if (!equalBytes(into.msg, other.msg)) throw new OtsFormatError("OTS_MERGE_MISMATCH");
+  const seenAttestations = new Set(into.attestations.map(attestationKey));
   for (const att of other.attestations) {
-    if (!into.attestations.some((a) => compareAttestations(a, att) === 0)) into.attestations.push(att);
+    const key = attestationKey(att);
+    if (seenAttestations.has(key)) continue;
+    seenAttestations.add(key);
+    into.attestations.push(att);
   }
+  const opsByKey = new Map(into.ops.map((o) => [opKey(o.op), o.next] as const));
   for (const { op, next } of other.ops) {
-    const existing = into.ops.find((o) => compareOps(o.op, op) === 0);
-    if (existing) mergeTimestamp(existing.next, next);
-    else into.ops.push({ op, next });
+    const key = opKey(op);
+    const existing = opsByKey.get(key);
+    if (existing) mergeTimestamp(existing, next);
+    else {
+      opsByKey.set(key, next);
+      into.ops.push({ op, next });
+    }
   }
 }
 
@@ -373,10 +403,13 @@ const OP_RETURN_PUSH32 = Buffer.from("6a20", "hex");
 /**
  * Finds the Bitcoin transaction in the proof: a 32-byte value C wrapped by one prepend and one append into M,
  * where the prepended bytes end with OP_RETURN PUSH32 and M is then hashed twice with SHA-256 (the txid).
+ * With height, only a transaction whose branch ends in a Bitcoin attestation at that height (one proof can hold several).
  * Display only: inclusion in the block is proved by the merkle root, not by this.
  */
-export function findBitcoinTransaction(ts: OtsTimestamp): { txid: string; opReturnHex: string } | null {
+export function findBitcoinTransaction(ts: OtsTimestamp, height?: number): { txid: string; opReturnHex: string } | null {
   const sha256Child = (node: OtsTimestamp) => node.ops.find((o) => o.op.kind === "sha256")?.next;
+  const reaches = (node: OtsTimestamp): boolean =>
+    node.attestations.some((a) => a.kind === "bitcoin" && a.height === height) || node.ops.some(({ next }) => reaches(next));
   const visit = (c: OtsTimestamp): { txid: string; opReturnHex: string } | null => {
     if (c.msg.length === 32) {
       for (const first of c.ops) {
@@ -388,7 +421,7 @@ export function findBitcoinTransaction(ts: OtsTimestamp): { txid: string; opRetu
           if (prefix.length < 2 || !equalBytes(prefix.slice(-2), OP_RETURN_PUSH32)) continue;
           const once = sha256Child(second.next);
           const twice = once ? sha256Child(once) : undefined;
-          if (!twice) continue;
+          if (!twice || (height !== undefined && !reaches(twice))) continue;
           return {
             txid: Buffer.from(twice.msg).reverse().toString("hex"),
             opReturnHex: Buffer.from(c.msg).toString("hex"),

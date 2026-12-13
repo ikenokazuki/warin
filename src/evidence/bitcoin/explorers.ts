@@ -75,12 +75,14 @@ export function checkHeader(
   headerHex: string,
   blockHashHex: string,
   merkleRoot: Uint8Array
-): { result: "match" | "mismatch"; blockTime?: string } {
-  if (!HEX160.test(headerHex) || !HEX64.test(blockHashHex) || merkleRoot.length !== 32) return { result: "mismatch" };
+): { result: "match" | "mismatch" | "error"; detail?: string; blockTime?: string } {
+  if (merkleRoot.length !== 32) return { result: "mismatch" };
+  // An answer that does not agree with itself says nothing about the proof: count it as that explorer's error.
+  if (!HEX160.test(headerHex) || !HEX64.test(blockHashHex)) return { result: "error", detail: "BAD_HEADER" };
   const header = Buffer.from(headerHex, "hex");
   const once = createHash("sha256").update(header).digest();
   const hash = Buffer.from(createHash("sha256").update(once).digest()).reverse().toString("hex");
-  if (hash !== blockHashHex.toLowerCase()) return { result: "mismatch" };
+  if (hash !== blockHashHex.toLowerCase()) return { result: "error", detail: "HEADER_HASH_MISMATCH" };
   if (!header.subarray(36, 68).equals(Buffer.from(merkleRoot))) return { result: "mismatch" };
   return { result: "match", blockTime: new Date(header.readUInt32LE(68) * 1000).toISOString() };
 }
