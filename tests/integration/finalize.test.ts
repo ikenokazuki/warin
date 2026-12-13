@@ -59,9 +59,21 @@ async function allSignedNotFinalized(env: TestEnv): Promise<FrozenContract> {
   const auths = [];
   for (const s of fc.signers) auths.push(await registerSignerPasskey(env, s.inviteToken));
   await consent(env.deps, fc.signers[0]!.inviteToken, auths[0]!);
-  const last = await consent(depsFailingWrites(env), fc.signers[1]!.inviteToken, auths[1]!);
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map((a) => (a instanceof Error ? a.message : String(a))).join(" "));
+  };
+  let last: Awaited<ReturnType<typeof consent>>;
+  try {
+    last = await consent(depsFailingWrites(env), fc.signers[1]!.inviteToken, auths[1]!);
+  } finally {
+    console.error = originalError;
+  }
   expect(last.contractCompleted).toBe(false);
-  expect(last.finalizeError).toContain("DISK_FULL");
+  // The signer gets a code only; the real reason goes to the server log with the contract id.
+  expect(last.finalizeError).toBe("FINALIZE_FAILED");
+  expect(logged.some((l) => l.includes("DISK_FULL") && l.includes(fc.contractId))).toBe(true);
   return fc;
 }
 
@@ -74,6 +86,27 @@ function packageCount(env: TestEnv, id: string): number {
 }
 
 describe("finalizing after every consent", () => {
+  test("the consent answer gives the signer their own key fingerprint", async () => {
+    const env = await createTestEnv("finalize-fingerprint");
+    try {
+      const fc = await createFrozenContract(env, { parties: [sato, suzuki] });
+      const token = fc.signers[0]!.inviteToken;
+      const auth = await registerSignerPasskey(env, token);
+      const intent = await createSigningIntentChallenge(env.deps, { inviteToken: token });
+      const res = await confirmSigningIntent(env.deps, {
+        inviteToken: token,
+        intentId: intent.intentId,
+        webauthnChallengeId: intent.webauthn.challengeId,
+        webauthnResponse: await auth.authenticate(intent.webauthn.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+        mldsa65SignatureB64: await pqConsentSignatureB64(auth, intent.canonicalIntentHash),
+      });
+      expect(res.signerKeyFingerprint).toMatch(/^[0-9a-f]{64}$/);
+      expect(res.signerKeyFingerprint).toBe(intent.intentPayload.signer.keyFingerprint);
+    } finally {
+      env.close();
+    }
+  });
+
   test("signers can consent in any order and the last consent completes", async () => {
     const env = await createTestEnv("finalize-order");
     try {

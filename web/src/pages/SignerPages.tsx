@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import { Link, useLoaderData, useNavigate, useParams } from "react-router";
+import { Link, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
+import { CopyButton } from "./ContractPages.tsx";
 import { PdfDocumentPreview } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
 import {
@@ -699,7 +700,12 @@ export function SignerAuthenticatePage() {
         throw new Error("登録したパスキーとは別のパスキーで認証しました。このメールアドレスで登録したパスキーで、もう一度お試しください。");
       }
       const mldsa65Signature = signPqConsent(secretKey, intent.canonicalIntentHash);
-      const done = await apiFetch<{ contractCompleted: boolean; finalPdfSha256?: string; finalizeError?: string }>(
+      const done = await apiFetch<{
+        contractCompleted: boolean;
+        finalPdfSha256?: string;
+        finalizeError?: string;
+        signerKeyFingerprint: string;
+      }>(
         `/sign/${token}/intent/confirm`,
         {
           method: "POST",
@@ -714,7 +720,10 @@ export function SignerAuthenticatePage() {
       const q = new URLSearchParams({ done: done.contractCompleted ? "1" : "0", contractId: info.contractId });
       if (done.contractCompleted && done.finalPdfSha256) q.set("sha", done.finalPdfSha256);
       if (done.finalizeError) q.set("finalize", "failed");
-      navigate(`/sign/${token}/completed?${q.toString()}`);
+      // Router state, not the URL: a crafted link cannot show the signer a fake fingerprint to keep.
+      navigate(`/sign/${token}/completed?${q.toString()}`, {
+        state: { signerKeyFingerprint: done.signerKeyFingerprint },
+      });
     } catch (e2) {
       // A used or expired challenge cannot be retried; prepare a fresh intent.
       setIntent(null);
@@ -823,6 +832,8 @@ export function SignerCompletedPage() {
   const allDone = params.get("done") === "1";
   const finalizeFailed = params.get("finalize") === "failed";
   const contractId = params.get("contractId") ?? "";
+  const stateFp = (useLocation().state as { signerKeyFingerprint?: unknown } | null)?.signerKeyFingerprint;
+  const fingerprint = typeof stateFp === "string" && /^[0-9a-f]{64}$/.test(stateFp) ? stateFp : null;
   const [isOperatorSession, setIsOperatorSession] = useState(false);
 
   useEffect(() => {
@@ -853,6 +864,17 @@ export function SignerCompletedPage() {
               ? "全署名者の締結が完了しました。発行者から完成 PDF と完了通知（証拠パッケージの SHA-256 を記載）が届きます。記録として保存してください。"
               : "あなたの署名が記録されました。相手方・残りの署名者へ招待リンクを共有すると、全当事者による締結が完了します。"}
         </div>
+
+        {fingerprint && (
+          <section aria-labelledby="signer-fp-heading" style={{ marginTop: 14 }}>
+            <h3 id="signer-fp-heading" style={{ fontSize: 15 }}>あなたの鍵の指紋（SHA-256）</h3>
+            <p className="mono" style={{ wordBreak: "break-all" }}>{fingerprint}</p>
+            <CopyButton text={fingerprint} label="指紋をコピー" />
+            <p style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              この値を控えておくと、あとで証拠パッケージがあなたの鍵で署名されたことを、自分で確かめられます（検証プログラムの <code>--signer-fingerprint</code>）。この画面を離れると、もう表示されません。
+            </p>
+          </section>
+        )}
 
         {isOperatorSession && (
           <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap" }}>

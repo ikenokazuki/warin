@@ -770,7 +770,7 @@ export function ContractEditorPage() {
 }
 
 /** Copies text and reports the outcome in a live region (also shown visibly). */
-function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({ text, label }: { text: string; label: string }) {
   const [status, setStatus] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copy = async () => {

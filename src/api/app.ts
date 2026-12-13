@@ -78,6 +78,9 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
 
   app.onError((err, c) => {
     const mapped = mapErrorToHttpStatus(err);
+    if (mapped.status >= 500) {
+      console.error(`[app-server] ${c.req.method} ${c.req.path} failed (requestId=${c.get("requestId") ?? "unknown"}):`, err);
+    }
     return c.json(
       {
         error: mapped.code,
@@ -102,9 +105,15 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   // Rate limiting on auth and public signing endpoints
   const authLimiter = new SlidingWindowRateLimiter(30, 60_000);
   const signLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  // Package verification is public and CPU-heavy.
+  const verifyLimiter = new SlidingWindowRateLimiter(10, 60_000);
   app.use(
     "/api/v1/auth/*",
     rateLimitMiddleware(authLimiter, (c) => `auth:${c.get("clientIp")}`)
+  );
+  app.use(
+    "/api/v1/verify/*",
+    rateLimitMiddleware(verifyLimiter, (c) => `verify:${c.get("clientIp")}`)
   );
   app.use(
     "/api/v1/sign/*",

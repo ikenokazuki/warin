@@ -1240,8 +1240,10 @@ export async function confirmSigningIntent(
   confirmedAt: string;
   contractCompleted: boolean;
   finalPdfSha256?: string;
-  /** Set when the consent was stored but finalizing the contract failed; the issuer can retry it. */
-  finalizeError?: string;
+  /** The signer's own key fingerprint, for them to keep as an external anchor (--signer-fingerprint). */
+  signerKeyFingerprint: string;
+  /** "FINALIZE_FAILED" when the consent was stored but finalizing failed (reason in the server log); the issuer can retry. */
+  finalizeError?: "FINALIZE_FAILED";
 }> {
   const nowMs = opts.nowMs ?? Date.now();
   const invite = lookupActiveInvite(deps.db, opts.inviteToken, nowMs);
@@ -1399,14 +1401,17 @@ export async function confirmSigningIntent(
       intentId: intentRow.id,
       confirmedAt,
       contractCompleted: fin.completed,
+      signerKeyFingerprint: keyFingerprint,
       ...(fin.finalPdfSha256 ? { finalPdfSha256: fin.finalPdfSha256 } : {}),
     };
   } catch (err) {
+    console.error(`[finalize] contract ${invite.contractId} failed after a consent:`, err);
     return {
       intentId: intentRow.id,
       confirmedAt,
       contractCompleted: false,
-      finalizeError: err instanceof Error ? err.message : String(err),
+      signerKeyFingerprint: keyFingerprint,
+      finalizeError: "FINALIZE_FAILED",
     };
   }
 }
