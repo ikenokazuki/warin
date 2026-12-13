@@ -326,15 +326,8 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
       }),
     });
     expect(confirmRes.status).toBe(200);
-
-    const completeRes = (await (
-      await fetch(`${baseUrl}/api/v1/sign/${token}/complete`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: expectedOrigin },
-        body: JSON.stringify({ intentId: intentReq.intentId }),
-      })
-    ).json()) as { contractCompleted: boolean };
-    expect(completeRes.contractCompleted).toBe(true);
+    // The consent is the signature: the only signer's consent completes the contract.
+    expect(((await confirmRes.json()) as { contractCompleted: boolean }).contractCompleted).toBe(true);
 
     // 8. Completion certificate (JSON & PDF), reissue, Evidence download, /verify/package
     const certJsonRes = await fetch(

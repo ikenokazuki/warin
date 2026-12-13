@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { uuidv7 } from "../crypto/hashing.ts";
-import { pemToDer } from "../pdf/signing/pades.ts";
 
 const webcrypto = globalThis.crypto;
 pkijs.setEngine(
@@ -29,11 +28,19 @@ export function loadDefaultTsaRootPem(): string {
   return readFileSync(DIGICERT_TRUST_ANCHOR_PATH, "utf8");
 }
 
+function pemToDer(pem: string): Uint8Array {
+  const b64 = pem
+    .replace(/-----BEGIN [^-]+-----/g, "")
+    .replace(/-----END [^-]+-----/g, "")
+    .replace(/\s+/g, "");
+  return new Uint8Array(Buffer.from(b64, "base64"));
+}
+
 export interface CoreCommitmentInput {
   contractId: string;
   documentVersion: number;
   finalPdfSha256: string;
-  padesSignaturesSha256: string[];
+  frozenPdfSha256: string;
   stageAttestationHashes: string[];
   auditChainRoot: string;
 }
@@ -46,18 +53,18 @@ export function buildSaltedCoreCommitment(
   input: CoreCommitmentInput,
   existingSalt?: Uint8Array
 ): {
-  commitmentVersion: 1;
+  commitmentVersion: 2;
   salt: Uint8Array;
   preimageBytes: Uint8Array;
   messageImprint: Uint8Array;
 } {
   const salt = existingSalt ?? new Uint8Array(crypto.randomBytes(32));
   const coreBytes = encodeCanonicalCbor({
-    commitment_version: 1,
+    commitment_version: 2,
     contract_id: input.contractId,
     document_version: input.documentVersion,
     final_pdf_sha256: input.finalPdfSha256,
-    pades_signatures_sha256: input.padesSignaturesSha256,
+    frozen_pdf_sha256: input.frozenPdfSha256,
     stage_attestation_hashes: input.stageAttestationHashes,
     audit_chain_root: input.auditChainRoot,
   });
@@ -74,7 +81,7 @@ export function buildSaltedCoreCommitment(
   );
 
   return {
-    commitmentVersion: 1,
+    commitmentVersion: 2,
     salt,
     preimageBytes,
     messageImprint,

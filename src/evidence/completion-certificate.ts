@@ -33,7 +33,6 @@ export interface CompletionCertificateParty {
   agreedServerRecordedAt: string;
   serverSignedAt: string;
   intentEventId: string;
-  signatureOperationId: string;
 }
 
 /**
@@ -58,13 +57,6 @@ export interface CompletionCertificatePayload {
     finalPdfSha256: string;
   };
   parties: CompletionCertificateParty[];
-  padesSignatures: Array<{
-    signatureOperationId: string;
-    algorithm: string;
-    certificateFingerprint: string;
-    pdfRevision: number;
-    validationStatus: string;
-  }>;
   stageAttestationHashes: string[];
   auditChain: {
     rootHash: string;
@@ -182,17 +174,11 @@ async function renderCertificatePdf(payload: CompletionCertificatePayload): Prom
       `   同意の署名（パスキーと耐量子の鍵）: ${p.signerKeyFingerprint ? `あり（鍵の指紋 ${p.signerKeyFingerprint}）` : "なし"}`,
       8.5
     );
-    writeLine(`   Intent Event: ${p.intentEventId} | Op: ${p.signatureOperationId}`, 8);
+    writeLine(`   Intent Event: ${p.intentEventId}`, 8);
   }
   y -= 6;
 
   writeLine("Cryptographic & Audit Evidence:", 11, true);
-  for (const sig of payload.padesSignatures) {
-    writeLine(
-      `PAdES Rev#${sig.pdfRevision} (${sig.algorithm}) Cert FP: ${sig.certificateFingerprint}`,
-      8.5
-    );
-  }
   writeLine(
     `PQC Key: ${payload.pqcVerificationInfo.algorithm} keyId=${payload.pqcVerificationInfo.keyId} v${payload.pqcVerificationInfo.keyVersion}`,
     8.5
@@ -356,45 +342,28 @@ export async function issueCompletionCertificate(
     original_filename: string;
   };
 
-  const pdfSigs = db
+  const finalDoc = db
     .query(
-      "SELECT * FROM pdf_signatures WHERE contract_id = ?1 AND document_version = ?2 ORDER BY pdf_revision ASC"
+      "SELECT final_storage_key, final_wrapped_dek_json, final_pdf_sha256 FROM contract_documents WHERE contract_id = ?1 AND version = ?2"
     )
-    .all(opts.contractId, contract.current_version) as Array<{
-    contract_signer_id: string | null;
-    signature_operation_id: string;
-    algorithm: string;
-    certificate_fingerprint: string;
-    pdf_revision: number;
-    signed_pdf_sha256: string;
-    validation_status: string;
-    created_at: string;
-  }>;
-
-  if (pdfSigs.length === 0) throw new Error("NO_PDF_SIGNATURES_FOUND");
-  const finalPdfSig = pdfSigs[pdfSigs.length - 1]!;
+    .get(opts.contractId, contract.current_version) as {
+    final_storage_key: string | null;
+    final_wrapped_dek_json: string | null;
+    final_pdf_sha256: string | null;
+  } | null;
+  if (!finalDoc?.final_storage_key || !finalDoc.final_wrapped_dek_json || !finalDoc.final_pdf_sha256) {
+    throw new Error("FINAL_PDF_NOT_FOUND");
+  }
   const finalPdfBlob = blobStore.getBlob(
-    (
-      db
-        .query(
-          "SELECT signed_pdf_storage_key FROM pdf_signatures WHERE signature_operation_id = ?1"
-        )
-        .get(finalPdfSig.signature_operation_id) as { signed_pdf_storage_key: string }
-    ).signed_pdf_storage_key,
-    (
-      db
-        .query(
-          "SELECT signed_pdf_wrapped_dek_json FROM pdf_signatures WHERE signature_operation_id = ?1"
-        )
-        .get(finalPdfSig.signature_operation_id) as { signed_pdf_wrapped_dek_json: string }
-    ).signed_pdf_wrapped_dek_json,
+    finalDoc.final_storage_key,
+    finalDoc.final_wrapped_dek_json,
     {
       tenantId: contract.tenant_id,
       objectId: opts.contractId,
       version: contract.current_version,
       contentType: "application/pdf",
     },
-    finalPdfSig.signed_pdf_sha256
+    finalDoc.final_pdf_sha256
   );
 
   const stageAtts = db
@@ -445,8 +414,6 @@ export async function issueCompletionCertificate(
       mldsa65_public_key: Uint8Array | null;
     } | null;
 
-    const sigOp = pdfSigs.find((p) => p.contract_signer_id === s.id) ?? finalPdfSig;
-
     return {
       signerId: s.id,
       sequence: s.sequence,
@@ -469,9 +436,8 @@ export async function issueCompletionCertificate(
           ? signerKeyFingerprint(new Uint8Array(intent.public_key), new Uint8Array(intent.mldsa65_public_key))
           : "",
       agreedServerRecordedAt: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
-      serverSignedAt: sigOp.created_at,
+      serverSignedAt: s.signed_at ?? intent?.confirmed_at ?? "",
       intentEventId: intent?.id ?? "",
-      signatureOperationId: sigOp.signature_operation_id,
     };
   });
 
@@ -499,16 +465,9 @@ export async function issueCompletionCertificate(
       documentVersion: contract.current_version,
       finalPdfFilename: docRow.original_filename,
       finalPdfSizeBytes: finalPdfBlob.length,
-      finalPdfSha256: finalPdfSig.signed_pdf_sha256,
+      finalPdfSha256: finalDoc.final_pdf_sha256,
     },
     parties,
-    padesSignatures: pdfSigs.map((p) => ({
-      signatureOperationId: p.signature_operation_id,
-      algorithm: p.algorithm,
-      certificateFingerprint: p.certificate_fingerprint,
-      pdfRevision: p.pdf_revision,
-      validationStatus: p.validation_status,
-    })),
     stageAttestationHashes: stageAtts.map((a) => a.payload_sha256),
     auditChain: {
       rootHash: auditSummary.root_hash,
@@ -572,7 +531,7 @@ export async function issueCompletionCertificate(
     opts.evidencePackageId ?? null,
     certVersion,
     contract.current_version,
-    finalPdfSig.signed_pdf_sha256,
+    finalDoc.final_pdf_sha256,
     jsonBlob.storageKey,
     jsonBlob.wrappedDekJson,
     pdfBlob.storageKey,
@@ -595,7 +554,7 @@ export async function issueCompletionCertificate(
     objectType: "completion_certificate",
     objectId: certId,
     documentVersion: contract.current_version,
-    documentSha256: finalPdfSig.signed_pdf_sha256,
+    documentSha256: finalDoc.final_pdf_sha256,
     metadata: {
       certificateVersion: certVersion,
       supersedesCertificateId: opts.supersedesCertificateId ?? null,

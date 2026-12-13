@@ -4,10 +4,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PDFDict, PDFDocument, PDFName, StandardFonts } from "pdf-lib";
+import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import {
   addContractSigner,
-  completeSignerSignature,
   confirmSigningIntent,
   createDraftContract,
   createInviteSignerWebAuthnRegOptions,
@@ -22,10 +21,6 @@ import {
 } from "../../src/contracts/workflow.ts";
 import { issueSignatureInvite } from "../../src/auth/invitations.ts";
 import { openDatabase } from "../../src/db/database.ts";
-import { loadJapanesePdfFont } from "../../src/pdf/font.ts";
-import { renderPreparedContractPdf } from "../../src/pdf/render.ts";
-import { validatePdfSignaturesOffline } from "../../src/pdf/signing/validation.ts";
-import { derToPem } from "../../src/pdf/signing/pades.ts";
 import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
@@ -33,118 +28,7 @@ import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
-describe("Unit: Bundled Japanese TTF Font in Stamps & Completion Certificates", () => {
-  test("Bundled BIZUDGothic-Regular.ttf embeds cleanly for stamps and survives PAdES signing", async () => {
-    const srcDoc = await PDFDocument.create();
-    const fontMeta = await loadJapanesePdfFont(srcDoc);
-    expect(fontMeta.supportsUnicode).toBe(true);
-    expect(fontMeta.fontPath).toContain("BIZUDGothic-Regular.ttf");
-
-    const baseFont = await srcDoc.embedFont(StandardFonts.Helvetica);
-    const page = srcDoc.addPage([595.28, 841.89]);
-    page.drawText("Font Embed Test PDF", { x: 40, y: 780, size: 14, font: baseFont });
-    const sourcePdfBytes = new Uint8Array(await srcDoc.save());
-
-    const preparedPdf = await renderPreparedContractPdf({
-      sourcePdfBytes,
-      stampFields: [
-        {
-          fieldId: "jp-stamp-1",
-          pageIndex: 0,
-          fieldType: "company_round",
-          signerId: "s1",
-          xNorm: 0.7,
-          yNorm: 0.7,
-          widthNorm: 0.14,
-          heightNorm: 0.1,
-          rotationDeg: 0,
-          appearanceConfig: { label: "株式会社日本", colorHex: "#c82828" },
-        },
-        {
-          fieldId: "jp-stamp-2",
-          pageIndex: 0,
-          fieldType: "text",
-          signerId: "s1",
-          xNorm: 0.15,
-          yNorm: 0.65,
-          widthNorm: 0.35,
-          heightNorm: 0.05,
-          rotationDeg: 0,
-          appearanceConfig: { textValue: "佐藤一郎" },
-        },
-      ],
-      firstSignatureMeta: {
-        reason: "Japanese font test",
-        location: "Japan",
-        contactInfo: "test@example.jp",
-        signerName: "Self-Hosted Witness Signer",
-        signingTime: new Date(),
-      },
-    });
-
-    const pdfLatin1 = preparedPdf.toString("latin1");
-    expect(pdfLatin1).toContain("BIZUDGothic");
-
-    // Verify PAdES signing & offline validation work seamlessly with embedded subset font
-    const dir = mkdtempSync(join(tmpdir(), "jp-font-test-"));
-    try {
-      const signingKek = new Uint8Array(crypto.randomBytes(32));
-      const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
-      await keyProvider.ensureInitialized("Font Test Authority");
-      const core = new SignerWorkerCore(keyProvider, new WorkerJournal(join(dir, "ops.journal")));
-      const client = new DirectWorkerSignerClient(core);
-      const padesMat = keyProvider.getActivePadesMaterial();
-
-      const res = await client.send({
-        op: "sign-pades",
-        protocolVersion: 1,
-        operationId: "op-font-1",
-        requestNonce: "nonce-font-test-0001",
-        contractId: "c-font",
-        documentVersion: 1,
-        documentSha256: crypto.createHash("sha256").update(preparedPdf).digest("hex"),
-        signerId: "s1",
-        action: "APPROVE_AND_SIGN",
-        intentEventId: "int-font-1",
-        keyId: padesMat.keyId,
-        keyVersion: padesMat.keyVersion,
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        payloadLength: preparedPdf.length,
-        payloadBase64: preparedPdf.toString("base64"),
-        signatureMeta: {
-          fieldName: "Signature1",
-          reason: "Test",
-          location: "Japan",
-          contactInfo: "test@example.jp",
-          signerName: "Witness",
-          signingTimeIso: new Date().toISOString(),
-          hasExistingSignatures: false,
-        },
-      });
-      expect(res.ok).toBe(true);
-      if (res.ok && res.op === "sign-pades") {
-        const signedBytes = new Uint8Array(Buffer.from(res.signedPdfBase64, "base64"));
-        const caPem = derToPem(padesMat.caCertDer, "CERTIFICATE");
-        const val = await validatePdfSignaturesOffline(signedBytes, [caPem]);
-        expect(val.overallCryptographicValid).toBe(true);
-        expect(val.signatures[0]?.certificateTrustStatus).toBe("trusted");
-
-        // Optional pdftotext check if installed in PATH
-        const whichRes = spawnSync("which", ["pdftotext"], { encoding: "utf8" });
-        if (whichRes.status === 0) {
-          const outPdf = join(dir, "signed.pdf");
-          writeFileSync(outPdf, signedBytes);
-          const txt = spawnSync("pdftotext", [outPdf, "-"], { encoding: "utf8" });
-          expect(txt.status).toBe(0);
-          expect(txt.stdout).toContain("佐藤一郎");
-          expect(txt.stdout).not.toContain("????");
-        }
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
+describe("Unit: Bundled Japanese TTF Font in Completion Certificates", () => {
   test("Completion Certificate PDF embeds BIZUDGothic without ??? fallback", async () => {
     const dir = mkdtempSync(join(tmpdir(), "jp-cert-font-"));
     try {
@@ -237,7 +121,6 @@ describe("Unit: Bundled Japanese TTF Font in Stamps & Completion Certificates", 
         ),
         mldsa65SignatureB64: await pqConsentSignatureB64(auth, intent.canonicalIntentHash),
       });
-      await completeSignerSignature(deps, { inviteToken: inv.rawToken, intentId: intent.intentId });
 
       const certRow = db
         .query("SELECT * FROM agreement_completion_certificates WHERE contract_id = ?1")

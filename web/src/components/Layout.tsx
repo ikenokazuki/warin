@@ -40,7 +40,7 @@ export function AppLayout() {
         <hr style={{ border: 0, borderTop: "1px solid var(--border)", marginBottom: 12 }} />
         <div>
           本ソフトウェアは電子署名法第3条の推定効や電子帳簿保存法への法的適合を単独で保証するものではありません。
-          DigiCert TSA（利用同意時のみ有効）は補助的なRFC 3161時刻証明であり、日本の総務大臣認定タイムスタンプではありません。PAdES従来署名とML-DSA証跡署名は独立して検証されます。
+          DigiCert TSA（利用同意時のみ有効）は補助的なRFC 3161時刻証明であり、日本の総務大臣認定タイムスタンプではありません。
         </div>
       </footer>
     </div>

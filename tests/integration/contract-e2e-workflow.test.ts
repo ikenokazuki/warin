@@ -17,7 +17,6 @@ import {
 } from "../../src/backup/backup-service.ts";
 import {
   addContractSigner,
-  completeSignerSignature,
   confirmSigningIntent,
   createDraftContract,
   createInviteSignerWebAuthnRegOptions,
@@ -225,7 +224,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       });
       await enrollSignerPqKey(deps, inv1.rawToken, auth1);
       const intent1 = await createSigningIntentChallenge(deps, { inviteToken: inv1.rawToken });
-      await confirmSigningIntent(deps, {
+      const res1 = await confirmSigningIntent(deps, {
         inviteToken: inv1.rawToken,
         intentId: intent1.intentId,
         webauthnChallengeId: intent1.webauthn!.challengeId,
@@ -235,10 +234,6 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
           rpId
         ),
         mldsa65SignatureB64: await pqConsentSignatureB64(auth1, intent1.canonicalIntentHash),
-      });
-      const res1 = await completeSignerSignature(deps, {
-        inviteToken: inv1.rawToken,
-        intentId: intent1.intentId,
       });
       expect(res1.contractCompleted).toBe(false);
 
@@ -259,7 +254,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       });
       await enrollSignerPqKey(deps, inv2.rawToken, auth2);
       const intent2 = await createSigningIntentChallenge(deps, { inviteToken: inv2.rawToken });
-      await confirmSigningIntent(deps, {
+      const res2 = await confirmSigningIntent(deps, {
         inviteToken: inv2.rawToken,
         intentId: intent2.intentId,
         webauthnChallengeId: intent2.webauthn!.challengeId,
@@ -270,12 +265,8 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         ),
         mldsa65SignatureB64: await pqConsentSignatureB64(auth2, intent2.canonicalIntentHash),
       });
-      const res2 = await completeSignerSignature(deps, {
-        inviteToken: inv2.rawToken,
-        intentId: intent2.intentId,
-      });
       expect(res2.contractCompleted).toBe(true);
-      expect(res2.evidencePackageId).toBeDefined();
+      expect(res2.finalPdfSha256).toHaveLength(64);
 
       // Signed contract cannot be edited or have PDF uploaded
       expect(() =>
@@ -291,8 +282,9 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
 
       // 5. Retrieve Evidence Package & verify with Trust Bundle AND without Trust Bundle
       const pkgRow = db
-        .query("SELECT * FROM evidence_packages WHERE id = ?1")
-        .get(res2.evidencePackageId!) as {
+        .query("SELECT * FROM evidence_packages WHERE contract_id = ?1")
+        .get(contractId) as {
+        id: string;
         package_storage_key: string;
         package_wrapped_dek_json: string;
         pqc_key_id: string;
@@ -303,7 +295,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         pkgRow.package_wrapped_dek_json,
         {
           tenantId,
-          objectId: res2.evidencePackageId!,
+          objectId: pkgRow.id,
           version: 1,
           contentType: "application/zip",
         }
@@ -318,9 +310,8 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         { trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint] }
       );
       expect(verifiedValid.overallStatus).toBe("valid");
-      expect(verifiedValid.checks.padesSignatures.signatureCount).toBe(2);
-      expect(verifiedValid.checks.padesSignatures.status).toBe("valid");
-      expect(verifiedValid.checks.stageAttestations.verifiedCount).toBeGreaterThanOrEqual(7);
+      expect(verifiedValid.checks.finalPdfRendering.status).toBe("valid");
+      expect(verifiedValid.checks.stageAttestations.verifiedCount).toBeGreaterThanOrEqual(6);
       expect(verifiedValid.checks.auditChain.status).toBe("valid");
 
       // Without Trust Bundle -> indeterminate (never claims valid!)
@@ -345,21 +336,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       const cliReport = JSON.parse(cliRun.stdout) as { overallStatus: string };
       expect(cliReport.overallStatus).toBe("valid");
 
-      // Independent Poppler pdfsig validation on extracted document.pdf
       const extracted = unzipSync(pkgZip);
-      const extractedPdfPath = join(dir, "extracted-doc.pdf");
-      writeFileSync(extractedPdfPath, extracted["document.pdf"]!);
-      const directPdfsig = spawnSync("pdfsig", ["-nocert", extractedPdfPath], {
-        encoding: "utf8",
-      });
-      const pdfsigCheck =
-        directPdfsig.status === 0
-          ? directPdfsig
-          : spawnSync("nix-shell", ["-p", "poppler-utils", "--run", `pdfsig -nocert '${extractedPdfPath}'`], {
-              encoding: "utf8",
-            });
-      expect(pdfsigCheck.status).toBe(0);
-      expect((pdfsigCheck.stdout.match(/Signature is Valid\./g) ?? []).length).toBe(2);
 
       // 6. Negative Tamper Tests on Evidence Package
       // 6a. 1-byte flip in document.pdf -> invalid
@@ -372,7 +349,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       );
       expect(tamperPdfRes.overallStatus).toBe("invalid");
       expect(tamperPdfRes.checks.documentHash.status).toBe("invalid");
-      expect(tamperPdfRes.checks.padesSignatures.status).toBe("invalid");
+      expect(tamperPdfRes.checks.finalPdfRendering.status).toBe("invalid");
 
       // 6b. 1-byte flip in completion-certificate.pdf -> invalid
       const tamperCertBuf = new Uint8Array(extracted["completion-certificate.pdf"]!);

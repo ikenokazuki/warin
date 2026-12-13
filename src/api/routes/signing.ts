@@ -7,7 +7,6 @@ import { z } from "zod";
 import { lookupActiveInvite } from "../../auth/invitations.ts";
 import { listActiveSignerGroupCredentials } from "../../auth/webauthn.ts";
 import {
-  completeSignerSignature,
   confirmSigningIntent,
   createInviteSignerWebAuthnRegOptions,
   createPqEnrollChallenge,
@@ -62,18 +61,6 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
     const creds = listActiveSignerGroupCredentials(services.db, invite.signerIdentityId);
     const passkeyState: "none" | "needs_pq_enroll" | "ready" =
       creds.length === 0 ? "none" : creds.some((cr) => cr.mldsa65_public_key !== null) ? "ready" : "needs_pq_enroll";
-    // Lets a signer whose /complete was refused (e.g. an earlier signer had not signed yet) finish later.
-    const pending =
-      info["signer_status"] === "INTENT_CONFIRMED"
-        ? (services.db
-            .query(
-              `SELECT id FROM signature_intents
-               WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL AND consumed_at IS NULL
-               ORDER BY confirmed_at DESC LIMIT 1`
-            )
-            .get(invite.contractSignerId) as { id: string } | null)
-        : null;
-
     const stampFields = services.db
       .query(
         `SELECT sf.field_id, sf.page_index, sf.field_type, sf.signer_id, sf.x_norm, sf.y_norm,
@@ -105,7 +92,6 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       declaredOrganization: info["declared_organization"],
       declaredTitle: info["declared_title"],
       passkeyState,
-      pendingIntentId: pending?.id ?? null,
       stampFields,
       expiresAt: invite.expiresAt,
       notice:
@@ -120,7 +106,8 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
     const row = services.db
       .query(
         `SELECT c.tenant_id, c.current_version, cd.original_filename,
-                cd.frozen_storage_key, cd.frozen_wrapped_dek_json, cd.frozen_pdf_sha256, cd.encryption_key_version
+                cd.frozen_storage_key, cd.frozen_wrapped_dek_json, cd.frozen_pdf_sha256, cd.encryption_key_version,
+                cd.final_pdf_sha256, cd.final_storage_key, cd.final_wrapped_dek_json
          FROM contracts c
          JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
          WHERE c.id = ?1`
@@ -133,50 +120,40 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       frozen_wrapped_dek_json: string | null;
       frozen_pdf_sha256: string | null;
       encryption_key_version: number;
+      final_pdf_sha256: string | null;
+      final_storage_key: string | null;
+      final_wrapped_dek_json: string | null;
     } | null;
 
     if (!row || !row.frozen_storage_key || !row.frozen_wrapped_dek_json) {
       throw new HttpError(404, "DOCUMENT_NOT_PREPARED", "Prepared PDF not found");
     }
 
-    const latestSig = services.db
-      .query(
-        `SELECT signed_pdf_storage_key, signed_pdf_wrapped_dek_json, signed_pdf_sha256
-         FROM pdf_signatures
-         WHERE contract_id = ?1 AND document_version = ?2
-         ORDER BY pdf_revision DESC
-         LIMIT 1`
-      )
-      .get(invite.contractId, row.current_version) as {
-      signed_pdf_storage_key: string;
-      signed_pdf_wrapped_dek_json: string;
-      signed_pdf_sha256: string;
-    } | null;
-
-    const pdfBytes = latestSig
-      ? services.blobStore.getBlob(
-          latestSig.signed_pdf_storage_key,
-          latestSig.signed_pdf_wrapped_dek_json,
-          {
-            tenantId: row.tenant_id,
-            objectId: invite.contractId,
-            version: row.current_version,
-            contentType: "application/pdf",
-          },
-          latestSig.signed_pdf_sha256
-        )
-      : services.blobStore.getBlob(
-          row.frozen_storage_key,
-          row.frozen_wrapped_dek_json,
-          {
-            tenantId: row.tenant_id,
-            objectId: invite.contractId,
-            version: row.current_version,
-            contentType: "application/pdf-frozen",
-          },
-          row.frozen_pdf_sha256 ?? undefined,
-          row.encryption_key_version
-        );
+    const pdfBytes =
+      row.final_pdf_sha256 && row.final_storage_key && row.final_wrapped_dek_json
+        ? services.blobStore.getBlob(
+            row.final_storage_key,
+            row.final_wrapped_dek_json,
+            {
+              tenantId: row.tenant_id,
+              objectId: invite.contractId,
+              version: row.current_version,
+              contentType: "application/pdf",
+            },
+            row.final_pdf_sha256
+          )
+        : services.blobStore.getBlob(
+            row.frozen_storage_key,
+            row.frozen_wrapped_dek_json,
+            {
+              tenantId: row.tenant_id,
+              objectId: invite.contractId,
+              version: row.current_version,
+              contentType: "application/pdf-frozen",
+            },
+            row.frozen_pdf_sha256 ?? undefined,
+            row.encryption_key_version
+          );
 
     return new Response(pdfBytes.slice().buffer, {
       status: 200,
@@ -317,16 +294,6 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       webauthnChallengeId: body.webauthnChallengeId,
       webauthnResponse: body.webauthnResponse as unknown as AuthenticationResponseJSON,
       mldsa65SignatureB64: body.mldsa65SignatureB64,
-    });
-    return c.json(res);
-  });
-
-  r.post("/:token/complete", async (c) => {
-    const token = c.req.param("token");
-    const body = z.object({ intentId: z.string().min(1) }).parse(await c.req.json());
-    const res = await completeSignerSignature(toWorkflowDeps(services), {
-      inviteToken: token,
-      intentId: body.intentId,
     });
     return c.json(res);
   });

@@ -8,6 +8,7 @@ import {
   createDraftContract,
   exportContractsBulkZip,
   exportContractsCsv,
+  finalizeContractIfAllSigned,
   prepareAndFreezeContract,
   resetSignerPasskeys,
   saveStampFields,
@@ -178,11 +179,6 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2"
       )
       .all(id, contract["current_version"] as number);
-    const pdfSignatures = services.db
-      .query(
-        "SELECT id, pdf_revision, signature_type, algorithm, certificate_fingerprint, signed_pdf_sha256, validation_status, created_at FROM pdf_signatures WHERE contract_id = ?1 ORDER BY pdf_revision ASC"
-      )
-      .all(id);
     const certificates = services.db
       .query(
         "SELECT id, certificate_version, canonical_payload_sha256, certificate_pdf_sha256, issued_at, supersedes_certificate_id, issue_reason FROM agreement_completion_certificates WHERE contract_id = ?1 ORDER BY certificate_version DESC"
@@ -204,7 +200,6 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       documents,
       signers,
       stampFields,
-      pdfSignatures,
       certificates,
       evidence,
       timestamps,
@@ -302,17 +297,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       .get(id, session.tenantId) as { tenant_id: string; status: string } | null;
     if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
 
-    // If signed PDF revision exists, return latest signed PDF; else frozen or draft PDF
-    const signed = services.db
-      .query(
-        "SELECT * FROM pdf_signatures WHERE contract_id = ?1 AND document_version = ?2 ORDER BY pdf_revision DESC LIMIT 1"
-      )
-      .get(id, version) as {
-      signed_pdf_sha256: string;
-      signed_pdf_storage_key: string;
-      signed_pdf_wrapped_dek_json: string;
-    } | null;
-
+    // The final PDF once the contract is signed; else the frozen or draft PDF
     const docRow = services.db
       .query("SELECT * FROM contract_documents WHERE contract_id = ?1 AND version = ?2")
       .get(id, version) as {
@@ -325,16 +310,19 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       frozen_pdf_sha256: string | null;
       frozen_storage_key: string | null;
       frozen_wrapped_dek_json: string | null;
+      final_pdf_sha256: string | null;
+      final_storage_key: string | null;
+      final_wrapped_dek_json: string | null;
     } | null;
     if (!docRow) throw new HttpError(404, "DOCUMENT_NOT_FOUND", "Document version not found");
 
     let pdfBytes: Uint8Array;
-    if (signed) {
+    if (docRow.final_pdf_sha256 && docRow.final_storage_key && docRow.final_wrapped_dek_json) {
       pdfBytes = services.blobStore.getBlob(
-        signed.signed_pdf_storage_key,
-        signed.signed_pdf_wrapped_dek_json,
+        docRow.final_storage_key,
+        docRow.final_wrapped_dek_json,
         { tenantId: session.tenantId, objectId: id, version, contentType: "application/pdf" },
-        signed.signed_pdf_sha256
+        docRow.final_pdf_sha256
       );
     } else if (docRow.is_frozen && docRow.frozen_storage_key && docRow.frozen_wrapped_dek_json) {
       pdfBytes = services.blobStore.getBlob(
@@ -619,6 +607,17 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     );
   });
 
+  // Lets the issuer retry when the last consent was recorded but the final PDF or the evidence could not be made.
+  r.post("/:id/finalize", async (c) => {
+    const session = requireSession(c, ["owner", "admin"]);
+    const id = c.req.param("id");
+    const exists = services.db
+      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId);
+    if (!exists) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    return c.json(await finalizeContractIfAllSigned(toWorkflowDeps(services), id));
+  });
+
   r.post("/:id/cancel", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
@@ -676,7 +675,6 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
                JOIN contract_signers cs ON cs.id = si.contract_signer_id
                WHERE cs.contract_id = ?2
              ))
-             OR (object_type = 'signing_operation' AND object_id IN (SELECT operation_id FROM signing_operations WHERE contract_id = ?2))
              OR (object_type = 'completion_certificate' AND object_id IN (SELECT id FROM agreement_completion_certificates WHERE contract_id = ?2))
              OR (object_type = 'evidence_package' AND object_id IN (SELECT id FROM evidence_packages WHERE contract_id = ?2))
              OR (object_type = 'timestamp_receipt' AND object_id IN (SELECT id FROM timestamp_receipts WHERE contract_id = ?2))

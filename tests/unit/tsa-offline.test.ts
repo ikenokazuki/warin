@@ -23,7 +23,7 @@ describe("Phase B1 Unit: TSA Consent Gate & Non-Blocking Failure Queue", () => {
       contractId: "c1",
       documentVersion: 1,
       finalPdfSha256: "a".repeat(64),
-      padesSignaturesSha256: ["b".repeat(64)],
+      frozenPdfSha256: "b".repeat(64),
       stageAttestationHashes: ["c".repeat(64)],
       auditChainRoot: "d".repeat(64),
     });

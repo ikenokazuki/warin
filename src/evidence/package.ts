@@ -4,7 +4,6 @@ import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
-import { validatePdfSignaturesOffline } from "../pdf/signing/validation.ts";
 import type { SignerClient } from "../process/uds-client.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import { appendAuditEvent, verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
@@ -71,14 +70,6 @@ export interface EvidenceManifest {
     agreed_at: string;
     consent: SignerConsentManifest;
   }>;
-  pades_signatures: Array<{
-    signature_operation_id: string;
-    revision: number;
-    algorithm: string;
-    certificate_fingerprint: string;
-    byte_range: [number, number, number, number];
-    signed_pdf_sha256: string;
-  }>;
   stage_attestations: Array<{
     event_id: string;
     sequence: number;
@@ -107,8 +98,6 @@ export interface EvidenceManifest {
     message_imprint: string;
   };
   signing_keys: {
-    pades_key_id: string;
-    pades_key_version: number;
     pqc_key_id: string;
     pqc_key_version: number;
     pqc_algorithm: "ML-DSA-65";
@@ -334,33 +323,28 @@ export async function sealEvidencePackage(
     .query("SELECT original_filename FROM contract_documents WHERE contract_id = ?1 AND version = ?2")
     .get(opts.contractId, contract.current_version) as { original_filename: string };
 
-  const pdfSigs = db
+  const finalDoc = db
     .query(
-      "SELECT * FROM pdf_signatures WHERE contract_id = ?1 AND document_version = ?2 ORDER BY pdf_revision ASC"
+      "SELECT final_pdf_sha256, final_storage_key, final_wrapped_dek_json FROM contract_documents WHERE contract_id = ?1 AND version = ?2"
     )
-    .all(opts.contractId, contract.current_version) as Array<{
-    signature_operation_id: string;
-    algorithm: string;
-    certificate_fingerprint: string;
-    pdf_revision: number;
-    byte_range_json: string;
-    signed_pdf_sha256: string;
-    signed_pdf_storage_key: string;
-    signed_pdf_wrapped_dek_json: string;
-  }>;
-
-  if (pdfSigs.length === 0) throw new Error("NO_PDF_SIGNATURES_FOUND");
-  const lastSig = pdfSigs[pdfSigs.length - 1]!;
+    .get(opts.contractId, contract.current_version) as {
+    final_pdf_sha256: string | null;
+    final_storage_key: string | null;
+    final_wrapped_dek_json: string | null;
+  } | null;
+  if (!finalDoc?.final_pdf_sha256 || !finalDoc.final_storage_key || !finalDoc.final_wrapped_dek_json) {
+    throw new Error("FINAL_PDF_NOT_FOUND");
+  }
   const finalPdfBytes = blobStore.getBlob(
-    lastSig.signed_pdf_storage_key,
-    lastSig.signed_pdf_wrapped_dek_json,
+    finalDoc.final_storage_key,
+    finalDoc.final_wrapped_dek_json,
     {
       tenantId: contract.tenant_id,
       objectId: opts.contractId,
       version: contract.current_version,
       contentType: "application/pdf",
     },
-    lastSig.signed_pdf_sha256
+    finalDoc.final_pdf_sha256
   );
 
   const frozenDoc = db
@@ -424,8 +408,8 @@ export async function sealEvidencePackage(
   const commitment = buildSaltedCoreCommitment({
     contractId: opts.contractId,
     documentVersion: contract.current_version,
-    finalPdfSha256: lastSig.signed_pdf_sha256,
-    padesSignaturesSha256: pdfSigs.map((s) => s.signed_pdf_sha256),
+    finalPdfSha256: finalDoc.final_pdf_sha256,
+    frozenPdfSha256: frozenDoc.frozen_pdf_sha256,
     stageAttestationHashes: stageAtts.map((a) => a.payload_sha256),
     auditChainRoot: auditPreCheck.rootHash,
   });
@@ -444,7 +428,7 @@ export async function sealEvidencePackage(
       objectType: "timestamp_receipt",
       objectId: tsaReceipt.id,
       documentVersion: contract.current_version,
-      documentSha256: lastSig.signed_pdf_sha256,
+      documentSha256: finalDoc.final_pdf_sha256,
       metadata: {
         status: tsaReceipt.status,
         genTime: tsaReceipt.gen_time,
@@ -481,16 +465,6 @@ export async function sealEvidencePackage(
     identity_assurance_method: string;
   }>;
 
-  const padesKey = db
-    .query(
-      "SELECT id, key_version, certificate_pem FROM crypto_keys WHERE key_purpose = 'pades-signing' AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1"
-    )
-    .get() as { id: string; key_version: number; certificate_pem: string };
-  const caKey = db
-    .query(
-      "SELECT certificate_pem FROM crypto_keys WHERE key_purpose = 'local-ca' AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1"
-    )
-    .get() as { certificate_pem: string };
   const pqcKey = db
     .query(
       "SELECT id, key_version, public_key_b64, public_key_fingerprint FROM crypto_keys WHERE key_purpose = 'pqc-evidence-signing' AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1"
@@ -559,14 +533,6 @@ export async function sealEvidencePackage(
         consent: consentBySigner.get(s.id)!.manifest,
       };
     }),
-    pades_signatures: pdfSigs.map((p) => ({
-      signature_operation_id: p.signature_operation_id,
-      revision: p.pdf_revision,
-      algorithm: p.algorithm,
-      certificate_fingerprint: p.certificate_fingerprint,
-      byte_range: JSON.parse(p.byte_range_json) as [number, number, number, number],
-      signed_pdf_sha256: p.signed_pdf_sha256,
-    })),
     stage_attestations: stageAtts.map((a) => ({
       event_id: a.event_id,
       sequence: a.sequence,
@@ -595,8 +561,6 @@ export async function sealEvidencePackage(
       message_imprint: Buffer.from(commitment.messageImprint).toString("hex"),
     },
     signing_keys: {
-      pades_key_id: padesKey.id,
-      pades_key_version: padesKey.key_version,
       pqc_key_id: pqcKey.id,
       pqc_key_version: pqcKey.key_version,
       pqc_algorithm: "ML-DSA-65",
@@ -634,14 +598,10 @@ export async function sealEvidencePackage(
   }
 
   // Build verification-report.json snapshot
-  const padesOffline = await validatePdfSignaturesOffline(finalPdfBytes, [caKey.certificate_pem]);
   const initialReport = {
     generatedAt: new Date().toISOString(),
     softwareVersion: "0.2.1",
     pdfSha256: manifest.final_pdf.sha256,
-    padesCryptographicValid: padesOffline.overallCryptographicValid,
-    padesCertificateTrustNote:
-      "Local/self-signed CA certificates are marked trusted ONLY against the local CA bundle; external PDF viewers require manual trust store import.",
     mldsaAlgorithm: "ML-DSA-65",
     mldsaPublicKeyFingerprint: pqcKey.public_key_fingerprint,
     auditChainValid: auditVerified.valid,
@@ -657,8 +617,6 @@ export async function sealEvidencePackage(
     "evidence.cbor": manifestCbor,
     "evidence.mldsa.sig": new Uint8Array(Buffer.from(signResp.signatureB64, "base64")),
     "evidence-public-key.bin": new Uint8Array(Buffer.from(pqcKey.public_key_b64, "base64")),
-    "signer-certificates/ca.pem": Buffer.from(caKey.certificate_pem, "utf8"),
-    "signer-certificates/signer.pem": Buffer.from(padesKey.certificate_pem, "utf8"),
     "audit-events.jsonl": Buffer.from(
       allAuditEvents
         .map((ev) =>
@@ -720,8 +678,8 @@ export async function sealEvidencePackage(
           coreInput: {
             contractId: opts.contractId,
             documentVersion: contract.current_version,
-            finalPdfSha256: lastSig.signed_pdf_sha256,
-            padesSignaturesSha256: pdfSigs.map((s) => s.signed_pdf_sha256),
+            finalPdfSha256: finalDoc.final_pdf_sha256,
+            frozenPdfSha256: frozenDoc.frozen_pdf_sha256,
             stageAttestationHashes: stageAtts.map((a) => a.payload_sha256),
             auditChainRoot: auditPreCheck.rootHash,
           },

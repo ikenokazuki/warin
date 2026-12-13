@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { inflateSync } from "node:zlib";
 import * as UPNGNamespace from "@pdf-lib/upng";
 import { PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
-import { completeSignerSignature, updateSignerOwnStampFields } from "../../src/contracts/workflow.ts";
+import { updateSignerOwnStampFields } from "../../src/contracts/workflow.ts";
 import {
   confirmIntentWithPasskey,
   createFrozenContract,
@@ -14,6 +14,7 @@ const UPNG = ((UPNGNamespace as unknown as { default?: typeof UPNGNamespace }).d
   UPNGNamespace) as typeof UPNGNamespace;
 
 const sato = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
+const suzuki = { displayName: "鈴木 一郎", organizationName: "第三者株式会社", email: "suzuki@example.jp" };
 
 function solidPngB64(r: number, g: number, b: number): string {
   const rgba = new Uint8Array(16 * 16 * 4);
@@ -48,23 +49,24 @@ describe("Stamp appearance is frozen at intent confirmation", () => {
           inviteToken: token,
           fields: [{ fieldId: fc.signers[0]!.stampFieldId, label: "後から" }],
         })
-      ).toThrow("SIGNER_INTENT_ALREADY_CONFIRMED");
+      ).toThrow("INVITE_ALREADY_USED");
     } finally {
       env.close();
     }
   });
 
-  test("signature renders stamps from the intent snapshot", async () => {
+  test("the final pdf renders stamps from the intent snapshot", async () => {
     const env = await createTestEnv("stamps-snapshot");
     try {
-      const fc = await createFrozenContract(env, { parties: [sato] });
+      // Two signers so the live row can be tampered between the first consent and the final rendering.
+      const fc = await createFrozenContract(env, { parties: [sato, suzuki] });
       const token = fc.signers[0]!.inviteToken;
       updateSignerOwnStampFields(env.deps, {
         inviteToken: token,
         fields: [{ fieldId: fc.signers[0]!.stampFieldId, renderedPngBase64: solidPngB64(200, 0, 0) }],
       });
       const auth = await registerSignerPasskey(env, token);
-      const intent = await confirmIntentWithPasskey(env, token, auth);
+      await confirmIntentWithPasskey(env, token, auth);
 
       // Tamper the live row after consent: the signature must still use the consented image.
       const row = env.db
@@ -76,22 +78,18 @@ describe("Stamp appearance is frozen at intent confirmation", () => {
         .query("UPDATE stamp_fields SET appearance_config_json = ?1 WHERE field_id = ?2")
         .run(JSON.stringify(cfg), fc.signers[0]!.stampFieldId);
 
-      const res = await completeSignerSignature(env.deps, { inviteToken: token, intentId: intent.intentId });
-      const sig = env.db
+      const last = fc.signers[1]!.inviteToken;
+      await confirmIntentWithPasskey(env, last, await registerSignerPasskey(env, last));
+      const doc = env.db
         .query(
-          "SELECT signed_pdf_storage_key, signed_pdf_wrapped_dek_json, signed_pdf_sha256 FROM pdf_signatures WHERE contract_id = ?1 ORDER BY pdf_revision DESC LIMIT 1"
+          "SELECT final_storage_key, final_wrapped_dek_json, final_pdf_sha256 FROM contract_documents WHERE contract_id = ?1 AND version = 1"
         )
-        .get(fc.contractId) as {
-        signed_pdf_storage_key: string;
-        signed_pdf_wrapped_dek_json: string;
-        signed_pdf_sha256: string;
-      };
-      expect(sig.signed_pdf_sha256).toBe(res.signedPdfSha256);
+        .get(fc.contractId) as { final_storage_key: string; final_wrapped_dek_json: string; final_pdf_sha256: string };
       const pdf = env.deps.blobStore.getBlob(
-        sig.signed_pdf_storage_key,
-        sig.signed_pdf_wrapped_dek_json,
+        doc.final_storage_key,
+        doc.final_wrapped_dek_json,
         { tenantId: fc.tenantId, objectId: fc.contractId, version: 1, contentType: "application/pdf" },
-        sig.signed_pdf_sha256
+        doc.final_pdf_sha256
       );
       const pixels = await rgbImageFirstPixels(pdf);
       expect(pixels).toContain("200,0,0");

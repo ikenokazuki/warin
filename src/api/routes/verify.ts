@@ -16,7 +16,6 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
       .object({
         packageZipBase64: z.string().min(1),
         trustedPqcFingerprints: z.array(z.string().regex(SHA256_HEX)).optional(),
-        trustedCaPems: z.array(z.string()).optional(),
         trustedSignerKeyFingerprints: z.array(z.string().regex(SHA256_HEX)).optional(),
       })
       .parse(await c.req.json());
@@ -32,7 +31,6 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
         ...(body.trustedPqcFingerprints
           ? { trustedPqcFingerprints: body.trustedPqcFingerprints }
           : {}),
-        ...(body.trustedCaPems ? { trustedCaPems: body.trustedCaPems } : {}),
         ...(body.trustedSignerKeyFingerprints
           ? { trustedSignerKeyFingerprints: body.trustedSignerKeyFingerprints }
           : {}),

@@ -10,7 +10,8 @@ import {
   verifyWithTrustBundle,
   type TrustBundleVerifyStatus,
 } from "../crypto/pqc/mldsa.ts";
-import { validatePdfSignaturesOffline } from "../pdf/signing/validation.ts";
+import { renderFinalPdf } from "../pdf/final-pdf.ts";
+import type { StampFieldRecord } from "../pdf/render.ts";
 import { verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
 import type { EvidenceManifest } from "./package.ts";
 import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
@@ -27,7 +28,6 @@ export const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
 
 export interface VerifierTrustBundle {
   trustedPqcFingerprints?: string[];
-  trustedCaPems?: string[];
   trustedTsaRootPem?: string;
   /** Signer key fingerprints (passkey + ML-DSA-65 key), obtained outside the operator's server. */
   trustedSignerKeyFingerprints?: string[];
@@ -53,10 +53,7 @@ export interface EvidenceVerificationReport {
   checks: {
     packageStructure: VerificationItemResult;
     documentHash: VerificationItemResult;
-    padesSignatures: VerificationItemResult & {
-      signatureCount: number;
-      certificateTrustStatuses: string[];
-    };
+    finalPdfRendering: VerificationItemResult;
     stageAttestations: VerificationItemResult & { verifiedCount: number };
     completionCertificate: VerificationItemResult;
     pqcManifest: VerificationItemResult & { publicKeyFingerprint: string };
@@ -151,27 +148,11 @@ export async function verifyEvidencePackageOffline(
     frozenPdfBytes.length === manifest.frozen_pdf.size_bytes;
 
   const documentHash: VerificationItemResult = docHashOk
-    ? { status: "valid", detail: `Signed and frozen PDF hashes match (${pdfBytes.length} bytes signed)` }
-    : { status: "invalid", detail: "Signed or frozen PDF hash/size mismatch against Evidence Manifest" };
+    ? { status: "valid", detail: `Final and frozen PDF hashes match (${pdfBytes.length} bytes final)` }
+    : { status: "invalid", detail: "Final or frozen PDF hash/size mismatch against Evidence Manifest" };
 
-  // 2. PAdES signatures check
-  const externalCas = trustBundle.trustedCaPems ?? [];
-  const bundledCa = files["signer-certificates/ca.pem"]
-    ? [Buffer.from(files["signer-certificates/ca.pem"]).toString("utf8")]
-    : [];
-  const padesRes = await validatePdfSignaturesOffline(
-    pdfBytes,
-    externalCas.length > 0 ? externalCas : bundledCa
-  );
-  const padesCountMatches = padesRes.signatureCount === manifest.pades_signatures.length;
-  const padesStatus: TrustBundleVerifyStatus =
-    padesRes.overallCryptographicValid && padesCountMatches ? "valid" : "invalid";
-  const certTrustStatuses = padesRes.signatures.map((s) => s.certificateTrustStatus);
-  if (externalCas.length === 0) {
-    unverifiedItems.push(
-      "PAdES証明書チェーンはパッケージ同梱のローカルCAのみで照合（外部信頼ストア未指定）"
-    );
-  }
+  // 2. The final PDF must be exactly the frozen PDF plus the stamps each signer consented to
+  const finalPdfRendering = await checkFinalPdfRendering(files, manifest, frozenPdfBytes, pdfSha256);
 
   // 3. PQC Manifest signature + Trust Bundle check
   const pqcPubKey = files["evidence-public-key.bin"]!;
@@ -354,7 +335,7 @@ export async function verifyEvidencePackageOffline(
   const statuses: TrustBundleVerifyStatus[] = [
     packageStructure.status,
     documentHash.status,
-    padesStatus,
+    finalPdfRendering.status,
     stageStatus,
     completionCertificate.status,
     pqcManifestRes.status,
@@ -377,12 +358,7 @@ export async function verifyEvidencePackageOffline(
     checks: {
       packageStructure,
       documentHash,
-      padesSignatures: {
-        status: padesStatus,
-        detail: padesRes.error ?? `Cryptographic valid=${padesRes.overallCryptographicValid}`,
-        signatureCount: padesRes.signatureCount,
-        certificateTrustStatuses: certTrustStatuses,
-      },
+      finalPdfRendering,
       stageAttestations: {
         status: stageStatus,
         detail: stageDetail,
@@ -402,6 +378,34 @@ export async function verifyEvidencePackageOffline(
   };
 }
 
+async function checkFinalPdfRendering(
+  files: Record<string, Uint8Array>,
+  manifest: EvidenceManifest,
+  frozenPdfBytes: Uint8Array,
+  pdfSha256: string
+): Promise<VerificationItemResult> {
+  try {
+    const signers = manifest.signers.map((signer) => {
+      const dir = `signer-consents/${String(signer.sequence).padStart(6, "0")}-${signer.signer_id}/`;
+      const stampsJson = files[dir + SIGNER_CONSENT_FILE_NAMES.stampsConfigJson];
+      if (!stampsJson) throw new Error(`STAMPS_CONFIG_MISSING: ${signer.signer_id}`);
+      const fields = (JSON.parse(Buffer.from(stampsJson).toString("utf8")) as StampFieldRecord[]).filter(
+        (f) => f.signerId === signer.signer_id
+      );
+      return { signerId: signer.signer_id, sequence: signer.sequence, stampFields: fields };
+    });
+    const rendered = await renderFinalPdf(frozenPdfBytes, signers);
+    return timingSafeEqualHex(sha256Hex(rendered), pdfSha256)
+      ? { status: "valid", detail: "document.pdf equals the frozen PDF with the consented stamps drawn" }
+      : { status: "invalid", detail: "FINAL_PDF_RENDERING_MISMATCH" };
+  } catch (err) {
+    return {
+      status: "invalid",
+      detail: `FINAL_PDF_RENDERING_FAILED: ${err instanceof Error ? err.message : "render error"}`,
+    };
+  }
+}
+
 function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificationReport {
   const fail: VerificationItemResult = { status: "invalid", detail: reason };
   return {
@@ -411,12 +415,7 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
     checks: {
       packageStructure: fail,
       documentHash: { status: "indeterminate", detail: "Skipped due to structure error" },
-      padesSignatures: {
-        status: "indeterminate",
-        detail: "Skipped due to structure error",
-        signatureCount: 0,
-        certificateTrustStatuses: [],
-      },
+      finalPdfRendering: { status: "indeterminate", detail: "Skipped due to structure error" },
       stageAttestations: {
         status: "indeterminate",
         detail: "Skipped due to structure error",

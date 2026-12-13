@@ -51,8 +51,6 @@ interface SignerInviteInfo {
   identityAssuranceMethod: string;
   /** none: no passkey yet; needs_pq_enroll: passkey registered but its ML-DSA key is not enrolled yet. */
   passkeyState: "none" | "needs_pq_enroll" | "ready";
-  /** Set when this signer already consented with a passkey but signing has not finished yet. */
-  pendingIntentId: string | null;
   stampFields?: SignerStampFieldDto[];
   notice: string;
 }
@@ -254,23 +252,6 @@ export function SignerLandingPage() {
       setSubmitting(false);
     }
   };
-
-  if (info.pendingIntentId) {
-    // Stamps and identity are locked after consent; go straight to finishing the signature.
-    return (
-      <div className="container" style={{ maxWidth: 680 }}>
-        <div className="card">
-          <SignerStepBar active={2} />
-          <h2>締結の完了</h2>
-          <p>対象契約: <strong>{info.title}</strong></p>
-          <div className="notice">パスキーによる同意は記録済みです。次の画面で締結を完了してください。</div>
-          <button type="button" className="btn btn-primary" onClick={() => navigate(`/sign/${token}/auth`)}>
-            締結の完了へ進む
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="container" style={{ maxWidth: 1180 }}>
@@ -641,15 +622,11 @@ export function SignerAuthenticatePage() {
   const [passkeyState, setPasskeyState] = useState(info.passkeyState);
   const hasPasskey = passkeyState === "ready";
   const [intent, setIntent] = useState<SigningIntentChallenge | null>(null);
-  const [pendingIntentId, setPendingIntentId] = useState<string | null>(info.pendingIntentId);
   const [err, setErr] = useState("");
-  // Not an error: the consent is recorded and the signer only waits for the previous signer.
-  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
 
   const handleRegisterPasskey = async () => {
     setErr("");
-    setNote("");
     setBusy(true);
     try {
       const regOpts = await apiFetch<{
@@ -678,7 +655,6 @@ export function SignerAuthenticatePage() {
 
   const handleEnrollPqKey = async () => {
     setErr("");
-    setNote("");
     setBusy(true);
     try {
       await enrollPqKey(token!);
@@ -692,7 +668,6 @@ export function SignerAuthenticatePage() {
 
   const handlePrepareIntent = async () => {
     setErr("");
-    setNote("");
     setBusy(true);
     try {
       setIntent(await apiFetch<SigningIntentChallenge>(`/sign/${token}/intent`, { method: "POST" }));
@@ -703,33 +678,10 @@ export function SignerAuthenticatePage() {
     }
   };
 
-  const completeSigning = async (intentId: string) => {
-    const done = await apiFetch<{ signedPdfSha256: string; contractCompleted: boolean }>(`/sign/${token}/complete`, {
-      method: "POST",
-      body: JSON.stringify({ intentId }),
-    });
-    navigate(
-      `/sign/${token}/completed?sha=${done.signedPdfSha256}&done=${done.contractCompleted ? "1" : "0"}&contractId=${encodeURIComponent(info.contractId)}`
-    );
-  };
-
-  const showCompleteError = (e2: unknown) => {
-    const msg = e2 instanceof Error ? e2.message : "";
-    if (msg.includes("PRIOR_SIGNER_NOT_COMPLETED")) {
-      setNote(
-        "パスキーによる同意は記録しました。前の署名者の締結がまだのため、まだ締結できません。前の署名者の締結が済んだら、同じリンクを開いて「締結を完了する」を押してください。"
-      );
-    } else {
-      setErr(`パスキーによる同意は記録しました。締結の処理が完了しなかったため、「締結を完了する」をもう一度押してください。（${msg || "署名処理に失敗しました"}）`);
-    }
-  };
-
   const handleSignWithPasskey = async () => {
     if (!intent) return;
     setErr("");
-    setNote("");
     setBusy(true);
-    let confirmed = false;
     try {
       const assertion = await startAuthentication({ optionsJSON: intent.webauthn.options, overrideGetOptions: withPrfGet });
       const { response, prfOutput } = takePrfOutput(assertion);
@@ -743,41 +695,26 @@ export function SignerAuthenticatePage() {
         throw new Error("登録したパスキーとは別のパスキーで認証しました。このメールアドレスで登録したパスキーで、もう一度お試しください。");
       }
       const mldsa65Signature = signPqConsent(secretKey, intent.canonicalIntentHash);
-      await apiFetch(`/sign/${token}/intent/confirm`, {
-        method: "POST",
-        body: JSON.stringify({
-          intentId: intent.intentId,
-          webauthnChallengeId: intent.webauthn.challengeId,
-          webauthnResponse: response,
-          mldsa65SignatureB64: bytesToBase64(mldsa65Signature),
-        }),
-      });
-      confirmed = true;
-      await completeSigning(intent.intentId);
+      const done = await apiFetch<{ contractCompleted: boolean; finalPdfSha256?: string; finalizeError?: string }>(
+        `/sign/${token}/intent/confirm`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            intentId: intent.intentId,
+            webauthnChallengeId: intent.webauthn.challengeId,
+            webauthnResponse: response,
+            mldsa65SignatureB64: bytesToBase64(mldsa65Signature),
+          }),
+        }
+      );
+      const q = new URLSearchParams({ done: done.contractCompleted ? "1" : "0", contractId: info.contractId });
+      if (done.contractCompleted && done.finalPdfSha256) q.set("sha", done.finalPdfSha256);
+      if (done.finalizeError) q.set("finalize", "failed");
+      navigate(`/sign/${token}/completed?${q.toString()}`);
     } catch (e2) {
+      // A used or expired challenge cannot be retried; prepare a fresh intent.
       setIntent(null);
-      if (confirmed) {
-        // The consent stands; only the signing step is left, and it can be retried with the same intent.
-        setPendingIntentId(intent.intentId);
-        showCompleteError(e2);
-      } else {
-        // A used or expired challenge cannot be retried; prepare a fresh intent.
-        setErr(e2 instanceof Error ? e2.message : "署名処理に失敗しました");
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResume = async () => {
-    if (!pendingIntentId) return;
-    setErr("");
-    setNote("");
-    setBusy(true);
-    try {
-      await completeSigning(pendingIntentId);
-    } catch (e2) {
-      showCompleteError(e2);
+      setErr(e2 instanceof Error ? e2.message : "署名処理に失敗しました");
     } finally {
       setBusy(false);
     }
@@ -793,18 +730,8 @@ export function SignerAuthenticatePage() {
         <p className="mono">署名対象文書 SHA-256: {info.documentSha256}</p>
 
         {err && <div className="notice notice-error">{err}</div>}
-        {note && <div className="notice">{note}</div>}
 
-        {pendingIntentId && (
-          <div>
-            <p>パスキーによる同意は記録済みです。次のボタンで押印・電子署名を行い、締結を完了します。</p>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleResume()}>
-              {busy ? "署名処理中..." : "締結を完了する"}
-            </button>
-          </div>
-        )}
-
-        {!pendingIntentId && passkeyState === "needs_pq_enroll" && (
+        {passkeyState === "needs_pq_enroll" && (
           <div className="notice">
             <p>
               パスキーは登録済みです。署名に使う耐量子の鍵を、このパスキーから作って登録します。もう一度パスキーで認証してください。
@@ -815,7 +742,7 @@ export function SignerAuthenticatePage() {
           </div>
         )}
 
-        {!pendingIntentId && passkeyState === "none" && (
+        {passkeyState === "none" && (
           <div className="notice">
             <p>
               このメールアドレスで初めて署名するため、お使いの端末でパスキーを登録してください。登録したパスキーは、同じ発行者からの以後の契約でも使えます。
@@ -826,7 +753,7 @@ export function SignerAuthenticatePage() {
           </div>
         )}
 
-        {!pendingIntentId && hasPasskey && !p && (
+        {hasPasskey && !p && (
           <div>
             <p>次のボタンで、署名する内容（文書のハッシュ・当事者と連絡先）を表示します。</p>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handlePrepareIntent()}>
@@ -835,7 +762,7 @@ export function SignerAuthenticatePage() {
           </div>
         )}
 
-        {!pendingIntentId && hasPasskey && p && (
+        {hasPasskey && p && (
           <div>
             <div className="card" style={{ background: "var(--surface-alt)", padding: 14 }}>
               <p style={{ marginTop: 0 }}>パスキーで、次の内容に同意して署名します。</p>
@@ -878,8 +805,9 @@ export function SignerAuthenticatePage() {
 /** Screen 9: Signer Completed Screen */
 export function SignerCompletedPage() {
   const params = new URLSearchParams(window.location.search);
-  const sha = params.get("sha") ?? "-";
+  const sha = params.get("sha");
   const allDone = params.get("done") === "1";
+  const finalizeFailed = params.get("finalize") === "failed";
   const contractId = params.get("contractId") ?? "";
   const [isOperatorSession, setIsOperatorSession] = useState(false);
 
@@ -897,13 +825,19 @@ export function SignerCompletedPage() {
     <div className="container" style={{ maxWidth: 680 }}>
       <div className="card">
         <SignerStepBar active={3} />
-        <h2>署名処理が完了しました</h2>
-        <p>署名済みPDFの SHA-256 ダイジェスト:</p>
-        <p className="mono">{sha}</p>
-        <div className="notice">
-          {allDone
-            ? "全署名者の締結が完了しました。発行者から完成 PDF と完了通知（証拠パッケージの SHA-256 を記載）が届きます。記録として保存してください。"
-            : "あなたの署名が記録されました。相手方・残りの署名者へ招待リンクを共有すると、全当事者による締結が完了します。"}
+        <h2>{finalizeFailed ? "同意を記録しました" : "署名処理が完了しました"}</h2>
+        {allDone && sha && (
+          <>
+            <p>締結済み PDF の SHA-256 ダイジェスト:</p>
+            <p className="mono">{sha}</p>
+          </>
+        )}
+        <div className={finalizeFailed ? "notice notice-error" : "notice"}>
+          {finalizeFailed
+            ? "同意は記録しました。締結の処理が終わらなかったため、発行者に連絡してください。"
+            : allDone
+              ? "全署名者の締結が完了しました。発行者から完成 PDF と完了通知（証拠パッケージの SHA-256 を記載）が届きます。記録として保存してください。"
+              : "あなたの署名が記録されました。相手方・残りの署名者へ招待リンクを共有すると、全当事者による締結が完了します。"}
         </div>
 
         {isOperatorSession && (

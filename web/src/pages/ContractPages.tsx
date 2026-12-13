@@ -53,7 +53,7 @@ export function DashboardPage() {
   const data = useLoaderData() as { items: ContractSummary[]; total: number };
   const drafts = data.items.filter((c) => c.status === "DRAFT").length;
   const waiting = data.items.filter((c) =>
-    ["READY_FOR_SIGNATURE", "SIGNER_REVIEWED", "INTENT_CONFIRMED", "SERVER_SIGNING"].includes(c.status)
+    ["READY_FOR_SIGNATURE", "SIGNER_REVIEWED"].includes(c.status)
   ).length;
   const signed = data.items.filter((c) => c.status === "SIGNED").length;
 
@@ -321,7 +321,7 @@ export function ContractCreatePage() {
     <div style={{ maxWidth: 820, margin: "0 auto" }}>
       <WorkflowStepBar active={1} />
       <div className="card">
-        <h2>新規契約作成（書類アップロード・署名順の設定）</h2>
+        <h2>新規契約作成（書類アップロード・署名者の設定）</h2>
         {err && <div className="notice notice-error">{err}</div>}
         <form onSubmit={(e) => void handleSubmit(e)}>
           <label>契約タイトル *</label>
@@ -361,7 +361,7 @@ export function ContractCreatePage() {
           <input type="file" accept="application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required />
 
           <hr style={{ border: 0, borderTop: "1px solid var(--border)", margin: "18px 0" }} />
-          <h4 style={{ marginTop: 0 }}>署名フロー（署名順に締結）</h4>
+          <h4 style={{ marginTop: 0 }}>署名者（順番は問わず、全員の同意で締結）</h4>
 
           <div className="card" style={{ background: "var(--surface-alt)", padding: 14 }}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: includeSelf ? 10 : 0 }}>
@@ -899,13 +899,14 @@ export function ContractDetailPage() {
 
   const navigate = useNavigate();
   const revalidator = useRevalidator();
-  const canResetPasskeys = data.user?.role === "owner" || data.user?.role === "admin";
+  const isOwnerOrAdmin = data.user?.role === "owner" || data.user?.role === "admin";
   const [inviteUrls, setInviteUrls] = useState<Record<string, string>>({});
   const [inviteMessages, setInviteMessages] = useState<Record<string, string>>({});
   const [completionNotice, setCompletionNotice] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busySignerId, setBusySignerId] = useState<string | null>(null);
   const [retryingTsaId, setRetryingTsaId] = useState<string | null>(null);
+  const [finalizing, setFinalizing] = useState(false);
   const [err, setErr] = useState("");
   const { contract, signers, certificates, evidence, timestamps } = data.detail;
 
@@ -918,6 +919,22 @@ export function ContractDetailPage() {
   }, [contract.id, evidence]);
 
   const nextSigner = signers.find((s) => s.signer_status !== "SIGNED") ?? null;
+  // Every consent is in but the final PDF or the evidence was not made (e.g. a disk error): let the issuer retry.
+  const needsFinalize =
+    signers.length > 0 && !nextSigner && contract.status !== "SIGNED" && contract.status !== "CANCELLED";
+
+  const handleFinalize = async () => {
+    setErr("");
+    setFinalizing(true);
+    try {
+      await apiFetch(`/contracts/${contract.id}/finalize`, { method: "POST" });
+      revalidator.revalidate();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "締結の処理に失敗しました");
+    } finally {
+      setFinalizing(false);
+    }
+  };
   const activeStep: 3 | 4 =
     contract.status === "SIGNED" ? 4 : nextSigner && nextSigner.sequence === 1 ? 3 : 4;
 
@@ -1013,11 +1030,25 @@ export function ContractDetailPage() {
         )}
       </div>
 
+      {needsFinalize && (
+        <div className="card" style={{ borderColor: "var(--primary)", borderWidth: 2 }}>
+          <h3 style={{ marginTop: 0 }}>締結の処理が終わっていません</h3>
+          <p>全員の同意は記録されています。最終 PDF と証拠パッケージを作り直します。</p>
+          {isOwnerOrAdmin ? (
+            <button type="button" className="btn btn-primary" disabled={finalizing} onClick={() => void handleFinalize()}>
+              {finalizing ? "処理中..." : "締結の処理をやり直す"}
+            </button>
+          ) : (
+            <p>オーナーか管理者に、締結の処理のやり直しを依頼してください。</p>
+          )}
+        </div>
+      )}
+
       {contract.status !== "SIGNED" && contract.status !== "CANCELLED" && nextSigner && (
         <div className="card" style={{ borderColor: "var(--primary)", borderWidth: 2 }}>
-          <h3 style={{ marginTop: 0 }}>次のアクション（第{nextSigner.sequence}署名者）</h3>
+          <h3 style={{ marginTop: 0 }}>次のアクション（未署名の署名者 #{nextSigner.sequence}）</h3>
           <p>
-            次の署名者: <strong>#{nextSigner.sequence} {nextSigner.display_name}</strong>
+            未署名の署名者: <strong>#{nextSigner.sequence} {nextSigner.display_name}</strong>
             {nextSigner.organization_name ? ` (${nextSigner.organization_name})` : ""} [{nextSigner.role_label}]
           </p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
@@ -1052,11 +1083,11 @@ export function ContractDetailPage() {
       )}
 
       <div className="card">
-        <h3>署名者・署名順・招待リンク共有</h3>
+        <h3>署名者・招待リンク共有</h3>
         <table>
           <thead>
             <tr>
-              <th>順番</th>
+              <th>番号</th>
               <th>氏名 / 組織 / 役割</th>
               <th>状態</th>
               <th>締結時刻</th>
@@ -1065,8 +1096,6 @@ export function ContractDetailPage() {
           </thead>
           <tbody>
             {signers.map((s) => {
-              const isCurrentTurn = nextSigner?.id === s.id;
-              const waitingPrior = Boolean(nextSigner && s.signer_status !== "SIGNED" && s.sequence > nextSigner.sequence);
               return (
                 <tr key={s.id}>
                   <td>#{s.sequence}</td>
@@ -1075,29 +1104,21 @@ export function ContractDetailPage() {
                   </td>
                   <td>
                     <span className="badge">
-                      {s.signer_status === "SIGNED"
-                        ? "署名済み"
-                        : isCurrentTurn
-                          ? "現在の署名順"
-                          : waitingPrior
-                            ? `先行#${nextSigner!.sequence}完了待ち`
-                            : s.signer_status}
+                      {s.signer_status === "SIGNED" ? "署名済み" : s.signer_status === "DECLINED" ? "辞退" : "未署名"}
                     </span>
                   </td>
                   <td>{s.signed_at ?? "-"}</td>
                   <td>
                     {s.signer_status !== "SIGNED" && (
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {isCurrentTurn && (
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={busySignerId === s.id}
-                            onClick={() => void handleSignNow(s.id)}
-                          >
-                            今すぐ押印・署名
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={busySignerId === s.id}
+                          onClick={() => void handleSignNow(s.id)}
+                        >
+                          今すぐ押印・署名
+                        </button>
                         <button
                           type="button"
                           className="btn"
@@ -1106,14 +1127,9 @@ export function ContractDetailPage() {
                         >
                           {copiedId === s.id ? "コピー済み" : "招待リンク発行・コピー"}
                         </button>
-                        {canResetPasskeys && (
+                        {isOwnerOrAdmin && (
                           <PasskeyResetButton contractId={contract.id} signerId={s.id} signerName={s.display_name} />
                         )}
-                      </div>
-                    )}
-                    {waitingPrior && (
-                      <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-                        ※ #{nextSigner!.sequence} の完了後に署名可能になります
                       </div>
                     )}
                     {inviteUrls[s.id] && (

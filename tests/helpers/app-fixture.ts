@@ -12,7 +12,6 @@ import { uuidv7 } from "../../src/crypto/hashing.ts";
 import { unzipSync } from "fflate";
 import {
   addContractSigner,
-  completeSignerSignature,
   confirmSigningIntent,
   createDraftContract,
   createInviteSignerWebAuthnRegOptions,
@@ -296,16 +295,18 @@ export async function confirmIntentWithPasskey(
   env: TestEnv,
   inviteToken: string,
   auth: TestVirtualAuthenticator
-): Promise<Awaited<ReturnType<typeof createSigningIntentChallenge>>> {
+): Promise<
+  Awaited<ReturnType<typeof createSigningIntentChallenge>> & { confirmed: Awaited<ReturnType<typeof confirmSigningIntent>> }
+> {
   const intent = await createSigningIntentChallenge(env.deps, { inviteToken });
-  await confirmSigningIntent(env.deps, {
+  const confirmed = await confirmSigningIntent(env.deps, {
     inviteToken,
     intentId: intent.intentId,
     webauthnChallengeId: intent.webauthn!.challengeId,
     webauthnResponse: await auth.authenticate(intent.webauthn!.options.challenge, TEST_ORIGIN, TEST_RP_ID),
     mldsa65SignatureB64: await pqConsentSignatureB64(auth, intent.canonicalIntentHash),
   });
-  return intent;
+  return { ...intent, confirmed };
 }
 
 /** Logs a user in without HTTP (for tenants built with createFrozenContract). */
@@ -333,17 +334,22 @@ export function addTenant(env: TestEnv, name: string, ownerEmail: string): { ten
   return { tenantId, ownerUserId: addUser(env, tenantId, "owner", ownerEmail) };
 }
 
-/** Every party registers a passkey, confirms and signs in sequence. Returns the sealed package id. */
+/** Every party registers a passkey and consents; the last consent seals the package. Returns its id. */
 export async function signAllParties(env: TestEnv, fc: FrozenContract): Promise<string> {
-  let evidencePackageId: string | undefined;
   for (const signer of fc.signers) {
     const auth = await registerSignerPasskey(env, signer.inviteToken);
-    const intent = await confirmIntentWithPasskey(env, signer.inviteToken, auth);
-    const res = await completeSignerSignature(env.deps, { inviteToken: signer.inviteToken, intentId: intent.intentId });
-    evidencePackageId = res.evidencePackageId;
+    await confirmIntentWithPasskey(env, signer.inviteToken, auth);
   }
-  if (!evidencePackageId) throw new Error("contract did not complete");
-  return evidencePackageId;
+  return sealedPackageId(env, fc.contractId);
+}
+
+/** The evidence package the last consent sealed. */
+export function sealedPackageId(env: TestEnv, contractId: string): string {
+  const pkg = env.db.query("SELECT id FROM evidence_packages WHERE contract_id = ?1").get(contractId) as {
+    id: string;
+  } | null;
+  if (!pkg) throw new Error("contract did not complete");
+  return pkg.id;
 }
 
 export function loadEvidenceZip(env: TestEnv, packageId: string): { zipBytes: Uint8Array; files: Record<string, Uint8Array> } {

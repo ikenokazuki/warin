@@ -5,7 +5,6 @@ import type {
   RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { zipSync } from "fflate";
-import { PDFDocument } from "pdf-lib";
 import {
   lookupActiveInvite,
   markInviteUsed,
@@ -29,12 +28,8 @@ import {
 import { appendAuditEvent, type StoredAuditEvent } from "../evidence/audit-chain.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
 import { createAndSignStageAttestation } from "../evidence/stage-attestation.ts";
-import { normalizedToPdfRect } from "../pdf/coordinates.ts";
-import { renderPreparedContractPdf, type StampFieldRecord } from "../pdf/render.ts";
-import {
-  appendVisualStampsIncremental,
-  type IncrementalVisualStamp,
-} from "../pdf/signing/incremental.ts";
+import { renderFinalPdf } from "../pdf/final-pdf.ts";
+import { freezeContractPdf, type StampFieldRecord } from "../pdf/render.ts";
 import type { SignerClient } from "../process/uds-client.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import {
@@ -109,16 +104,6 @@ function getActivePqcKeyMeta(db: Database): { id: string; key_version: number } 
     )
     .get() as { id: string; key_version: number } | null;
   if (!row) throw new Error("ACTIVE_PQC_KEY_NOT_FOUND");
-  return row;
-}
-
-function getActivePadesKeyMeta(db: Database): { id: string; key_version: number } {
-  const row = db
-    .query(
-      "SELECT id, key_version FROM crypto_keys WHERE key_purpose = 'pades-signing' AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1"
-    )
-    .get() as { id: string; key_version: number } | null;
-  if (!row) throw new Error("ACTIVE_PADES_KEY_NOT_FOUND");
   return row;
 }
 
@@ -576,28 +561,10 @@ export async function prepareAndFreezeContract(
   const stampFields = readStampFieldRecords(deps.db, opts.contractId, contract.current_version);
   const stampsConfigSha256 = canonicalStampsConfig(stampFields).sha256;
 
-  const firstSigner = deps.db
-    .query(
-      `SELECT cs.id, si.display_name FROM contract_signers cs
-       JOIN signer_identities si ON si.id = cs.signer_identity_id
-       WHERE cs.contract_id = ?1 ORDER BY cs.sequence ASC LIMIT 1`
-    )
-    .get(opts.contractId) as { id: string; display_name: string };
+  // Stamps are drawn once, into the final PDF, after every party has consented.
+  const frozenPdf = await freezeContractPdf(rawPdf);
 
-  const preparedPdf = await renderPreparedContractPdf({
-    sourcePdfBytes: rawPdf,
-    // Defer burning visual stamps until each signer actually signs.
-    stampFields: [],
-    firstSignatureMeta: {
-      reason: `Agreement signing (${firstSigner.display_name})`,
-      location: "Japan",
-      contactInfo: "contract-witness",
-      signerName: "Self-Hosted Witness Signer",
-      signingTime: new Date(),
-    },
-  });
-
-  const frozenBlob = deps.blobStore.putBlob(preparedPdf, {
+  const frozenBlob = deps.blobStore.putBlob(frozenPdf, {
     tenantId: opts.tenantId,
     objectId: opts.contractId,
     version: contract.current_version,
@@ -725,7 +692,6 @@ export function declareSignerIdentityAndReview(
     .get(invite.contractSignerId) as { signer_status: SignerStatus };
   // The passkey-signed intent carries the declared identity; it must not drift after consent.
   if (signer.signer_status === "SIGNED") throw new Error("SIGNER_ALREADY_SIGNED");
-  if (signer.signer_status === "INTENT_CONFIRMED") throw new Error("SIGNER_INTENT_ALREADY_CONFIRMED");
 
   const nowIso = new Date().toISOString();
   const tx = deps.db.transaction(() => {
@@ -829,9 +795,6 @@ export function updateSignerOwnStampFields(
   if (!signer) throw new Error("SIGNER_NOT_FOUND");
   if (signer.signer_status === "SIGNED") {
     throw new Error("SIGNER_ALREADY_SIGNED");
-  }
-  if (signer.signer_status === "INTENT_CONFIRMED") {
-    throw new Error("SIGNER_INTENT_ALREADY_CONFIRMED");
   }
 
   const contract = deps.db
@@ -1237,11 +1200,6 @@ export async function createSigningIntentChallenge(
   opts: { inviteToken: string }
 ) {
   const invite = lookupActiveInvite(deps.db, opts.inviteToken);
-  const signerState = deps.db
-    .query("SELECT signer_status FROM contract_signers WHERE id = ?1")
-    .get(invite.contractSignerId) as { signer_status: SignerStatus } | null;
-  // A confirmed intent stays usable for /complete; a new one would prompt for the passkey and then fail.
-  if (signerState?.signer_status === "INTENT_CONFIRMED") throw new Error("SIGNER_INTENT_ALREADY_CONFIRMED");
   const contract = deps.db
     .query("SELECT current_version FROM contracts WHERE id = ?1")
     .get(invite.contractId) as { current_version: number };
@@ -1341,7 +1299,14 @@ export async function confirmSigningIntent(
     mldsa65SignatureB64: string;
     nowMs?: number;
   }
-): Promise<{ intentId: string; confirmedAt: string }> {
+): Promise<{
+  intentId: string;
+  confirmedAt: string;
+  contractCompleted: boolean;
+  finalPdfSha256?: string;
+  /** Set when the consent was stored but finalizing the contract failed; the issuer can retry it. */
+  finalizeError?: string;
+}> {
   const nowMs = opts.nowMs ?? Date.now();
   const invite = lookupActiveInvite(deps.db, opts.inviteToken, nowMs);
 
@@ -1436,7 +1401,7 @@ export async function confirmSigningIntent(
       .query(
         `UPDATE signature_intents SET auth_method = ?1, auth_result_json = ?2, confirmed_at = ?3,
            webauthn_credential_id = ?4, webauthn_client_data_json = ?5, webauthn_authenticator_data = ?6,
-           webauthn_signature = ?7, webauthn_user_handle = ?8, mldsa65_signature = ?10
+           webauthn_signature = ?7, webauthn_user_handle = ?8, mldsa65_signature = ?10, consumed_at = ?3
          WHERE id = ?9 AND confirmed_at IS NULL`
       )
       .run(
@@ -1456,11 +1421,14 @@ export async function confirmSigningIntent(
     const signer = deps.db
       .query("SELECT signer_status FROM contract_signers WHERE id = ?1")
       .get(invite.contractSignerId) as { signer_status: SignerStatus };
-    assertSignerTransition(signer.signer_status, "INTENT_CONFIRMED");
-
+    // The passkey and ML-DSA signatures are the signer's signature: the signer is done here.
+    assertSignerTransition(signer.signer_status, "SIGNED");
     deps.db
-      .query("UPDATE contract_signers SET signer_status = 'INTENT_CONFIRMED', intent_document_sha256 = ?1 WHERE id = ?2")
-      .run(intentRow.document_sha256, invite.contractSignerId);
+      .query(
+        "UPDATE contract_signers SET signer_status = 'SIGNED', signed_at = ?1, intent_document_sha256 = ?2 WHERE id = ?3"
+      )
+      .run(confirmedAt, intentRow.document_sha256, invite.contractSignerId);
+    markInviteUsed(deps.db, invite.inviteId);
 
     authAuditEv = appendAuditEvent(deps.db, {
       tenantId: contract.tenant_id,
@@ -1515,590 +1483,160 @@ export async function confirmSigningIntent(
     signingKeyVersion: pqcKey.key_version,
   });
 
-  return { intentId: intentRow.id, confirmedAt };
-}
-
-/**
- * Executes server-side PAdES signing via the isolated Signer Worker.
- * Idempotent per intentId; when all signers complete, seals Completion Certificate & Evidence Package.
- */
-export async function completeSignerSignature(
-  deps: WorkflowDeps,
-  opts: {
-    inviteToken: string;
-    intentId: string;
-  }
-): Promise<{
-  signedPdfSha256: string;
-  contractCompleted: boolean;
-  evidencePackageId?: string;
-}> {
-  // Check if this intent already completed a signature operation (idempotent retry)
-  const existingIntent = deps.db
-    .query("SELECT * FROM signature_intents WHERE id = ?1")
-    .get(opts.intentId) as {
-    id: string;
-    contract_signer_id: string;
-    document_version: number;
-    document_sha256: string;
-    stamps_config_canonical_json: string | null;
-    confirmed_at: string | null;
-    consumed_at: string | null;
-  } | null;
-
-  if (!existingIntent) throw new Error("INTENT_NOT_FOUND");
-  if (!existingIntent.confirmed_at) throw new Error("INTENT_NOT_CONFIRMED");
-
-  const existingOp = deps.db
-    .query("SELECT * FROM signing_operations WHERE intent_event_id = ?1 AND operation_type = 'sign-pades'")
-    .get(existingIntent.id) as {
-    operation_id: string;
-    contract_id: string;
-    status: string;
-    result_sha256: string | null;
-  } | null;
-
-  if (existingOp && existingOp.status === "COMPLETED" && existingOp.result_sha256) {
-    const pkg = deps.db
-      .query("SELECT id FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2")
-      .get(existingOp.contract_id, existingIntent.document_version) as { id: string } | null;
+  try {
+    const fin = await finalizeContractIfAllSigned(deps, invite.contractId);
     return {
-      signedPdfSha256: existingOp.result_sha256,
-      contractCompleted: pkg !== null,
-      ...(pkg ? { evidencePackageId: pkg.id } : {}),
+      intentId: intentRow.id,
+      confirmedAt,
+      contractCompleted: fin.completed,
+      ...(fin.finalPdfSha256 ? { finalPdfSha256: fin.finalPdfSha256 } : {}),
+    };
+  } catch (err) {
+    return {
+      intentId: intentRow.id,
+      confirmedAt,
+      contractCompleted: false,
+      finalizeError: err instanceof Error ? err.message : String(err),
     };
   }
+}
 
-  const invite = lookupActiveInvite(deps.db, opts.inviteToken);
-  if (invite.contractSignerId !== existingIntent.contract_signer_id) {
-    throw new Error("INVITE_INTENT_SIGNER_MISMATCH");
-  }
+export interface FinalizeResult {
+  completed: boolean;
+  finalPdfSha256?: string;
+  evidencePackageId?: string;
+}
 
+/** One run per contract in this process: concurrent callers share it (the transaction below guards the DB). */
+const finalizeInFlight = new Map<string, Promise<FinalizeResult>>();
+
+/**
+ * When every signer has signed: renders the final PDF once, marks the contract SIGNED and seals the evidence.
+ * Idempotent: a SIGNED contract returns its existing (or newly sealed) package.
+ */
+export function finalizeContractIfAllSigned(deps: WorkflowDeps, contractId: string): Promise<FinalizeResult> {
+  const running = finalizeInFlight.get(contractId);
+  if (running) return running;
+  const run = finalizeOnce(deps, contractId).finally(() => finalizeInFlight.delete(contractId));
+  finalizeInFlight.set(contractId, run);
+  return run;
+}
+
+async function finalizeOnce(deps: WorkflowDeps, contractId: string): Promise<FinalizeResult> {
   const contract = deps.db
-    .query("SELECT * FROM contracts WHERE id = ?1")
-    .get(invite.contractId) as {
+    .query("SELECT id, tenant_id, status, current_version, created_by_user_id FROM contracts WHERE id = ?1")
+    .get(contractId) as {
     id: string;
     tenant_id: string;
     status: ContractStatus;
     current_version: number;
     created_by_user_id: string;
-  };
+  } | null;
+  if (!contract) throw new Error("CONTRACT_NOT_FOUND");
 
-  const signerRow = deps.db
-    .query(
-      `SELECT cs.*, si.display_name, si.email_normalized
-       FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
-       WHERE cs.id = ?1`
-    )
-    .get(invite.contractSignerId) as {
-    id: string;
-    sequence: number;
-    signer_status: SignerStatus;
-    declared_name: string | null;
-    display_name: string;
-    email_normalized: string | null;
-  };
+  if (contract.status !== "SIGNED") {
+    const signers = deps.db
+      .query("SELECT id, sequence, signer_status FROM contract_signers WHERE contract_id = ?1 ORDER BY sequence ASC")
+      .all(contractId) as Array<{ id: string; sequence: number; signer_status: SignerStatus }>;
+    if (signers.length === 0 || signers.some((s) => s.signer_status !== "SIGNED")) return { completed: false };
 
-  const docRow = deps.db
-    .query("SELECT * FROM contract_documents WHERE contract_id = ?1 AND version = ?2")
-    .get(contract.id, contract.current_version) as {
-    storage_key: string;
-    wrapped_dek_json: string;
-    sha256: string;
-    frozen_pdf_sha256: string;
-    frozen_storage_key: string;
-    frozen_wrapped_dek_json: string;
-    encryption_key_version: number;
-  };
-
-  if (docRow.frozen_pdf_sha256 !== existingIntent.document_sha256) {
-    throw new Error("DOCUMENT_HASH_CHANGED");
-  }
-
-  const padesKey = getActivePadesKeyMeta(deps.db);
-  const pqcKey = getActivePqcKeyMeta(deps.db);
-  const operationId = existingOp?.operation_id ?? `pades-${existingIntent.id}`;
-  const nowIso = new Date().toISOString();
-
-  let alreadyCompletedResult: {
-    signedPdfSha256: string;
-    contractCompleted: boolean;
-    evidencePackageId?: string;
-  } | null = null;
-  let hasExistingSignatures = false;
-  let nextRevision = 1;
-  let inputPdfBytes!: Uint8Array;
-  let inputPdfSha256 = "";
-
-  // Atomically validate sequence order, acquire SERVER_SIGNING contract lock,
-  // snapshot the latest PDF revision, consume intent, and authorize operation.
-  const preTx = deps.db.transaction(() => {
-    const opRow = deps.db
+    const doc = deps.db
       .query(
-        "SELECT operation_id, status, result_sha256 FROM signing_operations WHERE intent_event_id = ?1 AND operation_type = 'sign-pades'"
+        `SELECT frozen_storage_key, frozen_wrapped_dek_json, frozen_pdf_sha256, encryption_key_version
+         FROM contract_documents WHERE contract_id = ?1 AND version = ?2`
       )
-      .get(existingIntent.id) as {
-      operation_id: string;
-      status: string;
-      result_sha256: string | null;
-    } | null;
-
-    if (opRow && opRow.status === "COMPLETED" && opRow.result_sha256) {
-      const pkg = deps.db
-        .query("SELECT id FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2")
-        .get(contract.id, existingIntent.document_version) as { id: string } | null;
-      alreadyCompletedResult = {
-        signedPdfSha256: opRow.result_sha256,
-        contractCompleted: pkg !== null,
-        ...(pkg ? { evidencePackageId: pkg.id } : {}),
-      };
-      return;
-    }
-
-    if (opRow && opRow.status === "PENDING") {
-      throw new Error("SIGNING_OPERATION_IN_PROGRESS_CONFLICT");
-    }
-
-    const currentContract = deps.db
-      .query("SELECT status FROM contracts WHERE id = ?1")
-      .get(contract.id) as { status: ContractStatus };
-
-    if (currentContract.status === "SERVER_SIGNING") {
-      throw new Error("CONTRACT_SIGNING_IN_PROGRESS_CONFLICT");
-    }
-    if (
-      currentContract.status !== "READY_FOR_SIGNATURE" &&
-      currentContract.status !== "SIGNER_REVIEWED" &&
-      currentContract.status !== "INTENT_CONFIRMED"
-    ) {
-      throw new Error(`INVALID_CONTRACT_TRANSITION: ${currentContract.status} -> SERVER_SIGNING`);
-    }
-
-    const priorPending = (
-      deps.db
-        .query(
-          "SELECT COUNT(*) AS cnt FROM contract_signers WHERE contract_id = ?1 AND sequence < ?2 AND signer_status != 'SIGNED'"
-        )
-        .get(contract.id, signerRow.sequence) as { cnt: number }
-    ).cnt;
-    if (priorPending > 0) {
-      throw new Error("PRIOR_SIGNER_NOT_COMPLETED_CONFLICT");
-    }
-
-    const lockRes = deps.db
-      .query(
-        "UPDATE contracts SET status = 'SERVER_SIGNING', updated_at = ?1 WHERE id = ?2 AND status IN ('READY_FOR_SIGNATURE', 'SIGNER_REVIEWED', 'INTENT_CONFIRMED')"
-      )
-      .run(nowIso, contract.id);
-    if (lockRes.changes !== 1) {
-      throw new Error("CONTRACT_SIGNING_IN_PROGRESS_CONFLICT");
-    }
-
-    // Pick input PDF inside IMMEDIATE lock: latest signed revision if previous signer signed, else frozen draft
-    const prevSigs = deps.db
-      .query(
-        "SELECT * FROM pdf_signatures WHERE contract_id = ?1 AND document_version = ?2 ORDER BY pdf_revision DESC LIMIT 1"
-      )
-      .all(contract.id, contract.current_version) as Array<{
-      pdf_revision: number;
-      signed_pdf_sha256: string;
-      signed_pdf_storage_key: string;
-      signed_pdf_wrapped_dek_json: string;
-    }>;
-
-    hasExistingSignatures = prevSigs.length > 0;
-    nextRevision = hasExistingSignatures ? prevSigs[0]!.pdf_revision + 1 : 1;
-    inputPdfBytes = hasExistingSignatures
-      ? deps.blobStore.getBlob(
-          prevSigs[0]!.signed_pdf_storage_key,
-          prevSigs[0]!.signed_pdf_wrapped_dek_json,
-          {
-            tenantId: contract.tenant_id,
-            objectId: contract.id,
-            version: contract.current_version,
-            contentType: "application/pdf",
-          },
-          prevSigs[0]!.signed_pdf_sha256
-        )
-      : deps.blobStore.getBlob(
-          docRow.frozen_storage_key,
-          docRow.frozen_wrapped_dek_json,
-          {
-            tenantId: contract.tenant_id,
-            objectId: contract.id,
-            version: contract.current_version,
-            contentType: "application/pdf-frozen",
-          },
-          docRow.frozen_pdf_sha256,
-          docRow.encryption_key_version
-        );
-    inputPdfSha256 = sha256Hex(inputPdfBytes);
-
-    const consumeRes = deps.db
-      .query("UPDATE signature_intents SET consumed_at = ?1 WHERE id = ?2 AND consumed_at IS NULL")
-      .run(nowIso, existingIntent.id);
-    if (consumeRes.changes !== 1 && !opRow) {
-      throw new Error("INTENT_ALREADY_CONSUMED");
-    }
-
-    if (!opRow) {
-      deps.db
-        .query(
-          `INSERT INTO signing_operations (
-            operation_id, contract_id, document_version, signer_id, intent_event_id,
-            operation_type, requested_document_sha256, key_id, key_version, status, requested_at
-          ) VALUES (?1, ?2, ?3, ?4, ?5, 'sign-pades', ?6, ?7, ?8, 'PENDING', ?9)`
-        )
-        .run(
-          operationId,
-          contract.id,
-          contract.current_version,
-          signerRow.id,
-          existingIntent.id,
-          inputPdfSha256,
-          padesKey.id,
-          padesKey.key_version,
-          nowIso
-        );
-    } else {
-      deps.db
-        .query(
-          `UPDATE signing_operations
-           SET status = 'PENDING', failure_code = NULL, requested_document_sha256 = ?1, requested_at = ?2
-           WHERE operation_id = ?3`
-        )
-        .run(inputPdfSha256, nowIso, operationId);
-    }
-
-    appendAuditEvent(deps.db, {
-      tenantId: contract.tenant_id,
-      actorId: invite.signerIdentityId,
-      actorRole: "external_signer",
-      eventType: "SIGNATURE_OPERATION_AUTHORIZED",
-      objectType: "signing_operation",
-      objectId: operationId,
-      documentVersion: contract.current_version,
-      documentSha256: inputPdfSha256,
-      intentEventId: existingIntent.id,
-    });
-  });
-  preTx.immediate();
-
-  if (alreadyCompletedResult) {
-    return alreadyCompletedResult;
-  }
-
-  let verifiedOutSha = "";
-  let serverSigEv!: StoredAuditEvent;
-  let signerAcceptedEv!: StoredAuditEvent;
-  let allCompletedEv: StoredAuditEvent | null = null;
-  let allSigned = false;
-
-  try {
-    // Render exactly what the signer consented to, not the live stamp_fields rows.
-    if (!existingIntent.stamps_config_canonical_json) throw new Error("INTENT_STAMPS_SNAPSHOT_MISSING");
-    const signerStampFields = (
-      JSON.parse(existingIntent.stamps_config_canonical_json) as StampFieldRecord[]
-    ).filter((f) => f.signerId === signerRow.id);
-
-    if (!hasExistingSignatures) {
-      if (signerStampFields.length > 0) {
-        const rawPdf = deps.blobStore.getBlob(
-          docRow.storage_key,
-          docRow.wrapped_dek_json,
-          {
-            tenantId: contract.tenant_id,
-            objectId: contract.id,
-            version: contract.current_version,
-            contentType: "application/pdf",
-          },
-          docRow.sha256,
-          docRow.encryption_key_version
-        );
-        const preparedWithStamps = await renderPreparedContractPdf({
-          sourcePdfBytes: rawPdf,
-          stampFields: signerStampFields,
-          firstSignatureMeta: {
-            reason: `Agreed by ${signerRow.declared_name ?? signerRow.display_name} (${existingIntent.id})`,
-            location: "Japan",
-            contactInfo: signerRow.email_normalized ?? "witness-signer",
-            signerName: "Self-Hosted Witness Signer",
-            signingTime: new Date(nowIso),
-          },
-        });
-        inputPdfBytes = new Uint8Array(preparedWithStamps);
-        inputPdfSha256 = sha256Hex(inputPdfBytes);
-        deps.db
-          .query("UPDATE signing_operations SET requested_document_sha256 = ?1 WHERE operation_id = ?2")
-          .run(inputPdfSha256, operationId);
-      }
-    } else if (signerStampFields.length > 0) {
-      const pdfDoc = await PDFDocument.load(inputPdfBytes);
-      const pages = pdfDoc.getPages();
-      const visualStamps: IncrementalVisualStamp[] = [];
-      for (const field of signerStampFields) {
-        const pngB64 =
-          field.appearanceConfig.renderedPngBase64 ?? field.appearanceConfig.pngBase64;
-        if (!pngB64) continue;
-        const page = pages[field.pageIndex];
-        if (!page) throw new Error(`INVALID_PAGE_INDEX: ${field.pageIndex}`);
-        const rotAngle = page.getRotation().angle;
-        if (rotAngle !== 0 && rotAngle !== 90 && rotAngle !== 180 && rotAngle !== 270) {
-          throw new Error(`UNSUPPORTED_PAGE_ROTATION: ${rotAngle}`);
-        }
-        const rect = normalizedToPdfRect(
-          {
-            xNorm: field.xNorm,
-            yNorm: field.yNorm,
-            widthNorm: field.widthNorm,
-            heightNorm: field.heightNorm,
-            rotationDeg: field.rotationDeg,
-          },
-          {
-            mediaBox: page.getMediaBox(),
-            cropBox: page.getCropBox(),
-            rotation: rotAngle,
-          }
-        );
-        visualStamps.push({
-          pageIndex: field.pageIndex,
-          rect: [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-          pngBytes: Buffer.from(pngB64, "base64"),
-        });
-      }
-      if (visualStamps.length > 0) {
-        const stampedBuf = appendVisualStampsIncremental(
-          Buffer.from(inputPdfBytes),
-          visualStamps
-        );
-        inputPdfBytes = new Uint8Array(stampedBuf);
-        inputPdfSha256 = sha256Hex(inputPdfBytes);
-        deps.db
-          .query("UPDATE signing_operations SET requested_document_sha256 = ?1 WHERE operation_id = ?2")
-          .run(inputPdfSha256, operationId);
-      }
-    }
-
-    // Call isolated Signer Worker
-    const workerResp = await deps.signerClient.send({
-      op: "sign-pades",
-      protocolVersion: APP_PROTOCOL_CONSTANTS.UDS_PROTOCOL_VERSION,
-      operationId,
-      requestNonce: randomTokenBase64Url(16),
-      contractId: contract.id,
-      documentVersion: contract.current_version,
-      documentSha256: inputPdfSha256,
-      signerId: signerRow.id,
-      action: "APPROVE_AND_SIGN",
-      intentEventId: existingIntent.id,
-      keyId: padesKey.id,
-      keyVersion: padesKey.key_version,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      payloadLength: inputPdfBytes.length,
-      payloadBase64: Buffer.from(inputPdfBytes).toString("base64"),
-      signatureMeta: {
-        fieldName: `Signature${nextRevision}`,
-        reason: `Agreed by ${signerRow.declared_name ?? signerRow.display_name} (${existingIntent.id})`,
-        location: "Japan",
-        contactInfo: signerRow.email_normalized ?? "witness-signer",
-        signerName: "Self-Hosted Witness Signer",
-        signingTimeIso: nowIso,
-        hasExistingSignatures,
+      .get(contractId, contract.current_version) as {
+      frozen_storage_key: string;
+      frozen_wrapped_dek_json: string;
+      frozen_pdf_sha256: string;
+      encryption_key_version: number;
+    };
+    const frozenPdf = deps.blobStore.getBlob(
+      doc.frozen_storage_key,
+      doc.frozen_wrapped_dek_json,
+      {
+        tenantId: contract.tenant_id,
+        objectId: contractId,
+        version: contract.current_version,
+        contentType: "application/pdf-frozen",
       },
-    });
-
-    if (!workerResp.ok || workerResp.op !== "sign-pades") {
-      const failureCode = workerResp.ok ? "BAD_OP" : workerResp.errorCode;
-      deps.db
-        .query("UPDATE signing_operations SET status = 'FAILED', failure_code = ?1 WHERE operation_id = ?2")
-        .run(failureCode, operationId);
-      throw new Error(
-        `PADES_SIGN_FAILED: ${workerResp.ok ? "bad op" : workerResp.message}`
+      doc.frozen_pdf_sha256,
+      doc.encryption_key_version
+    );
+    // Draw exactly the stamps each signer consented to (the intent's snapshot), not the live rows.
+    const renderInput = signers.map((s) => {
+      const intent = deps.db
+        .query(
+          `SELECT stamps_config_canonical_json FROM signature_intents
+           WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL AND consumed_at IS NOT NULL
+           ORDER BY consumed_at DESC LIMIT 1`
+        )
+        .get(s.id) as { stamps_config_canonical_json: string | null } | null;
+      if (!intent?.stamps_config_canonical_json) throw new Error(`INTENT_STAMPS_SNAPSHOT_MISSING: ${s.id}`);
+      const fields = (JSON.parse(intent.stamps_config_canonical_json) as StampFieldRecord[]).filter(
+        (f) => f.signerId === s.id
       );
-    }
-
-    const signedPdfBytes = new Uint8Array(Buffer.from(workerResp.signedPdfBase64, "base64"));
-    verifiedOutSha = sha256Hex(signedPdfBytes);
-    if (verifiedOutSha !== workerResp.signedPdfSha256) {
-      throw new Error("WORKER_SIGNED_PDF_SHA_MISMATCH");
-    }
-
-    const signedBlob = deps.blobStore.putBlob(signedPdfBytes, {
+      return { signerId: s.id, sequence: s.sequence, stampFields: fields };
+    });
+    const finalPdf = await renderFinalPdf(frozenPdf, renderInput);
+    const finalBlob = deps.blobStore.putBlob(finalPdf, {
       tenantId: contract.tenant_id,
-      objectId: contract.id,
+      objectId: contractId,
       version: contract.current_version,
       contentType: "application/pdf",
     });
 
-    const completedAt = new Date().toISOString();
-    const postTx = deps.db.transaction(() => {
-      deps.db
-        .query(
-          "UPDATE signing_operations SET status = 'COMPLETED', result_sha256 = ?1, completed_at = ?2 WHERE operation_id = ?3"
-        )
-        .run(verifiedOutSha, completedAt, operationId);
-
-      deps.db
-        .query(
-          `INSERT INTO pdf_signatures (
-            id, contract_id, document_version, contract_signer_id, signature_operation_id,
-            signature_type, algorithm, certificate_fingerprint, pdf_revision, byte_range_json,
-            signed_pdf_sha256, signed_pdf_storage_key, signed_pdf_wrapped_dek_json,
-            validation_status, created_at
-          ) VALUES (?1, ?2, ?3, ?4, ?5, 'pades-b-b', 'RSA-3072', ?6, ?7, ?8, ?9, ?10, ?11, 'valid', ?12)`
-        )
-        .run(
-          uuidv7(),
-          contract.id,
-          contract.current_version,
-          signerRow.id,
-          operationId,
-          workerResp.certificateFingerprint,
-          nextRevision,
-          JSON.stringify(workerResp.byteRange),
-          verifiedOutSha,
-          signedBlob.storageKey,
-          signedBlob.wrappedDekJson,
-          completedAt
-        );
-
-      markInviteUsed(deps.db, invite.inviteId);
-      deps.db
-        .query("UPDATE contract_signers SET signer_status = 'SIGNED', signed_at = ?1 WHERE id = ?2")
-        .run(completedAt, signerRow.id);
-
-      serverSigEv = appendAuditEvent(deps.db, {
-        tenantId: contract.tenant_id,
-        actorId: invite.signerIdentityId,
-        actorRole: "external_signer",
-        eventType: "SERVER_SIGNATURE_CREATED",
-        objectType: "signing_operation",
-        objectId: operationId,
-        documentVersion: contract.current_version,
-        documentSha256: verifiedOutSha,
-        intentEventId: existingIntent.id,
-        metadata: {
-          pdfRevision: nextRevision,
-          byteRange: workerResp.byteRange,
-          certificateFingerprint: workerResp.certificateFingerprint,
-        },
-      });
-
-      signerAcceptedEv = appendAuditEvent(deps.db, {
-        tenantId: contract.tenant_id,
-        actorId: invite.signerIdentityId,
-        actorRole: "external_signer",
-        eventType: "SIGNER_ACCEPTED",
-        objectType: "contract_signer",
-        objectId: signerRow.id,
-        documentVersion: contract.current_version,
-        documentSha256: verifiedOutSha,
-        intentEventId: existingIntent.id,
-      });
-
-      const remaining = (
+    deps.db
+      .transaction(() => {
+        const now = deps.db.query("SELECT status FROM contracts WHERE id = ?1").get(contractId) as {
+          status: ContractStatus;
+        };
+        const unsigned = (
+          deps.db
+            .query("SELECT COUNT(*) AS n FROM contract_signers WHERE contract_id = ?1 AND signer_status != 'SIGNED'")
+            .get(contractId) as { n: number }
+        ).n;
+        if (now.status === "SIGNED" || unsigned > 0) return;
+        assertContractTransition(now.status, "SIGNED");
+        const nowIso = new Date().toISOString();
         deps.db
-          .query("SELECT COUNT(*) AS cnt FROM contract_signers WHERE contract_id = ?1 AND signer_status != 'SIGNED'")
-          .get(contract.id) as { cnt: number }
-      ).cnt;
-
-      if (remaining === 0) {
-        allSigned = true;
+          .query(
+            `UPDATE contract_documents SET final_pdf_sha256 = ?1, final_storage_key = ?2, final_wrapped_dek_json = ?3
+             WHERE contract_id = ?4 AND version = ?5`
+          )
+          .run(finalBlob.sha256, finalBlob.storageKey, finalBlob.wrappedDekJson, contractId, contract.current_version);
         deps.db
           .query("UPDATE contracts SET status = 'SIGNED', completed_at = ?1, updated_at = ?1 WHERE id = ?2")
-          .run(completedAt, contract.id);
-
-        allCompletedEv = appendAuditEvent(deps.db, {
+          .run(nowIso, contractId);
+        appendAuditEvent(deps.db, {
           tenantId: contract.tenant_id,
           actorId: contract.created_by_user_id,
           actorRole: "system",
           eventType: "ALL_PARTIES_COMPLETED",
           objectType: "contract",
-          objectId: contract.id,
+          objectId: contractId,
           documentVersion: contract.current_version,
-          documentSha256: verifiedOutSha,
+          documentSha256: finalBlob.sha256,
         });
-      } else {
-        deps.db
-          .query("UPDATE contracts SET status = 'READY_FOR_SIGNATURE', updated_at = ?1 WHERE id = ?2")
-          .run(completedAt, contract.id);
-      }
-    });
-    postTx.immediate();
-  } catch (err) {
-    const failIso = new Date().toISOString();
-    const failCode = err instanceof Error ? err.message.slice(0, 120) : "SIGNING_FAILED";
-    const rollbackTx = deps.db.transaction(() => {
-      deps.db
-        .query(
-          "UPDATE signing_operations SET status = 'FAILED', failure_code = COALESCE(failure_code, ?1) WHERE operation_id = ?2 AND status = 'PENDING'"
-        )
-        .run(failCode, operationId);
-      deps.db
-        .query(
-          "UPDATE contracts SET status = 'READY_FOR_SIGNATURE', updated_at = ?1 WHERE id = ?2 AND status = 'SERVER_SIGNING'"
-        )
-        .run(failIso, contract.id);
-    });
-    rollbackTx.immediate();
-    throw err;
+      })
+      .immediate();
   }
 
-  await createAndSignStageAttestation(deps.db, deps.signerClient, {
-    auditEvent: serverSigEv,
-    contractId: contract.id,
-    documentVersion: contract.current_version,
-    documentSha256: verifiedOutSha,
-    signerId: signerRow.id,
-    action: "SERVER_SIGNATURE_CREATED",
-    result: "signed",
-    signatureOperationId: operationId,
-    signingKeyId: pqcKey.id,
-    signingKeyVersion: pqcKey.key_version,
+  const done = deps.db
+    .query(
+      `SELECT c.status, cd.final_pdf_sha256 FROM contracts c
+       JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
+       WHERE c.id = ?1`
+    )
+    .get(contractId) as { status: ContractStatus; final_pdf_sha256: string | null };
+  if (done.status !== "SIGNED" || !done.final_pdf_sha256) return { completed: false };
+
+  const sealed = await sealEvidencePackage(deps.db, deps.blobStore, deps.signerClient, {
+    contractId,
+    actorUserId: contract.created_by_user_id,
+    actorRole: "system",
   });
-
-  await createAndSignStageAttestation(deps.db, deps.signerClient, {
-    auditEvent: signerAcceptedEv,
-    contractId: contract.id,
-    documentVersion: contract.current_version,
-    documentSha256: verifiedOutSha,
-    signerId: signerRow.id,
-    action: "SIGNER_ACCEPTED",
-    result: "accepted",
-    signatureOperationId: operationId,
-    signingKeyId: pqcKey.id,
-    signingKeyVersion: pqcKey.key_version,
-  });
-
-  if (allSigned && allCompletedEv) {
-    await createAndSignStageAttestation(deps.db, deps.signerClient, {
-      auditEvent: allCompletedEv,
-      contractId: contract.id,
-      documentVersion: contract.current_version,
-      documentSha256: verifiedOutSha,
-      signerId: null,
-      action: "ALL_PARTIES_COMPLETED",
-      result: "completed",
-      signingKeyId: pqcKey.id,
-      signingKeyVersion: pqcKey.key_version,
-    });
-
-    const sealed = await sealEvidencePackage(deps.db, deps.blobStore, deps.signerClient, {
-      contractId: contract.id,
-      actorUserId: contract.created_by_user_id,
-      actorRole: "system",
-    });
-    return {
-      signedPdfSha256: verifiedOutSha,
-      contractCompleted: true,
-      evidencePackageId: sealed.id,
-    };
-  }
-
-  return {
-    signedPdfSha256: verifiedOutSha,
-    contractCompleted: false,
-  };
+  return { completed: true, finalPdfSha256: done.final_pdf_sha256, evidencePackageId: sealed.id };
 }
 
 export interface ContractSearchQuery {

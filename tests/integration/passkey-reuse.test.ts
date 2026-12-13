@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import {
-  completeSignerSignature,
   confirmSigningIntent,
   createInviteSignerWebAuthnRegOptions,
   createSigningIntentChallenge,
@@ -19,6 +18,7 @@ import {
   createTestEnv,
   loadEvidenceZip,
   registerSignerPasskey,
+  sealedPackageId,
   sessionFor,
   TEST_ORIGIN,
   TEST_RP_ID,
@@ -52,16 +52,14 @@ describe("Passkey reuse per counterparty email within a tenant", () => {
       const a = await createFrozenContract(env, { parties: [satoA] });
       const tokenA = a.signers[0]!.inviteToken;
       const auth = await registerSignerPasskey(env, tokenA);
-      const intentA = await confirmIntentWithPasskey(env, tokenA, auth);
-      await completeSignerSignature(env.deps, { inviteToken: tokenA, intentId: intentA.intentId });
+      await confirmIntentWithPasskey(env, tokenA, auth);
 
       const b = await addFrozenContract(env, { tenantId: a.tenantId, ownerUserId: a.ownerUserId, parties: [satoB] });
       const tokenB = b.signers[0]!.inviteToken;
       expect(await hasPasskey(env, tokenB)).toBe(true);
       declare(env, tokenB);
       const intentB = await confirmIntentWithPasskey(env, tokenB, auth);
-      const res = await completeSignerSignature(env.deps, { inviteToken: tokenB, intentId: intentB.intentId });
-      expect(res.contractCompleted).toBe(true);
+      expect(intentB.confirmed.contractCompleted).toBe(true);
     } finally {
       env.close();
     }
@@ -186,9 +184,8 @@ describe("Passkey reuse per counterparty email within a tenant", () => {
       expect(reset.status).toBe(200);
 
       const auth = await registerSignerPasskey(env, b.signers[0]!.inviteToken);
-      const intent = await confirmIntentWithPasskey(env, b.signers[0]!.inviteToken, auth);
-      const done = await completeSignerSignature(env.deps, { inviteToken: b.signers[0]!.inviteToken, intentId: intent.intentId });
-      const { files } = loadEvidenceZip(env, done.evidencePackageId!);
+      await confirmIntentWithPasskey(env, b.signers[0]!.inviteToken, auth);
+      const { files } = loadEvidenceZip(env, sealedPackageId(env, b.contractId));
       const consent = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!).signers[0]!.consent;
       expect(consent.registered_after_reset).toBe(true);
       const dir = `signer-consents/000001-${b.signers[0]!.contractSignerId}/`;

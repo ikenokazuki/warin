@@ -75,7 +75,7 @@ async function main(): Promise<void> {
     console.log(`- Package:      ${report.checks.packageStructure.status} (${report.checks.packageStructure.detail})`);
     console.log(`- Document:     ${report.checks.documentHash.status} (${report.checks.documentHash.detail})`);
     console.log(
-      `- PAdES:        ${report.checks.padesSignatures.status} (sigs=${report.checks.padesSignatures.signatureCount}, trust=[${report.checks.padesSignatures.certificateTrustStatuses.join(",")}])`
+      `- Final PDF:    ${report.checks.finalPdfRendering.status} (${report.checks.finalPdfRendering.detail})`
     );
     console.log(
       `- Stages:       ${report.checks.stageAttestations.status} (count=${report.checks.stageAttestations.verifiedCount})`

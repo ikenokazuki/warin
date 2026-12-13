@@ -14,7 +14,6 @@ import { createApp } from "../../src/api/app.ts";
 import { loadAppConfig } from "../../src/config/env.ts";
 import {
   addContractSigner,
-  completeSignerSignature,
   confirmSigningIntent,
   createDraftContract,
   createInviteSignerWebAuthnRegOptions,
@@ -35,10 +34,6 @@ import {
   requestAndRecordTimestamp,
   type TimestampProvider,
 } from "../../src/evidence/tsa.ts";
-import { derToPem } from "../../src/pdf/signing/pades.ts";
-import { validatePdfSignaturesOffline } from "../../src/pdf/signing/validation.ts";
-import type { SignerClient } from "../../src/process/uds-client.ts";
-import type { UdsRequest, UdsResponse } from "../../src/process/uds-protocol.ts";
 import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
@@ -56,6 +51,11 @@ pkijs.setEngine(
     subtle: webcrypto.subtle,
   })
 );
+
+function derToPem(der: Uint8Array, label: string): string {
+  const lines = Buffer.from(der).toString("base64").match(/.{1,64}/g) ?? [];
+  return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
+}
 
 async function createTestTsa(): Promise<{ rootPem: string; provider: TimestampProvider }> {
   const alg = {
@@ -285,7 +285,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         contractId,
         documentVersion: 1,
         finalPdfSha256: "a".repeat(64),
-        padesSignaturesSha256: ["b".repeat(64)],
+        frozenPdfSha256: "b".repeat(64),
         stageAttestationHashes: ["c".repeat(64)],
         auditChainRoot: "d".repeat(64),
       });
@@ -348,7 +348,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
     }
   });
 
-  test("Stages API isolates events per contract, and signing enforces sequence + concurrency lock + rollback", async () => {
+  test("Stages API isolates events per contract, and any signing order completes the contract", async () => {
     const dir = mkdtempSync(join(tmpdir(), "jp-seq-lock-"));
     try {
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
@@ -358,22 +358,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
       await keyProvider.ensureInitialized("Sequence Lock Org");
       const worker = new SignerWorkerCore(keyProvider, new WorkerJournal(join(dir, "ops.journal")));
-      const baseClient = new DirectWorkerSignerClient(worker);
-
-      let delayMs = 0;
-      let forceFailNextPades = false;
-      const controllableClient: SignerClient = {
-        async send(req: UdsRequest): Promise<UdsResponse> {
-          if (req.op === "sign-pades" && delayMs > 0) {
-            await Bun.sleep(delayMs);
-          }
-          if (req.op === "sign-pades" && forceFailNextPades) {
-            forceFailNextPades = false;
-            throw new Error("SIMULATED_WORKER_CRASH");
-          }
-          return baseClient.send(req);
-        },
-      };
+      const controllableClient = new DirectWorkerSignerClient(worker);
 
       const cfg = loadAppConfig({
         dataDir: dir,
@@ -542,9 +527,8 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         ),
         mldsa65SignatureB64: await pqConsentSignatureB64(authB, intentB.canonicalIntentHash),
       });
-      await completeSignerSignature(deps, { inviteToken: invB.rawToken, intentId: intentB.intentId });
 
-      // Prepare both signers on Contract A up to INTENT_CONFIRMED
+      // Signer 2 of Contract A consents first: allowed, and the contract waits for Signer 1
       declareSignerIdentityAndReview(deps, {
         inviteToken: inv2.rawToken,
         declaredName: "Signer Two",
@@ -561,7 +545,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       });
       await enrollSignerPqKey(deps, inv2.rawToken, auth2);
       const intent2 = await createSigningIntentChallenge(deps, { inviteToken: inv2.rawToken });
-      await confirmSigningIntent(deps, {
+      const s2Res = await confirmSigningIntent(deps, {
         inviteToken: inv2.rawToken,
         intentId: intent2.intentId,
         webauthnChallengeId: intent2.webauthn!.challengeId,
@@ -573,18 +557,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         mldsa65SignatureB64: await pqConsentSignatureB64(auth2, intent2.canonicalIntentHash),
       });
 
-      // Sequence enforcement: Signer 2 attempting completion before Signer 1 must return 409 conflict
-      const earlyS2Res = await app.fetch(
-        new Request(`http://127.0.0.1/api/v1/sign/${inv2.rawToken}/complete`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
-          body: JSON.stringify({ intentId: intent2.intentId }),
-        }),
-        { peerIp: "127.0.0.1" }
-      );
-      expect(earlyS2Res.status).toBe(409);
-      const earlyS2Err = (await earlyS2Res.json()) as { error: string };
-      expect(earlyS2Err.error).toBe("PRIOR_SIGNER_NOT_COMPLETED_CONFLICT");
+      expect(s2Res.contractCompleted).toBe(false);
 
       // Stages API isolation check: Contract A must never include Contract B object IDs
       const stagesARes = await app.fetch(
@@ -622,7 +595,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       });
       await enrollSignerPqKey(deps, inv1.rawToken, auth1);
       const intent1 = await createSigningIntentChallenge(deps, { inviteToken: inv1.rawToken });
-      await confirmSigningIntent(deps, {
+      const s1Res = await confirmSigningIntent(deps, {
         inviteToken: inv1.rawToken,
         intentId: intent1.intentId,
         webauthnChallengeId: intent1.webauthn!.challengeId,
@@ -633,46 +606,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         ),
         mldsa65SignatureB64: await pqConsentSignatureB64(auth1, intent1.canonicalIntentHash),
       });
-
-      // Worker failure rollback: crash recovers SERVER_SIGNING back to READY_FOR_SIGNATURE
-      forceFailNextPades = true;
-      await expect(
-        completeSignerSignature(deps, { inviteToken: inv1.rawToken, intentId: intent1.intentId })
-      ).rejects.toThrow("SIMULATED_WORKER_CRASH");
-      const afterFail = db
-        .query("SELECT status FROM contracts WHERE id = ?1")
-        .get(contractA) as { status: string };
-      expect(afterFail.status).toBe("READY_FOR_SIGNATURE");
-
-      // Concurrent serialization: 2 simultaneous invocations -> 1 succeeds, 1 rejected with CONFLICT
-      delayMs = 120;
-      const [c1, c2] = await Promise.allSettled([
-        completeSignerSignature(deps, { inviteToken: inv1.rawToken, intentId: intent1.intentId }),
-        completeSignerSignature(deps, { inviteToken: inv1.rawToken, intentId: intent1.intentId }),
-      ]);
-      delayMs = 0;
-
-      const fulfilledCount = [c1, c2].filter((r) => r.status === "fulfilled").length;
-      const rejectedReasons = [c1, c2]
-        .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-        .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
-      expect(fulfilledCount).toBe(1);
-      expect(rejectedReasons.length).toBe(1);
-      expect(rejectedReasons[0]).toContain("CONFLICT");
-
-      const sigCount = (
-        db.query("SELECT COUNT(*) AS cnt FROM pdf_signatures WHERE contract_id = ?1").get(contractA) as {
-          cnt: number;
-        }
-      ).cnt;
-      expect(sigCount).toBe(1);
-
-      // Now Signer 2 completes in proper sequence
-      const s2Complete = await completeSignerSignature(deps, {
-        inviteToken: inv2.rawToken,
-        intentId: intent2.intentId,
-      });
-      expect(s2Complete.contractCompleted).toBe(true);
+      expect(s1Res.contractCompleted).toBe(true);
 
       // Verify Contract A stages contains Contract A's completion/evidence & zero Contract B events
       const stagesAFinal = (await (
@@ -954,7 +888,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
     }
   });
 
-  test("Counterparty self-stamping API, ownership isolation, and incremental dual PAdES visual stamping", async () => {
+  test("Counterparty self-stamping API, ownership isolation, and both stamps in one final PDF", async () => {
     const dir = mkdtempSync(join(tmpdir(), "jc-stamp-inc-"));
     try {
       const db = openDatabase(join(dir, "app.sqlite"));
@@ -1167,7 +1101,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       });
       await enrollSignerPqKey(deps, inv1.rawToken, auth1);
       const intent1 = await createSigningIntentChallenge(deps, { inviteToken: inv1.rawToken });
-      await confirmSigningIntent(deps, {
+      const res1 = await confirmSigningIntent(deps, {
         inviteToken: inv1.rawToken,
         intentId: intent1.intentId,
         webauthnChallengeId: intent1.webauthn!.challengeId,
@@ -1178,22 +1112,18 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         ),
         mldsa65SignatureB64: await pqConsentSignatureB64(auth1, intent1.canonicalIntentHash),
       });
-      const res1 = await completeSignerSignature(deps, {
-        inviteToken: inv1.rawToken,
-        intentId: intent1.intentId,
-      });
       expect(res1.contractCompleted).toBe(false);
 
-      // GET /sign/:token2/document now serves Signer 1's signed PDF revision
+      // Until everyone has consented, GET /sign/:token2/document still serves the frozen PDF
       const s2DocRes = await app.fetch(
         new Request(`http://127.0.0.1/api/v1/sign/${inv2.rawToken}/document`),
         { peerIp: "127.0.0.1" }
       );
       expect(s2DocRes.status).toBe(200);
       const s2DocBytes = new Uint8Array(await s2DocRes.arrayBuffer());
-      expect(crypto.createHash("sha256").update(s2DocBytes).digest("hex")).toBe(res1.signedPdfSha256);
+      expect(crypto.createHash("sha256").update(s2DocBytes).digest("hex")).toBe(frozenDoc.frozen_pdf_sha256);
 
-      // Signer 2 customizes own stamp and signs (incremental visual stamp + Signature2)
+      // Signer 2 customizes own stamp and consents: the last consent renders the final PDF
       const s2StampRes = await app.fetch(
         new Request(`http://127.0.0.1/api/v1/sign/${inv2.rawToken}/stamps`, {
           method: "PUT",
@@ -1222,7 +1152,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       });
       await enrollSignerPqKey(deps, inv2.rawToken, auth2);
       const intent2 = await createSigningIntentChallenge(deps, { inviteToken: inv2.rawToken });
-      await confirmSigningIntent(deps, {
+      const res2 = await confirmSigningIntent(deps, {
         inviteToken: inv2.rawToken,
         intentId: intent2.intentId,
         webauthnChallengeId: intent2.webauthn!.challengeId,
@@ -1233,52 +1163,32 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         ),
         mldsa65SignatureB64: await pqConsentSignatureB64(auth2, intent2.canonicalIntentHash),
       });
-      const res2 = await completeSignerSignature(deps, {
-        inviteToken: inv2.rawToken,
-        intentId: intent2.intentId,
-      });
       expect(res2.contractCompleted).toBe(true);
 
-      // Verify final PDF contains incremental Stamp annotation + SMask and BOTH signatures validate!
-      const finalSigRow = db
-        .query(
-          "SELECT signed_pdf_storage_key, signed_pdf_wrapped_dek_json, signed_pdf_sha256 FROM pdf_signatures WHERE contract_id = ?1 ORDER BY pdf_revision DESC LIMIT 1"
-        )
-        .get(contractId) as {
-        signed_pdf_storage_key: string;
-        signed_pdf_wrapped_dek_json: string;
-        signed_pdf_sha256: string;
-      };
+      // The final PDF is the frozen PDF plus one incremental update holding both stamps
+      const finalRow = db
+        .query("SELECT final_storage_key, final_wrapped_dek_json, final_pdf_sha256 FROM contract_documents WHERE contract_id = ?1")
+        .get(contractId) as { final_storage_key: string; final_wrapped_dek_json: string; final_pdf_sha256: string };
+      expect(finalRow.final_pdf_sha256).toBe(res2.finalPdfSha256!);
       const finalPdfBytes = Buffer.from(
         blobStore.getBlob(
-          finalSigRow.signed_pdf_storage_key,
-          finalSigRow.signed_pdf_wrapped_dek_json,
+          finalRow.final_storage_key,
+          finalRow.final_wrapped_dek_json,
           { tenantId: init.tenantId, objectId: contractId, version: 1, contentType: "application/pdf" },
-          finalSigRow.signed_pdf_sha256
+          finalRow.final_pdf_sha256
         )
       );
-
+      expect(Buffer.from(finalPdfBytes.subarray(0, frozenBytes.length)).equals(Buffer.from(frozenBytes))).toBe(true);
       const finalLatin1 = finalPdfBytes.toString("latin1");
-      expect(finalLatin1).toContain("/Subtype /Stamp");
+      expect(finalLatin1.match(/\/Subtype \/Stamp/g)?.length).toBe(2);
       expect(finalLatin1).toContain("/SMask");
-
-      const padesMat = keyProvider.getActivePadesMaterial();
-      const trustedRootCertPem = derToPem(padesMat.caCertDer, "CERTIFICATE");
-      const valRes = await validatePdfSignaturesOffline(finalPdfBytes, [trustedRootCertPem]);
-      expect(valRes.overallCryptographicValid).toBe(true);
-      expect(valRes.signatureCount).toBe(2);
-      expect(
-        valRes.signatures.every(
-          (s) => s.cryptographicValid && s.certificateTrustStatus === "trusted"
-        )
-      ).toBe(true);
 
       // Verify failed TSA receipt surfaces failure status and code on Completion Certificate
       const commitment = buildSaltedCoreCommitment({
         contractId,
         documentVersion: 1,
-        finalPdfSha256: finalSigRow.signed_pdf_sha256,
-        padesSignaturesSha256: [finalSigRow.signed_pdf_sha256],
+        finalPdfSha256: finalRow.final_pdf_sha256,
+        frozenPdfSha256: frozenDoc.frozen_pdf_sha256,
         stageAttestationHashes: [],
         auditChainRoot: "0".repeat(64),
       });
@@ -1288,7 +1198,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
           id, contract_id, provider_id, provider_endpoint, commitment_version,
           commitment_salt, commitment_preimage_blob, message_imprint_algorithm, message_imprint, nonce,
           request_blob, status, validation_result, failure_code, attempt_count, created_at, updated_at
-        ) VALUES (?1, ?2, 'freetsa', 'https://freetsa.org/tsr', 1, ?3, ?4, 'SHA-256', ?5, 'aa', ?6, 'failed', 'indeterminate', 'TSA_HTTP_500', 1, ?7, ?7)`
+        ) VALUES (?1, ?2, 'freetsa', 'https://freetsa.org/tsr', 2, ?3, ?4, 'SHA-256', ?5, 'aa', ?6, 'failed', 'indeterminate', 'TSA_HTTP_500', 1, ?7, ?7)`
       ).run(
         crypto.randomUUID(),
         contractId,

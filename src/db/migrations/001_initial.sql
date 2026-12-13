@@ -122,8 +122,6 @@ CREATE TABLE IF NOT EXISTS contracts (
       'DRAFT',
       'READY_FOR_SIGNATURE',
       'SIGNER_REVIEWED',
-      'INTENT_CONFIRMED',
-      'SERVER_SIGNING',
       'SIGNED',
       'CANCELLED',
       'SUPERSEDED'
@@ -196,7 +194,7 @@ CREATE TABLE IF NOT EXISTS contract_signers (
   sequence INTEGER NOT NULL,
   role_label TEXT NOT NULL DEFAULT 'Signer',
   signer_status TEXT NOT NULL CHECK (
-    signer_status IN ('PENDING', 'INVITED', 'REVIEWED', 'INTENT_CONFIRMED', 'SIGNED', 'DECLINED', 'REVOKED')
+    signer_status IN ('PENDING', 'INVITED', 'REVIEWED', 'SIGNED', 'DECLINED', 'REVOKED')
   ),
   declared_name TEXT,
   declared_organization TEXT,
@@ -242,41 +240,6 @@ CREATE TABLE IF NOT EXISTS signature_intents (
   webauthn_signature BLOB,
   webauthn_user_handle TEXT,
   mldsa65_signature BLOB
-);
-
-CREATE TABLE IF NOT EXISTS signing_operations (
-  operation_id TEXT PRIMARY KEY,
-  contract_id TEXT NOT NULL REFERENCES contracts(id),
-  document_version INTEGER NOT NULL,
-  signer_id TEXT REFERENCES contract_signers(id),
-  intent_event_id TEXT,
-  operation_type TEXT NOT NULL CHECK (operation_type IN ('sign-pades', 'sign-stage-attestation', 'sign-evidence-manifest', 'sign-audit-checkpoint')),
-  requested_document_sha256 TEXT NOT NULL,
-  result_sha256 TEXT,
-  key_id TEXT NOT NULL,
-  key_version INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('PENDING', 'COMPLETED', 'FAILED')),
-  requested_at TEXT NOT NULL,
-  completed_at TEXT,
-  failure_code TEXT
-);
-
-CREATE TABLE IF NOT EXISTS pdf_signatures (
-  id TEXT PRIMARY KEY,
-  contract_id TEXT NOT NULL REFERENCES contracts(id),
-  document_version INTEGER NOT NULL,
-  contract_signer_id TEXT REFERENCES contract_signers(id),
-  signature_operation_id TEXT NOT NULL UNIQUE REFERENCES signing_operations(operation_id),
-  signature_type TEXT NOT NULL CHECK (signature_type IN ('pades-b-b')),
-  algorithm TEXT NOT NULL,
-  certificate_fingerprint TEXT NOT NULL,
-  pdf_revision INTEGER NOT NULL,
-  byte_range_json TEXT NOT NULL,
-  signed_pdf_sha256 TEXT NOT NULL,
-  signed_pdf_storage_key TEXT NOT NULL,
-  signed_pdf_wrapped_dek_json TEXT NOT NULL,
-  validation_status TEXT NOT NULL CHECK (validation_status IN ('valid', 'invalid', 'indeterminate')),
-  created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS stage_attestations (
@@ -444,6 +407,3 @@ CREATE TABLE IF NOT EXISTS timestamp_receipts (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_pdf_signatures_contract_ver_rev
-  ON pdf_signatures(contract_id, document_version, pdf_revision);

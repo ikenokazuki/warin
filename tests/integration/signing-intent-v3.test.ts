@@ -202,7 +202,7 @@ describe("Signing intent v3", () => {
       const status = env.db
         .query("SELECT signer_status FROM contract_signers WHERE id = ?1")
         .get(fc.signers[0]!.contractSignerId) as { signer_status: string };
-      expect(status.signer_status).toBe("INTENT_CONFIRMED");
+      expect(status.signer_status).toBe("SIGNED");
     } finally {
       env.close();
     }
