@@ -331,7 +331,7 @@ export interface TimestampReceiptRow {
 
 export function isTimestampProviderConsentedAndEnabled(
   db: Database,
-  providerId = APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID
+  providerId: string = APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID
 ): {
   enabled: boolean;
   endpoint: string;

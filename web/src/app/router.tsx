@@ -136,7 +136,8 @@ export const router = createBrowserRouter([
         path: "admin/settings",
         loader: async () => {
           await requireSessionOrRedirect();
-          return { tsa: await apiFetch("/settings/timestamp") };
+          const [tsa, bitcoin] = await Promise.all([apiFetch("/settings/timestamp"), apiFetch("/settings/bitcoin-anchor")]);
+          return { tsa, bitcoin };
         },
         Component: AdminSettingsPage,
       },

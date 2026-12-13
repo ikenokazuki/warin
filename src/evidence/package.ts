@@ -3,6 +3,7 @@ import { zipSync } from "fflate";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
+import { enqueueBitcoinAnchor } from "./bitcoin/anchor-store.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import { appendAuditEvent, verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
@@ -643,6 +644,13 @@ export async function sealEvidencePackage(
       manifestSha256,
       certificateId: cert.id,
     },
+  });
+
+  enqueueBitcoinAnchor(db, {
+    tenantId: contract.tenant_id,
+    contractId: opts.contractId,
+    evidencePackageId: pkgId,
+    zipSha256: sha256Hex(zipBytes),
   });
 
   return {
