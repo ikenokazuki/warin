@@ -18,6 +18,12 @@ import {
   verifyTimestampResponseOffline,
   type CoreCommitmentInput,
 } from "../../evidence/tsa.ts";
+import {
+  BITCOIN_CONSENT_TEXT,
+  BITCOIN_CONSENT_VERSION,
+  OTS_PROVIDER_ID,
+} from "../../evidence/bitcoin/anchor-store.ts";
+import { DEFAULT_BITCOIN_NETWORK } from "../../evidence/bitcoin/network.ts";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { HttpError, requireSession, SESSION_COOKIE_NAME } from "../middleware/security.ts";
@@ -35,6 +41,12 @@ const TimestampSettingSchema = z.object({
   consented: z.boolean(),
   consentVersion: z.string().min(1).max(32).optional(),
   endpoint: z.string().url().optional(),
+});
+
+const BitcoinAnchorSettingSchema = z.object({
+  enabled: z.boolean(),
+  consented: z.boolean(),
+  consentVersion: z.string().min(1).max(32).optional(),
 });
 
 export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
@@ -222,6 +234,63 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       eventType: "TSA_CONSENT_UPDATED",
       objectType: "timestamp_provider",
       objectId: providerId,
+      metadata: { enabled: body.enabled, consented: body.consented },
+    });
+
+    return c.json({ ok: true, enabled: body.enabled });
+  });
+
+  r.get("/settings/bitcoin-anchor", (c) => {
+    requireSession(c, ["owner", "admin", "operator", "auditor"]);
+    const row = services.db
+      .query(
+        "SELECT enabled, admin_consented_at, consent_version FROM timestamp_provider_settings WHERE provider_id = ?1"
+      )
+      .get(OTS_PROVIDER_ID) as { enabled: number; admin_consented_at: string | null; consent_version: string | null } | null;
+    const network = services.bitcoinNetwork ?? DEFAULT_BITCOIN_NETWORK;
+    return c.json({
+      enabled: row?.enabled === 1 && row.admin_consented_at !== null,
+      adminConsentedAt: row?.admin_consented_at ?? null,
+      consentVersion: row?.consent_version ?? null,
+      calendars: [...network.calendars],
+      explorers: network.explorers.map((e) => ({ name: e.name, apiBase: e.apiBase })),
+      consentText: [...BITCOIN_CONSENT_TEXT],
+    });
+  });
+
+  r.put("/settings/bitcoin-anchor", async (c) => {
+    const session = requireSession(c, ["owner", "admin"]);
+    requireRecentReauth(session);
+    const body = BitcoinAnchorSettingSchema.parse(await c.req.json());
+
+    if (body.enabled && !body.consented) {
+      throw new HttpError(
+        400,
+        "ADMIN_CONSENT_REQUIRED",
+        "Bitcoin への記録（OpenTimestamps）には管理者の明示の同意が必要です"
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    services.db
+      .query(
+        `UPDATE timestamp_provider_settings
+         SET enabled = ?1,
+             admin_consented_at = CASE WHEN ?1 = 1 THEN ?2 ELSE NULL END,
+             consent_version = CASE WHEN ?1 = 1 THEN ?3 ELSE NULL END,
+             updated_at = ?2
+         WHERE provider_id = ?4`
+      )
+      .run(body.enabled ? 1 : 0, nowIso, body.consentVersion ?? BITCOIN_CONSENT_VERSION, OTS_PROVIDER_ID);
+
+    appendAuditEvent(services.db, {
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorRole: session.role,
+      authMethod: session.authMethod,
+      eventType: "BITCOIN_ANCHOR_CONSENT_UPDATED",
+      objectType: "bitcoin_anchor",
+      objectId: OTS_PROVIDER_ID,
       metadata: { enabled: body.enabled, consented: body.consented },
     });
 

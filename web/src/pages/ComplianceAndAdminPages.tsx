@@ -132,10 +132,16 @@ export function AuditLogPage() {
   );
 }
 
-/** Screen 12: DigiCert TSA Consent & Backup Management */
+/** Screen 12: DigiCert TSA and Bitcoin anchoring consent, backup management */
 export function AdminSettingsPage() {
   const data = useLoaderData() as {
     tsa: { provider: { enabled: number; endpoint: string; admin_consented_at: string | null }; disclaimer: string };
+    bitcoin: {
+      enabled: boolean;
+      calendars: string[];
+      explorers: Array<{ name: string; apiBase: string }>;
+      consentText: string[];
+    };
   };
   const revalidator = useRevalidator();
   const [msg, setMsg] = useState("");
@@ -150,6 +156,20 @@ export function AdminSettingsPage() {
         body: JSON.stringify({ enabled: enable, consented: enable, consentVersion: "v1" }),
       });
       setMsg(`DigiCert TSA 設定を更新しました (enabled=${enable})`);
+      await revalidator.revalidate();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "設定更新エラー");
+    }
+  };
+
+  const handleToggleBitcoin = async (enable: boolean) => {
+    setErr("");
+    try {
+      await apiFetch("/settings/bitcoin-anchor", {
+        method: "PUT",
+        body: JSON.stringify({ enabled: enable, consented: enable }),
+      });
+      setMsg(`Bitcoin への記録を${enable ? "有効" : "無効"}にしました`);
       await revalidator.revalidate();
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "設定更新エラー");
@@ -184,6 +204,40 @@ export function AdminSettingsPage() {
           </button>
           <button type="button" className="btn" onClick={() => void handleToggleTsa(false)}>
             無効化する
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>Bitcoin への記録（OpenTimestamps）</h3>
+        <p>
+          締結が完了した証拠パッケージ（ZIP）のハッシュを Bitcoin のブロックチェーンに記録する任意の機能です。
+          記録した時点でその ZIP があったことを、このシステムに頼らず誰でも確かめられるようになります。
+        </p>
+        <p>現在の状態: <strong>{data.bitcoin.enabled ? "有効" : "無効"}</strong></p>
+        <p>有効にする前に次の点を確認してください。</p>
+        <ul>
+          {data.bitcoin.consentText.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+        <p>送り先（変更できません）:</p>
+        <ul>
+          {data.bitcoin.calendars.map((url) => (
+            <li key={url}>calendar: {url}</li>
+          ))}
+          {data.bitcoin.explorers.map((e) => (
+            <li key={e.apiBase}>
+              explorer: {e.name}（{e.apiBase}）
+            </li>
+          ))}
+        </ul>
+        <div style={{ display: "flex", gap: 10 }}>
+          <button type="button" className="btn btn-primary" onClick={() => void handleToggleBitcoin(true)}>
+            同意して有効にする
+          </button>
+          <button type="button" className="btn" onClick={() => void handleToggleBitcoin(false)}>
+            無効にする
           </button>
         </div>
       </div>
