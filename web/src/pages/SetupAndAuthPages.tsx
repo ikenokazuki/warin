@@ -19,6 +19,7 @@ export function SetupPage() {
   const [tenantName, setTenantName] = useState("株式会社サンプル");
   const [ownerName, setOwnerName] = useState("初期管理者");
   const [ownerEmail, setOwnerEmail] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [enableTsa, setEnableTsa] = useState(false);
   const [tsaConsent, setTsaConsent] = useState(false);
   const [step, setStep] = useState<"org" | "passkey" | "done">(
@@ -37,6 +38,7 @@ export function SetupPage() {
           tenantName,
           ownerDisplayName: ownerName,
           ownerEmailNormalized: ownerEmail,
+          setupToken: setupToken.trim(),
         }),
       });
       if (enableTsa && tsaConsent) {
@@ -90,6 +92,19 @@ export function SetupPage() {
 
         {step === "org" && (
           <form onSubmit={(e) => void handleInitOrg(e)}>
+            <label htmlFor="setup-token">初期設定のトークン *</label>
+            <input
+              id="setup-token"
+              aria-describedby="setup-token-help"
+              value={setupToken}
+              onChange={(e) => setSetupToken(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              required
+            />
+            <p id="setup-token-help" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              サーバーの起動ログに「setup token」として出ています（例: <code>podman logs japanese-contract</code>）。起動のたびに変わります。
+            </p>
             <label>組織名</label>
             <input value={tenantName} onChange={(e) => setTenantName(e.target.value)} required />
             <label>初期管理者 表示名</label>

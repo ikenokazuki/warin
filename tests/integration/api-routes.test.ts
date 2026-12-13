@@ -9,7 +9,7 @@ import { loadAppConfig } from "../../src/config/env.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
-import { pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
+import { pqConsentSignatureB64, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 let tempDir: string;
@@ -53,6 +53,7 @@ beforeAll(async () => {
     db,
     blobStore,
     dataMwk32: dataMwk,
+    setupToken: TEST_SETUP_TOKEN,
   });
 });
 
@@ -97,6 +98,7 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
       headers: { "Content-Type": "application/json", Origin: expectedOrigin },
       body: JSON.stringify({
         tenantName: "API Test Corp",
+        setupToken: TEST_SETUP_TOKEN,
         ownerDisplayName: "Owner User",
         ownerEmailNormalized: "owner@api.test",
       }),

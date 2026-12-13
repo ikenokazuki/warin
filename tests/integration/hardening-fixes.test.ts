@@ -35,7 +35,7 @@ import {
   type TimestampProvider,
 } from "../../src/evidence/tsa.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
-import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
+import { enrollSignerPqKey, pqConsentSignatureB64, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 const webcrypto = globalThis.crypto;
@@ -232,6 +232,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         db,
         blobStore,
         dataMwk32: dataMwk,
+        setupToken: TEST_SETUP_TOKEN,
         tsaProvider: flakyProvider,
         tsaTrustedRootPem: rootPem,
       });
@@ -240,7 +241,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         new Request("http://127.0.0.1/api/v1/setup/initialize", {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
-          body: JSON.stringify({ tenantName: "TSA Corp", ownerDisplayName: "Owner", ownerEmailNormalized: "owner@tsa.example.jp" }),
+          body: JSON.stringify({ tenantName: "TSA Corp", ownerDisplayName: "Owner", ownerEmailNormalized: "owner@tsa.example.jp", setupToken: TEST_SETUP_TOKEN }),
         }),
         { peerIp: "127.0.0.1" }
       );
@@ -362,13 +363,14 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         db,
         blobStore,
         dataMwk32: dataMwk,
+        setupToken: TEST_SETUP_TOKEN,
       });
 
       const initRes = await app.fetch(
         new Request("http://127.0.0.1/api/v1/setup/initialize", {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
-          body: JSON.stringify({ tenantName: "Seq Corp", ownerDisplayName: "Owner", ownerEmailNormalized: "owner@seq.example.jp" }),
+          body: JSON.stringify({ tenantName: "Seq Corp", ownerDisplayName: "Owner", ownerEmailNormalized: "owner@seq.example.jp", setupToken: TEST_SETUP_TOKEN }),
         }),
         { peerIp: "127.0.0.1" }
       );
@@ -635,13 +637,14 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         db,
         blobStore,
         dataMwk32: dataMwk,
+        setupToken: TEST_SETUP_TOKEN,
       });
 
       const initRes = await app.fetch(
         new Request("http://127.0.0.1/api/v1/setup/initialize", {
           method: "POST",
           headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1" },
-          body: JSON.stringify({ tenantName: "株式会社テスト", ownerDisplayName: "管理者", ownerEmailNormalized: "owner@test.example.jp" }),
+          body: JSON.stringify({ tenantName: "株式会社テスト", ownerDisplayName: "管理者", ownerEmailNormalized: "owner@test.example.jp", setupToken: TEST_SETUP_TOKEN }),
         }),
         { peerIp: "127.0.0.1" }
       );
@@ -894,6 +897,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         db,
         blobStore,
         dataMwk32: dataMwk,
+        setupToken: TEST_SETUP_TOKEN,
       });
 
       const init = await initializeTenantAndOwner(deps, {

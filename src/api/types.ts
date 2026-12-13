@@ -11,6 +11,8 @@ export interface ApiServices {
   dataMwk32: Uint8Array;
   tsaProvider?: TimestampProvider;
   tsaTrustedRootPem?: string;
+  /** Initial-setup token issued at startup (issueSetupToken); without it, setup is refused. */
+  setupToken?: string;
 }
 
 export interface HonoAppEnv {

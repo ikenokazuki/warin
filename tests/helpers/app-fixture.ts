@@ -34,6 +34,7 @@ import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
 
 export const TEST_ORIGIN = "http://127.0.0.1";
 export const TEST_RP_ID = "127.0.0.1";
+export const TEST_SETUP_TOKEN = "test-setup-token-0123456789abcdefghijklmnopq";
 
 export interface TestEnv {
   dir: string;
@@ -44,7 +45,10 @@ export interface TestEnv {
 }
 
 /** One app + workflow deps sharing a throwaway data dir. Call close() in finally. */
-export async function createTestEnv(prefix: string): Promise<TestEnv> {
+export async function createTestEnv(
+  prefix: string,
+  opts: { setupToken?: string | undefined } = { setupToken: TEST_SETUP_TOKEN }
+): Promise<TestEnv> {
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
   const dataMwk32 = new Uint8Array(crypto.randomBytes(32));
   const db = openDatabase(join(dir, "db.sqlite"));
@@ -59,7 +63,13 @@ export async function createTestEnv(prefix: string): Promise<TestEnv> {
     expectedOrigin: TEST_ORIGIN,
     secureCookies: false,
   });
-  const app = createApp({ config, db, blobStore, dataMwk32 });
+  const app = createApp({
+    config,
+    db,
+    blobStore,
+    dataMwk32,
+    ...(opts.setupToken ? { setupToken: opts.setupToken } : {}),
+  });
   const deps: WorkflowDeps = {
     db,
     blobStore,
@@ -116,7 +126,7 @@ export async function initHttpSession(
     ownerEmailNormalized: "owner@example.jp",
   }
 ): Promise<HttpSession> {
-  const res = await callApi(app, "/setup/initialize", { body });
+  const res = await callApi(app, "/setup/initialize", { body: { setupToken: TEST_SETUP_TOKEN, ...body } });
   if (res.status !== 201) throw new Error(`setup failed: ${res.status} ${await res.text()}`);
   const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0]!;
   const json = (await res.json()) as { tenantId: string; ownerUserId: string; csrfToken: string };

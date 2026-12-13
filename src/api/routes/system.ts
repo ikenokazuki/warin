@@ -9,6 +9,7 @@ import {
 } from "../../backup/backup-service.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { initializeTenantAndOwner } from "../../contracts/workflow.ts";
+import { setupTokenMatches } from "../../auth/setup-token.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import {
   buildSaltedCoreCommitment,
@@ -26,6 +27,7 @@ const InitializeSchema = z.object({
   tenantName: z.string().min(1).max(120),
   ownerDisplayName: z.string().min(1).max(120),
   ownerEmailNormalized: z.string().trim().toLowerCase().email().max(255),
+  setupToken: z.string().max(256).optional(),
 });
 
 const TimestampSettingSchema = z.object({
@@ -84,6 +86,9 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.post("/setup/initialize", async (c) => {
     const body = InitializeSchema.parse(await c.req.json());
+    if (!setupTokenMatches(body.setupToken, services.setupToken)) {
+      throw new HttpError(403, "SETUP_TOKEN_INVALID", "初期設定のトークンが違います。サーバーの起動ログに出ているトークンを入力してください。");
+    }
     const { tenantId, ownerUserId } = await initializeTenantAndOwner(
       {
         db: services.db,

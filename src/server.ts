@@ -2,6 +2,7 @@ import { createApp } from "./api/app.ts";
 import { loadAppConfig } from "./config/env.ts";
 import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { openDatabase } from "./db/database.ts";
+import { issueSetupToken } from "./auth/setup-token.ts";
 import { EncryptedBlobStore } from "./storage/encrypted-blob-store.ts";
 
 async function main(): Promise<void> {
@@ -10,11 +11,13 @@ async function main(): Promise<void> {
   const db = openDatabase(config.dbPath);
   const blobStore = new EncryptedBlobStore(config.blobsDir, dataMwk32, 1);
 
+  const setupToken = issueSetupToken(db);
   const app = createApp({
     config,
     db,
     blobStore,
     dataMwk32,
+    ...(setupToken ? { setupToken } : {}),
   });
 
   const server = Bun.serve({
@@ -26,6 +29,9 @@ async function main(): Promise<void> {
   console.error(
     `[app-server] listening on http://${config.host}:${server.port} (origin=${config.expectedOrigin}, rpId=${config.rpId})`
   );
+  if (setupToken) {
+    console.error(`[app-server] setup token (初期設定のトークン、起動ごとに変わる): ${setupToken}`);
+  }
 
   let shuttingDown = false;
   const shutdown = () => {
