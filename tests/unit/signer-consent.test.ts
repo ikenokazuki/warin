@@ -20,7 +20,6 @@ import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 let env: TestEnv;
 let zipBytes: Uint8Array;
 let manifest: EvidenceManifest;
-let pqcFingerprint: string;
 let consentDirs: string[];
 
 function rezip(mutate: (files: Record<string, Uint8Array>) => void): Uint8Array {
@@ -48,22 +47,17 @@ beforeAll(async () => {
   const loaded = loadEvidenceZip(env, pkgId);
   zipBytes = loaded.zipBytes;
   manifest = decodeStrictCbor<EvidenceManifest>(loaded.files["evidence.cbor"]!);
-  pqcFingerprint = manifest.signing_keys.pqc_public_key_fingerprint;
   consentDirs = fc.signers.map((s, i) => `signer-consents/${String(i + 1).padStart(6, "0")}-${s.contractSignerId}/`);
 });
 
 afterAll(() => env.close());
 
 describe("Passkey consent verification (offline)", () => {
-  test("consent verifies as indeterminate without fingerprint", async () => {
-    const report = await verifyEvidencePackageOffline({ zipBytes }, { trustedPqcFingerprints: [pqcFingerprint] });
-    expect(report.checks.signerConsents).toHaveLength(2);
-    for (const c of report.checks.signerConsents) {
-      expect(c.status).toBe("indeterminate");
-      expect(c.detail).toContain("公開鍵と本人の結び付けは外部で確かめていない");
-    }
-    expect(report.overallStatus).toBe("valid");
-    expect(report.unverifiedItems.some((u) => u.includes("#1"))).toBe(true);
+  test("consents verify without a fingerprint, but the package stays indeterminate", async () => {
+    const report = await verifyEvidencePackageOffline({ zipBytes }, {});
+    expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid", "valid"]);
+    expect(report.checks.externalAnchor.status).toBe("indeterminate");
+    expect(report.overallStatus).toBe("indeterminate");
   });
 
   test("consent verifies as valid with fingerprint", async () => {
@@ -73,9 +67,10 @@ describe("Passkey consent verification (offline)", () => {
     );
     const report = await verifyEvidencePackageOffline(
       { zipBytes },
-      { trustedPqcFingerprints: [pqcFingerprint], trustedSignerKeyFingerprints: fps }
+      { trustedSignerKeyFingerprints: fps }
     );
     expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid", "valid"]);
+    expect(report.checks.externalAnchor.status).toBe("valid");
     expect(report.checks.signerConsents[0]!.signerKeyFingerprint).toBe(fps[0]!);
     expect(report.overallStatus).toBe("valid");
   });
@@ -85,11 +80,12 @@ describe("Passkey consent verification (offline)", () => {
     const fps = consentDirs.map((d) =>
       signerKeyFingerprint(files[d + "webauthn-credential-public-key.cose"]!, files[d + "mldsa65-public-key.bin"]!)
     );
-    const body = { packageZipBase64: Buffer.from(zipBytes).toString("base64"), trustedPqcFingerprints: [pqcFingerprint] };
+    const body = { packageZipBase64: Buffer.from(zipBytes).toString("base64") };
     const res = await callApi(env.app, "/verify/package", { body: { ...body, trustedSignerKeyFingerprints: fps } });
     expect(res.status).toBe(200);
-    const report = (await res.json()) as { checks: { signerConsents: Array<{ status: string }> } };
-    expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid", "valid"]);
+    const report = (await res.json()) as { overallStatus: string; checks: { externalAnchor: { status: string } } };
+    expect(report.checks.externalAnchor.status).toBe("valid");
+    expect(report.overallStatus).toBe("valid");
 
     const prefix = await callApi(env.app, "/verify/package", {
       body: { ...body, trustedSignerKeyFingerprints: [fps[0]!.slice(0, 16)] },
@@ -112,17 +108,14 @@ describe("Passkey consent verification (offline)", () => {
       const tampered = rezip((f) => {
         f[consentDirs[0]! + name] = flipMiddleByte(f[consentDirs[0]! + name]!);
       });
-      const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, { trustedPqcFingerprints: [pqcFingerprint] });
+      const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, {});
       expect({ name, consent: report.checks.signerConsents[0]?.status }).toEqual({ name, consent: "invalid" });
       expect(report.overallStatus).toBe("invalid");
     }
     const frozenTampered = rezip((f) => {
       f["document-frozen.pdf"] = flipMiddleByte(f["document-frozen.pdf"]!);
     });
-    const frozenReport = await verifyEvidencePackageOffline(
-      { zipBytes: frozenTampered },
-      { trustedPqcFingerprints: [pqcFingerprint] }
-    );
+    const frozenReport = await verifyEvidencePackageOffline({ zipBytes: frozenTampered }, {});
     expect(frozenReport.overallStatus).toBe("invalid");
   });
 
@@ -132,14 +125,14 @@ describe("Passkey consent verification (offline)", () => {
       const pretty = JSON.stringify(JSON.parse(Buffer.from(f[key]!).toString("utf8")), null, 2);
       f[key] = new Uint8Array(Buffer.from(pretty, "utf8"));
     });
-    const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, { trustedPqcFingerprints: [pqcFingerprint] });
+    const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, {});
     expect(report.checks.signerConsents[0]!.status).toBe("invalid");
     expect(report.overallStatus).toBe("invalid");
   });
 
-  test("v1 manifest is unsupported", async () => {
+  test("v2 manifest is unsupported", async () => {
     const tampered = rezip((f) => {
-      f["evidence.cbor"] = encodeCanonicalCbor({ ...manifest, protocol_version: "jp-contract-evidence-v1" });
+      f["evidence.cbor"] = new Uint8Array(encodeCanonicalCbor({ ...manifest, protocol_version: "jp-contract-evidence-v2" }));
     });
     const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, {});
     expect(report.overallStatus).toBe("invalid");
@@ -191,7 +184,6 @@ async function verifyCraftedIntent(rawIntentText: string) {
     frozenPdfSha256: manifest.frozen_pdf.sha256,
     contractId: manifest.contract_id,
     documentVersion: manifest.document_version,
-    trustedSignerKeyFingerprints: new Set(),
   });
 }
 
@@ -201,7 +193,7 @@ function realIntentText(): string {
 
 describe("Passkey consent: intent content checks", () => {
   test("a correctly signed canonical intent is accepted", async () => {
-    expect((await verifyCraftedIntent(realIntentText())).status).toBe("indeterminate");
+    expect((await verifyCraftedIntent(realIntentText())).status).toBe("valid");
   });
 
   test("an intent for another contract or document version is invalid", async () => {

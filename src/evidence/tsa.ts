@@ -41,7 +41,8 @@ export interface CoreCommitmentInput {
   documentVersion: number;
   finalPdfSha256: string;
   frozenPdfSha256: string;
-  stageAttestationHashes: string[];
+  /** intent_sha256 of each signer's consent, in signer order. */
+  signerIntentSha256: string[];
   auditChainRoot: string;
 }
 
@@ -65,7 +66,7 @@ export function buildSaltedCoreCommitment(
     document_version: input.documentVersion,
     final_pdf_sha256: input.finalPdfSha256,
     frozen_pdf_sha256: input.frozenPdfSha256,
-    stage_attestation_hashes: input.stageAttestationHashes,
+    signer_intent_sha256: input.signerIntentSha256,
     audit_chain_root: input.auditChainRoot,
   });
 

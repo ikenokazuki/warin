@@ -14,9 +14,9 @@ const CONSENT_FILES = [
   "webauthn-credential.json",
 ];
 
-describe("Evidence package v2", () => {
-  test("v2 package contains frozen pdf and consent files", async () => {
-    const env = await createTestEnv("evidence-v2");
+describe("Evidence package v3", () => {
+  test("v3 package contains frozen pdf and consent files", async () => {
+    const env = await createTestEnv("evidence-v3-package");
     try {
       const fc = await createFrozenContract(env, {
         parties: [
@@ -34,7 +34,7 @@ describe("Evidence package v2", () => {
       expect(sha256Hex(files["document-frozen.pdf"]!)).toBe(frozen.frozen_pdf_sha256);
 
       const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
-      expect(manifest.protocol_version).toBe("jp-contract-evidence-v2");
+      expect(manifest.protocol_version).toBe("jp-contract-evidence-v3");
       expect(manifest.frozen_pdf).toEqual({
         size_bytes: files["document-frozen.pdf"]!.length,
         sha256: frozen.frozen_pdf_sha256,

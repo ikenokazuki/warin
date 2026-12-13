@@ -20,8 +20,6 @@
     "@hono/bun": "^1.0.1",
     "@noble/post-quantum": "^0.8.0",
     "@pdf-lib/fontkit": "^1.1.1",
-    "@signpdf/placeholder-pdf-lib": "^4.1.0",
-    "@signpdf/signpdf": "^4.1.0",
     "@simplewebauthn/browser": "^14.2.0",
     "@simplewebauthn/server": "^14.2.0",
     "asn1js": "^4.1.0",

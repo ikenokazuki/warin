@@ -82,7 +82,7 @@ export function SetupPage() {
           </div>
         )}
         <div className="notice">
-          <strong>鍵管理の重要注意：</strong> DATA_MWK と SIGNING_KEK は別々の Podman secret として供給・バックアップしてください。鍵を紛失した場合、DBのみ復元しても復号・署名継続はできません。
+          <strong>鍵管理の重要注意：</strong> DATA_MWK を Podman secret として供給し、DB とは別にバックアップしてください。鍵を紛失した場合、DBのみ復元しても復号できません。
         </div>
 
         {err && <div className="notice notice-error">{err}</div>}

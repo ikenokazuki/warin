@@ -1,13 +1,9 @@
 import { verifyAuthenticationResponse, type AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { canonicalizeJcs } from "../crypto/canonicalization.ts";
 import { sha256Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
-import {
-  PQ_CONTEXTS,
-  signerKeyFingerprint,
-  verifyMlDsa65,
-  type TrustBundleVerifyStatus,
-} from "../crypto/pqc/mldsa.ts";
+import { PQ_CONTEXTS, signerKeyFingerprint, verifyMlDsa65 } from "../crypto/pqc/mldsa.ts";
 import type { SignerConsentManifest } from "./package.ts";
+import type { TrustBundleVerifyStatus } from "./verifier.ts";
 
 export const SIGNER_CONSENT_FILE_NAMES = {
   intentJson: "intent.json",
@@ -33,9 +29,6 @@ export interface SignerConsentFiles {
   mldsa65Signature: Uint8Array;
 }
 
-export const CONSENT_KEY_NOT_EXTERNALLY_BOUND =
-  "パスキーと耐量子の鍵の署名は数学的に正しいが、公開鍵と本人の結び付けは外部で確かめていない（運営側の登録記録による）";
-
 const FLAG_USER_PRESENT = 0x01;
 const FLAG_USER_VERIFIED = 0x04;
 
@@ -44,7 +37,7 @@ const utf8 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("utf8");
 
 /**
  * Verifies one signer's consent without the server: the passkey assertion and the ML-DSA-65 signature
- * over the same intent. valid only when the signer key fingerprint is in the caller's trust bundle.
+ * over the same intent. Whether the keys belong to the signer is decided by the package's external anchor.
  */
 export async function verifySignerConsentOffline(opts: {
   files: SignerConsentFiles;
@@ -54,7 +47,6 @@ export async function verifySignerConsentOffline(opts: {
   frozenPdfSha256: string;
   contractId: string;
   documentVersion: number;
-  trustedSignerKeyFingerprints: Set<string>;
 }): Promise<{ status: TrustBundleVerifyStatus; reason: string; signerKeyFingerprint: string }> {
   const { files, manifest } = opts;
   const fingerprint = signerKeyFingerprint(files.credentialPublicKeyCose, files.mldsa65PublicKey);
@@ -179,12 +171,9 @@ export async function verifySignerConsentOffline(opts: {
     return invalid(`CONSENT_EVIDENCE_MALFORMED: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  if (opts.trustedSignerKeyFingerprints.has(fingerprint)) {
-    return {
-      status: "valid",
-      reason: "Passkey and ML-DSA-65 signatures verified against a trusted signer key fingerprint",
-      signerKeyFingerprint: fingerprint,
-    };
-  }
-  return { status: "indeterminate", reason: CONSENT_KEY_NOT_EXTERNALLY_BOUND, signerKeyFingerprint: fingerprint };
+  return {
+    status: "valid",
+    reason: "Passkey and ML-DSA-65 signatures verified over the intent",
+    signerKeyFingerprint: fingerprint,
+  };
 }

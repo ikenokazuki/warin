@@ -28,9 +28,6 @@ import {
   type WorkflowDeps,
 } from "../../src/contracts/workflow.ts";
 import { openDatabase } from "../../src/db/database.ts";
-import { WorkerJournal } from "../../src/signer/journal.ts";
-import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
-import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
@@ -50,13 +47,8 @@ export interface TestEnv {
 export async function createTestEnv(prefix: string): Promise<TestEnv> {
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
   const dataMwk32 = new Uint8Array(crypto.randomBytes(32));
-  const signingKek = new Uint8Array(crypto.randomBytes(32));
   const db = openDatabase(join(dir, "db.sqlite"));
   const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk32, 1);
-  const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
-  await keyProvider.ensureInitialized("Test Org");
-  const worker = new SignerWorkerCore(keyProvider, new WorkerJournal(join(dir, "ops.journal")));
-  const signerClient = new DirectWorkerSignerClient(worker);
   const config = loadAppConfig({
     dataDir: dir,
     dbPath: join(dir, "db.sqlite"),
@@ -67,11 +59,10 @@ export async function createTestEnv(prefix: string): Promise<TestEnv> {
     expectedOrigin: TEST_ORIGIN,
     secureCookies: false,
   });
-  const app = createApp({ config, db, blobStore, signerClient, dataMwk32 });
+  const app = createApp({ config, db, blobStore, dataMwk32 });
   const deps: WorkflowDeps = {
     db,
     blobStore,
-    signerClient,
     dataMwk32,
     rpId: TEST_RP_ID,
     expectedOrigin: TEST_ORIGIN,

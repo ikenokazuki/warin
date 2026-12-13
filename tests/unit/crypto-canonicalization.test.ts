@@ -11,24 +11,15 @@ import {
   deriveKeyScrypt,
   encryptAes256Gcm,
   unwrapDek,
-  unwrapSigningKey,
   wrapDek,
-  wrapSigningKey,
 } from "../../src/crypto/encryption.ts";
 import { sha256Hex, timingSafeEqualHex, uuidv7 } from "../../src/crypto/hashing.ts";
-import {
-  generateMlDsaKeyPair,
-  PQC_CONTEXTS,
-  publicKeyFingerprintSha256,
-  signMlDsa65,
-  verifyMlDsa65,
-  verifyWithTrustBundle,
-} from "../../src/crypto/pqc/mldsa.ts";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import { PQ_CONTEXTS, verifyMlDsa65 } from "../../src/crypto/pqc/mldsa.ts";
 
 describe("Phase A Unit: Crypto, Canonicalization, Key Separation, ML-DSA", () => {
-  test("AES-256-GCM enforces AAD and tag integrity; DATA_MWK and SIGNING_KEK domains cannot cross-unwrap", () => {
+  test("AES-256-GCM enforces AAD and tag integrity; a DEK wrapped by DATA_MWK is bound to its object", () => {
     const mwk = new Uint8Array(crypto.randomBytes(32));
-    const kek = new Uint8Array(crypto.randomBytes(32));
     const dek = new Uint8Array(crypto.randomBytes(32));
 
     const env = encryptAes256Gcm(Buffer.from("secret-contract"), dek, "aad-1");
@@ -50,31 +41,6 @@ describe("Phase A Unit: Crypto, Canonicalization, Key Separation, ML-DSA", () =>
     ).toBe(true);
     expect(() =>
       unwrapDek(wrappedDek, mwk, { tenantId: "t1", objectId: "doc2", version: 1, keyVersion: 1 })
-    ).toThrow();
-
-    const signingSecret = new Uint8Array(crypto.randomBytes(64));
-    const wrappedSk = wrapSigningKey(signingSecret, kek, {
-      keyId: "k1",
-      keyPurpose: "pades-signing",
-      algorithm: "RSA-3072",
-      keyVersion: 1,
-    });
-    // Using DATA_MWK or wrong purpose fails
-    expect(() =>
-      unwrapSigningKey(wrappedSk, mwk, {
-        keyId: "k1",
-        keyPurpose: "pades-signing",
-        algorithm: "RSA-3072",
-        keyVersion: 1,
-      })
-    ).toThrow();
-    expect(() =>
-      unwrapSigningKey(wrappedSk, kek, {
-        keyId: "k1",
-        keyPurpose: "pqc-evidence-signing",
-        algorithm: "RSA-3072",
-        keyVersion: 1,
-      })
     ).toThrow();
   });
 
@@ -115,44 +81,14 @@ describe("Phase A Unit: Crypto, Canonicalization, Key Separation, ML-DSA", () =>
     expect(() => canonicalizeJcs({ amount: 12.34 })).toThrow(/Non-integer/);
   });
 
-  test("ML-DSA-65 sign/verify with domain context and Trust Bundle 3-state output", () => {
-    const kp = generateMlDsaKeyPair();
-    const msg = new TextEncoder().encode("manifest-bytes");
-    const sig = signMlDsa65(msg, kp.secretKey, PQC_CONTEXTS.EVIDENCE_MANIFEST);
-    expect(verifyMlDsa65(sig, msg, kp.publicKey, PQC_CONTEXTS.EVIDENCE_MANIFEST)).toBe(true);
-    expect(verifyMlDsa65(sig, msg, kp.publicKey, PQC_CONTEXTS.STAGE_ATTESTATION)).toBe(false);
-
-    const fp = publicKeyFingerprintSha256(kp.publicKey);
-    expect(
-      verifyWithTrustBundle({
-        signature: sig,
-        message: msg,
-        publicKey: kp.publicKey,
-        context: PQC_CONTEXTS.EVIDENCE_MANIFEST,
-        trustedFingerprintsHex: new Set([fp]),
-      }).status
-    ).toBe("valid");
-
-    expect(
-      verifyWithTrustBundle({
-        signature: sig,
-        message: msg,
-        publicKey: kp.publicKey,
-        context: PQC_CONTEXTS.EVIDENCE_MANIFEST,
-        trustedFingerprintsHex: new Set(["f".repeat(64)]),
-      }).status
-    ).toBe("indeterminate");
-
+  test("ML-DSA-65 verification is bound to its domain context", () => {
+    const kp = ml_dsa65.keygen();
+    const msg = new TextEncoder().encode("intent-hash");
+    const sig = ml_dsa65.sign(msg, kp.secretKey, { context: PQ_CONTEXTS.SIGNER_CONSENT });
+    expect(verifyMlDsa65(sig, msg, kp.publicKey, PQ_CONTEXTS.SIGNER_CONSENT)).toBe(true);
+    expect(verifyMlDsa65(sig, msg, kp.publicKey, PQ_CONTEXTS.PQ_ENROLL)).toBe(false);
     const badSig = new Uint8Array(sig);
     badSig[10] = (badSig[10] ?? 0) ^ 0xff;
-    expect(
-      verifyWithTrustBundle({
-        signature: badSig,
-        message: msg,
-        publicKey: kp.publicKey,
-        context: PQC_CONTEXTS.EVIDENCE_MANIFEST,
-        trustedFingerprintsHex: new Set([fp]),
-      }).status
-    ).toBe("invalid");
+    expect(verifyMlDsa65(badSig, msg, kp.publicKey, PQ_CONTEXTS.SIGNER_CONSENT)).toBe(false);
   });
 });

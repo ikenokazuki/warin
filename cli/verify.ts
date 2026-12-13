@@ -5,9 +5,11 @@ function parseArgs(argv: string[]): {
   packagePath: string;
   trustBundlePath?: string;
   signerFingerprints: string[];
+  packageSha256?: string;
   json: boolean;
 } {
   let packagePath = "";
+  let packageSha256: string | undefined;
   let trustBundlePath: string | undefined;
   const signerFingerprints: string[] = [];
   let json = false;
@@ -20,13 +22,15 @@ function parseArgs(argv: string[]): {
       trustBundlePath = argv[++i]!;
     } else if (arg === "--signer-fingerprint" && argv[i + 1]) {
       signerFingerprints.push(argv[++i]!);
+    } else if (arg === "--package-sha256" && argv[i + 1]) {
+      packageSha256 = argv[++i]!;
     } else if (arg === "--json") {
       json = true;
     }
   }
   if (!packagePath) {
     console.error(
-      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--trust-bundle <trust.json>] [--signer-fingerprint <signer-key-fingerprint>]... [--json]"
+      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--package-sha256 <sha256 from the completion notice>] [--trust-bundle <trust.json>] [--signer-fingerprint <signer-key-fingerprint>]... [--json]"
     );
     process.exit(2);
   }
@@ -34,6 +38,7 @@ function parseArgs(argv: string[]): {
     packagePath,
     ...(trustBundlePath ? { trustBundlePath } : {}),
     signerFingerprints,
+    ...(packageSha256 ? { packageSha256 } : {}),
     json,
   };
 }
@@ -50,12 +55,13 @@ async function main(): Promise<void> {
       ...args.signerFingerprints,
     ];
   }
+  if (args.packageSha256) trustBundle.packageSha256 = args.packageSha256;
   const malformed = [
-    ...(trustBundle.trustedPqcFingerprints ?? []),
     ...(trustBundle.trustedSignerKeyFingerprints ?? []),
+    ...(trustBundle.packageSha256 !== undefined ? [trustBundle.packageSha256] : []),
   ].filter((fp) => !SHA256_HEX.test(fp));
   if (malformed.length > 0) {
-    console.error(`Fingerprints must be the full SHA-256 (64 hex characters): ${malformed.join(", ")}`);
+    console.error(`Fingerprints and the package SHA-256 must be 64 hex characters: ${malformed.join(", ")}`);
     process.exit(2);
   }
 
@@ -77,13 +83,7 @@ async function main(): Promise<void> {
     console.log(
       `- Final PDF:    ${report.checks.finalPdfRendering.status} (${report.checks.finalPdfRendering.detail})`
     );
-    console.log(
-      `- Stages:       ${report.checks.stageAttestations.status} (count=${report.checks.stageAttestations.verifiedCount})`
-    );
     console.log(`- Certificate:  ${report.checks.completionCertificate.status}`);
-    console.log(
-      `- PQC Manifest: ${report.checks.pqcManifest.status} (fp=${report.checks.pqcManifest.publicKeyFingerprint})`
-    );
     console.log(
       `- Audit Chain:  ${report.checks.auditChain.status} (events=${report.checks.auditChain.eventCount})`
     );
@@ -93,6 +93,8 @@ async function main(): Promise<void> {
         `- Consent #${c.sequence}: ${c.status} (${c.detail}) key=${c.signerKeyFingerprint}`
       );
     }
+    console.log(`- Anchor:       ${report.checks.externalAnchor.status} (${report.checks.externalAnchor.detail})`);
+    if (report.packageSha256) console.log(`Package SHA-256: ${report.packageSha256}`);
     if (report.unverifiedItems.length > 0) {
       console.log("Unverified / Notes:");
       for (const u of report.unverifiedItems) console.log(`  * ${u}`);

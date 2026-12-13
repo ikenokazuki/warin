@@ -4,18 +4,11 @@ import { join, relative } from "node:path";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { decodeStrictCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
-import {
-  PQC_CONTEXTS,
-  publicKeyFingerprintSha256,
-  verifyWithTrustBundle,
-  type TrustBundleVerifyStatus,
-} from "../crypto/pqc/mldsa.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import type { StampFieldRecord } from "../pdf/render.ts";
 import { verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
 import type { EvidenceManifest } from "./package.ts";
 import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
-import { verifyStageAttestationOffline } from "./stage-attestation.ts";
 import {
   buildSaltedCoreCommitment,
   loadDefaultTsaRootPem,
@@ -26,11 +19,15 @@ import {
 /** Fingerprints in a trust bundle are full SHA-256 hex; a prefix would only ever match nothing. */
 export const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
 
+export type TrustBundleVerifyStatus = "valid" | "invalid" | "indeterminate";
+
+/** Anchors held outside the operator's server. Without one, a package is never reported valid. */
 export interface VerifierTrustBundle {
-  trustedPqcFingerprints?: string[];
-  trustedTsaRootPem?: string;
   /** Signer key fingerprints (passkey + ML-DSA-65 key), obtained outside the operator's server. */
   trustedSignerKeyFingerprints?: string[];
+  trustedTsaRootPem?: string;
+  /** SHA-256 of the ZIP as written in the completion notice the signers received. */
+  packageSha256?: string;
 }
 
 export interface SignerConsentCheck {
@@ -50,16 +47,17 @@ export interface EvidenceVerificationReport {
   overallStatus: TrustBundleVerifyStatus;
   verifiedAt: string;
   verifierVersion: string;
+  /** SHA-256 of the verified ZIP; null when a directory was verified. */
+  packageSha256: string | null;
   checks: {
     packageStructure: VerificationItemResult;
     documentHash: VerificationItemResult;
     finalPdfRendering: VerificationItemResult;
-    stageAttestations: VerificationItemResult & { verifiedCount: number };
     completionCertificate: VerificationItemResult;
-    pqcManifest: VerificationItemResult & { publicKeyFingerprint: string };
     auditChain: VerificationItemResult & { eventCount: number; rootHash: string };
     tsaTimestamp: VerificationItemResult & { genTime?: string };
     signerConsents: SignerConsentCheck[];
+    externalAnchor: VerificationItemResult;
   };
   unverifiedItems: string[];
 }
@@ -107,8 +105,6 @@ export async function verifyEvidencePackageOffline(
     "completion-certificate.pdf",
     "completion-certificate.json",
     "evidence.cbor",
-    "evidence.mldsa.sig",
-    "evidence-public-key.bin",
     "audit-events.jsonl",
   ];
   const missing = requiredFiles.filter((f) => !files[f]);
@@ -153,68 +149,6 @@ export async function verifyEvidencePackageOffline(
 
   // 2. The final PDF must be exactly the frozen PDF plus the stamps each signer consented to
   const finalPdfRendering = await checkFinalPdfRendering(files, manifest, frozenPdfBytes, pdfSha256);
-
-  // 3. PQC Manifest signature + Trust Bundle check
-  const pqcPubKey = files["evidence-public-key.bin"]!;
-  const pqcSig = files["evidence.mldsa.sig"]!;
-  const pqcFp = publicKeyFingerprintSha256(pqcPubKey);
-  const trustedFpSet = new Set(
-    (trustBundle.trustedPqcFingerprints ?? []).map((s) => s.toLowerCase())
-  );
-
-  let pqcManifestRes = verifyWithTrustBundle({
-    signature: pqcSig,
-    message: files["evidence.cbor"]!,
-    publicKey: pqcPubKey,
-    context: PQC_CONTEXTS.EVIDENCE_MANIFEST,
-    ...(trustedFpSet.size > 0 ? { trustedFingerprintsHex: trustedFpSet } : {}),
-  });
-
-  if (
-    pqcManifestRes.status !== "invalid" &&
-    !timingSafeEqualHex(pqcFp, manifest.signing_keys.pqc_public_key_fingerprint)
-  ) {
-    pqcManifestRes = {
-      status: "invalid",
-      publicKeyFingerprint: pqcFp,
-      reason: "MANIFEST_PQC_FINGERPRINT_MISMATCH",
-    };
-  }
-  if (trustedFpSet.size === 0) {
-    unverifiedItems.push("ML-DSA公開鍵の外部Trust Bundle未指定（計算整合性のみ検証・indeterminate）");
-  }
-
-  // 4. Stage Attestations verification
-  let stageStatus: TrustBundleVerifyStatus = "valid";
-  let stageDetail = `Verified ${manifest.stage_attestations.length} stage attestations`;
-  let verifiedStageCount = 0;
-
-  for (const expectedAtt of manifest.stage_attestations) {
-    const prefix = `stage-attestations/${String(expectedAtt.sequence).padStart(6, "0")}-${expectedAtt.event_id}`;
-    const cborBytes = files[`${prefix}.cbor`];
-    const sigBytes = files[`${prefix}.sig`];
-    if (!cborBytes || !sigBytes) {
-      stageStatus = "invalid";
-      stageDetail = `Missing stage attestation files for event ${expectedAtt.event_id}`;
-      break;
-    }
-    const res = verifyStageAttestationOffline({
-      cborBytes,
-      signatureB64: Buffer.from(sigBytes).toString("base64"),
-      expectedPayloadSha256: expectedAtt.payload_sha256,
-      publicKey: pqcPubKey,
-      ...(trustedFpSet.size > 0 ? { trustedFingerprintsHex: trustedFpSet } : {}),
-    });
-    if (res.status === "invalid") {
-      stageStatus = "invalid";
-      stageDetail = `Stage attestation ${expectedAtt.event_id} invalid: ${res.reason}`;
-      break;
-    }
-    if (res.status === "indeterminate" && stageStatus === "valid") {
-      stageStatus = "indeterminate";
-    }
-    verifiedStageCount++;
-  }
 
   // 5. Completion Certificate JSON & PDF verification
   const certJsonSha = sha256Hex(files["completion-certificate.json"]!);
@@ -288,10 +222,7 @@ export async function verifyEvidencePackageOffline(
     unverifiedItems.push("第三者RFC 3161タイムスタンプ未添付");
   }
 
-  // 8. Passkey consent per signer: invalid fails the package, indeterminate is only noted
-  const trustedSignerKeyFingerprints = new Set(
-    (trustBundle.trustedSignerKeyFingerprints ?? []).map((s) => s.toLowerCase())
-  );
+  // 8. Passkey and ML-DSA-65 consent per signer: invalid fails the package
   const signerConsents: SignerConsentCheck[] = [];
   for (const signer of manifest.signers) {
     const dir = `signer-consents/${String(signer.sequence).padStart(6, "0")}-${signer.signer_id}/`;
@@ -317,7 +248,6 @@ export async function verifyEvidencePackageOffline(
       frozenPdfSha256,
       contractId: manifest.contract_id,
       documentVersion: manifest.document_version,
-      trustedSignerKeyFingerprints,
     });
     signerConsents.push({
       signerId: signer.signer_id,
@@ -326,22 +256,23 @@ export async function verifyEvidencePackageOffline(
       detail: res.reason,
       signerKeyFingerprint: res.signerKeyFingerprint,
     });
-    if (res.status === "indeterminate") {
-      unverifiedItems.push(`署名者 #${signer.sequence} の鍵の指紋を外部で確かめていない（indeterminate）`);
-    }
   }
+
+  // 9. External anchor: the ZIP hash from the completion notice, or every signer's key fingerprint
+  const packageSha256 = "zipBytes" in input ? sha256Hex(input.zipBytes) : null;
+  const externalAnchor = checkExternalAnchor(trustBundle, packageSha256, signerConsents);
+  if (externalAnchor.status !== "valid") unverifiedItems.push(externalAnchor.detail);
 
   // Overall status rollup
   const statuses: TrustBundleVerifyStatus[] = [
     packageStructure.status,
     documentHash.status,
     finalPdfRendering.status,
-    stageStatus,
     completionCertificate.status,
-    pqcManifestRes.status,
     auditChain.status,
+    externalAnchor.status,
     ...(tsaTimestamp.status === "invalid" ? (["invalid"] as const) : []),
-    ...(signerConsents.some((c) => c.status === "invalid") ? (["invalid"] as const) : []),
+    ...signerConsents.map((c) => c.status),
   ];
 
   let overallStatus: TrustBundleVerifyStatus = "valid";
@@ -355,24 +286,16 @@ export async function verifyEvidencePackageOffline(
     overallStatus,
     verifiedAt,
     verifierVersion: "0.2.1",
+    packageSha256,
     checks: {
       packageStructure,
       documentHash,
       finalPdfRendering,
-      stageAttestations: {
-        status: stageStatus,
-        detail: stageDetail,
-        verifiedCount: verifiedStageCount,
-      },
       completionCertificate,
-      pqcManifest: {
-        status: pqcManifestRes.status,
-        detail: pqcManifestRes.reason,
-        publicKeyFingerprint: pqcManifestRes.publicKeyFingerprint,
-      },
       auditChain,
       tsaTimestamp,
       signerConsents,
+      externalAnchor,
     },
     unverifiedItems,
   };
@@ -406,27 +329,47 @@ async function checkFinalPdfRendering(
   }
 }
 
+function checkExternalAnchor(
+  trustBundle: VerifierTrustBundle,
+  packageSha256: string | null,
+  signerConsents: SignerConsentCheck[]
+): VerificationItemResult {
+  const expected = trustBundle.packageSha256?.toLowerCase();
+  if (expected && packageSha256 && !timingSafeEqualHex(expected, packageSha256)) {
+    return { status: "invalid", detail: "PACKAGE_SHA256_MISMATCH: the ZIP differs from the SHA-256 given" };
+  }
+  if (expected && packageSha256) {
+    return { status: "valid", detail: "The ZIP matches the SHA-256 given (e.g. from the completion notice)" };
+  }
+  const trusted = new Set((trustBundle.trustedSignerKeyFingerprints ?? []).map((f) => f.toLowerCase()));
+  if (signerConsents.length > 0 && signerConsents.every((c) => trusted.has(c.signerKeyFingerprint))) {
+    return { status: "valid", detail: "Every signer key fingerprint matches one given from outside the server" };
+  }
+  if (expected && !packageSha256) {
+    return {
+      status: "indeterminate",
+      detail: "A directory has no ZIP SHA-256 to compare; verify the ZIP itself, or give every signer key fingerprint",
+    };
+  }
+  return {
+    status: "indeterminate",
+    detail:
+      "No external anchor: give the ZIP SHA-256 from the completion notice, or every signer key fingerprint, to get valid",
+  };
+}
+
 function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificationReport {
   const fail: VerificationItemResult = { status: "invalid", detail: reason };
   return {
     overallStatus: "invalid",
     verifiedAt,
     verifierVersion: "0.2.1",
+    packageSha256: null,
     checks: {
       packageStructure: fail,
       documentHash: { status: "indeterminate", detail: "Skipped due to structure error" },
       finalPdfRendering: { status: "indeterminate", detail: "Skipped due to structure error" },
-      stageAttestations: {
-        status: "indeterminate",
-        detail: "Skipped due to structure error",
-        verifiedCount: 0,
-      },
       completionCertificate: { status: "indeterminate", detail: "Skipped due to structure error" },
-      pqcManifest: {
-        status: "indeterminate",
-        detail: "Skipped due to structure error",
-        publicKeyFingerprint: "",
-      },
       auditChain: {
         status: "indeterminate",
         detail: "Skipped due to structure error",
@@ -435,6 +378,7 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
       },
       tsaTimestamp: { status: "indeterminate", detail: "Skipped due to structure error" },
       signerConsents: [],
+      externalAnchor: { status: "indeterminate", detail: "Skipped due to structure error" },
     },
     unverifiedItems: [reason],
   };

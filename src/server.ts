@@ -1,10 +1,8 @@
 import { createApp } from "./api/app.ts";
 import { loadAppConfig } from "./config/env.ts";
-import { syncPublicKeysFromWorker } from "./contracts/workflow.ts";
 import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { openDatabase } from "./db/database.ts";
 import { watchLauncherShutdownFd } from "./process/shutdown-pipe.ts";
-import { UdsSignerClient } from "./process/uds-client.ts";
 import { EncryptedBlobStore } from "./storage/encrypted-blob-store.ts";
 
 async function main(): Promise<void> {
@@ -12,23 +10,11 @@ async function main(): Promise<void> {
   const dataMwk32 = loadSecretKey32(config.dataMwkFile, "DATA_MWK");
   const db = openDatabase(config.dbPath);
   const blobStore = new EncryptedBlobStore(config.blobsDir, dataMwk32, 1);
-  const signerClient = new UdsSignerClient(config.udsSocketPath);
-
-  // Sync Worker's public key metadata into SQLite on startup if Worker is ready
-  for (let i = 0; i < 20; i++) {
-    try {
-      await syncPublicKeysFromWorker(db, signerClient, null);
-      break;
-    } catch {
-      await Bun.sleep(150);
-    }
-  }
 
   const app = createApp({
     config,
     db,
     blobStore,
-    signerClient,
     dataMwk32,
   });
 

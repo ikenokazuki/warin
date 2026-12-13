@@ -892,7 +892,6 @@ export function ContractDetailPage() {
         created_at: string;
         time_source: string;
       }>;
-      attestations: Array<{ event_id: string; payload_sha256: string; signature_algorithm: string }>;
     };
     user?: AuthenticatedUserInfo;
   };
@@ -1229,7 +1228,7 @@ export function ContractDetailPage() {
       )}
 
       <div className="card">
-        <h3>段階的証跡・Stage Attestation ({data.stages.attestations.length}件署名済み)</h3>
+        <h3>監査記録（{data.stages.events.length}件）</h3>
         <table>
           <thead>
             <tr>
@@ -1237,7 +1236,6 @@ export function ContractDetailPage() {
               <th>イベント種別</th>
               <th>役割 / 認証</th>
               <th>サーバー記録時刻</th>
-              <th>Attestation</th>
             </tr>
           </thead>
           <tbody>
@@ -1247,9 +1245,6 @@ export function ContractDetailPage() {
                 <td><strong>{ev.event_type}</strong></td>
                 <td>{ev.actor_role} ({ev.auth_method})</td>
                 <td className="mono">{ev.created_at}</td>
-                <td>
-                  {data.stages.attestations.some((a) => a.payload_sha256) ? "ML-DSA-65署名対象" : "-"}
-                </td>
               </tr>
             ))}
           </tbody>

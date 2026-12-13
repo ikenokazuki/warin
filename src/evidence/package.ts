@@ -4,7 +4,6 @@ import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
-import type { SignerClient } from "../process/uds-client.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import { appendAuditEvent, verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
@@ -70,13 +69,6 @@ export interface EvidenceManifest {
     agreed_at: string;
     consent: SignerConsentManifest;
   }>;
-  stage_attestations: Array<{
-    event_id: string;
-    sequence: number;
-    payload_sha256: string;
-    signing_key_id: string;
-    signing_key_version: number;
-  }>;
   completion_certificate: {
     certificate_id: string;
     certificate_version: number;
@@ -97,12 +89,6 @@ export interface EvidenceManifest {
     commitment_salt_b64: string;
     message_imprint: string;
   };
-  signing_keys: {
-    pqc_key_id: string;
-    pqc_key_version: number;
-    pqc_algorithm: "ML-DSA-65";
-    pqc_public_key_fingerprint: string;
-  };
   sealed_at_server_utc: string;
 }
 
@@ -111,7 +97,6 @@ export interface SealedEvidencePackage {
   contractId: string;
   documentVersion: number;
   manifestSha256: string;
-  pqcSignatureB64: string;
   zipBytes: Uint8Array;
 }
 
@@ -256,12 +241,13 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
 
 /**
  * Seals the final Evidence Package in strict 27.9 non-circular order:
- * Core Commitment -> optional TSA -> Completion Certificate -> Evidence Manifest -> ML-DSA-65 sign -> ZIP.
+ * Core Commitment -> optional TSA -> Completion Certificate -> Evidence Manifest -> ZIP.
+ * Nothing is signed with an operator key: what makes the package trustworthy is the signers' own
+ * passkey and ML-DSA-65 signatures, checked against an anchor held outside this server.
  */
 export async function sealEvidencePackage(
   db: Database,
   blobStore: EncryptedBlobStore,
-  signerClient: SignerClient,
   opts: {
     contractId: string;
     actorUserId: string;
@@ -289,7 +275,6 @@ export async function sealEvidencePackage(
     .get(opts.contractId, contract.current_version) as {
     id: string;
     manifest_sha256: string;
-    pqc_signature_b64: string;
     package_storage_key: string;
     package_wrapped_dek_json: string;
   } | null;
@@ -310,7 +295,6 @@ export async function sealEvidencePackage(
       contractId: opts.contractId,
       documentVersion: contract.current_version,
       manifestSha256: existingPkg.manifest_sha256,
-      pqcSignatureB64: existingPkg.pqc_signature_b64,
       zipBytes,
     };
   }
@@ -378,24 +362,6 @@ export async function sealEvidencePackage(
   ).map((r) => r.id);
   const consentBySigner = new Map(signerIdsInOrder.map((id) => [id, loadSignerConsentEvidence(db, id)]));
 
-  const stageAtts = db
-    .query(
-      `SELECT sa.*, ae.sequence
-       FROM stage_attestations sa
-       JOIN audit_events ae ON ae.id = sa.event_id
-       WHERE sa.contract_id = ?1 AND sa.document_version = ?2
-       ORDER BY ae.sequence ASC`
-    )
-    .all(opts.contractId, contract.current_version) as Array<{
-    event_id: string;
-    sequence: number;
-    canonical_payload_cbor: Uint8Array;
-    payload_sha256: string;
-    signature_b64: string;
-    signing_key_id: string;
-    signing_key_version: number;
-  }>;
-
   const auditEventsPre = db
     .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
     .all(contract.tenant_id) as StoredAuditEvent[];
@@ -410,7 +376,7 @@ export async function sealEvidencePackage(
     documentVersion: contract.current_version,
     finalPdfSha256: finalDoc.final_pdf_sha256,
     frozenPdfSha256: frozenDoc.frozen_pdf_sha256,
-    stageAttestationHashes: stageAtts.map((a) => a.payload_sha256),
+    signerIntentSha256: signerIdsInOrder.map((id) => consentBySigner.get(id)!.manifest.intent_sha256),
     auditChainRoot: auditPreCheck.rootHash,
   });
 
@@ -465,17 +431,6 @@ export async function sealEvidencePackage(
     identity_assurance_method: string;
   }>;
 
-  const pqcKey = db
-    .query(
-      "SELECT id, key_version, public_key_b64, public_key_fingerprint FROM crypto_keys WHERE key_purpose = 'pqc-evidence-signing' AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1"
-    )
-    .get() as {
-    id: string;
-    key_version: number;
-    public_key_b64: string;
-    public_key_fingerprint: string;
-  };
-
   // Re-fetch audit chain AFTER certificate issuance & TSA logging so manifest points to exact exported audit root
   const allAuditEvents = db
     .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
@@ -485,7 +440,7 @@ export async function sealEvidencePackage(
     throw new Error(`AUDIT_CHAIN_INVALID: ${auditVerified.error}`);
   }
 
-  // Step 4 (27.9): Build & ML-DSA-65 Sign Evidence Manifest
+  // Step 4 (27.9): Build the Evidence Manifest
   const manifest: EvidenceManifest = {
     protocol_version: APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION,
     canonicalization: "rfc8949-core-deterministic",
@@ -533,13 +488,6 @@ export async function sealEvidencePackage(
         consent: consentBySigner.get(s.id)!.manifest,
       };
     }),
-    stage_attestations: stageAtts.map((a) => ({
-      event_id: a.event_id,
-      sequence: a.sequence,
-      payload_sha256: a.payload_sha256,
-      signing_key_id: a.signing_key_id,
-      signing_key_version: a.signing_key_version,
-    })),
     completion_certificate: {
       certificate_id: cert.id,
       certificate_version: cert.certificateVersion,
@@ -560,12 +508,6 @@ export async function sealEvidencePackage(
       commitment_salt_b64: Buffer.from(commitment.salt).toString("base64"),
       message_imprint: Buffer.from(commitment.messageImprint).toString("hex"),
     },
-    signing_keys: {
-      pqc_key_id: pqcKey.id,
-      pqc_key_version: pqcKey.key_version,
-      pqc_algorithm: "ML-DSA-65",
-      pqc_public_key_fingerprint: pqcKey.public_key_fingerprint,
-    },
     sealed_at_server_utc: new Date().toISOString(),
   };
 
@@ -573,37 +515,11 @@ export async function sealEvidencePackage(
   const manifestSha256 = sha256Hex(manifestCbor);
 
   const pkgId = uuidv7();
-  const signResp = await signerClient.send({
-    op: "sign-evidence-manifest",
-    protocolVersion: APP_PROTOCOL_CONSTANTS.UDS_PROTOCOL_VERSION,
-    operationId: `seal-manifest-${pkgId}`,
-    requestNonce: uuidv7() + "-seal",
-    contractId: opts.contractId,
-    documentVersion: contract.current_version,
-    documentSha256: manifestSha256,
-    signerId: opts.actorUserId,
-    action: "EVIDENCE_PACKAGE_SEALED",
-    intentEventId: pkgId,
-    keyId: pqcKey.id,
-    keyVersion: pqcKey.key_version,
-    expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    payloadLength: manifestCbor.length,
-    payloadBase64: Buffer.from(manifestCbor).toString("base64"),
-  });
-
-  if (!signResp.ok || signResp.op !== "sign-evidence-manifest") {
-    throw new Error(
-      `MANIFEST_SIGN_FAILED: ${signResp.ok ? "unexpected op" : signResp.message}`
-    );
-  }
-
   // Build verification-report.json snapshot
   const initialReport = {
     generatedAt: new Date().toISOString(),
     softwareVersion: "0.2.1",
     pdfSha256: manifest.final_pdf.sha256,
-    mldsaAlgorithm: "ML-DSA-65",
-    mldsaPublicKeyFingerprint: pqcKey.public_key_fingerprint,
     auditChainValid: auditVerified.valid,
     tsaStatus: manifest.tsa.status,
   };
@@ -615,8 +531,6 @@ export async function sealEvidencePackage(
     "completion-certificate.pdf": cert.certificatePdfBytes,
     "completion-certificate.json": cert.canonicalJsonBytes,
     "evidence.cbor": manifestCbor,
-    "evidence.mldsa.sig": new Uint8Array(Buffer.from(signResp.signatureB64, "base64")),
-    "evidence-public-key.bin": new Uint8Array(Buffer.from(pqcKey.public_key_b64, "base64")),
     "audit-events.jsonl": Buffer.from(
       allAuditEvents
         .map((ev) =>
@@ -654,12 +568,6 @@ export async function sealEvidencePackage(
     }
   }
 
-  for (const sa of stageAtts) {
-    const prefix = `stage-attestations/${String(sa.sequence).padStart(6, "0")}-${sa.event_id}`;
-    zipEntries[`${prefix}.cbor`] = new Uint8Array(sa.canonical_payload_cbor);
-    zipEntries[`${prefix}.sig`] = new Uint8Array(Buffer.from(sa.signature_b64, "base64"));
-  }
-
   if (tsaReceipt) {
     zipEntries["tsa/request.tsq"] = new Uint8Array(tsaReceipt.request_blob);
     if (tsaReceipt.token_blob) {
@@ -680,7 +588,7 @@ export async function sealEvidencePackage(
             documentVersion: contract.current_version,
             finalPdfSha256: finalDoc.final_pdf_sha256,
             frozenPdfSha256: frozenDoc.frozen_pdf_sha256,
-            stageAttestationHashes: stageAtts.map((a) => a.payload_sha256),
+            signerIntentSha256: signerIdsInOrder.map((id) => consentBySigner.get(id)!.manifest.intent_sha256),
             auditChainRoot: auditPreCheck.rootHash,
           },
         },
@@ -703,9 +611,8 @@ export async function sealEvidencePackage(
   db.query(
     `INSERT INTO evidence_packages (
       id, contract_id, document_version, pdf_sha256, manifest_cbor, manifest_sha256,
-      pqc_algorithm, pqc_key_id, pqc_key_version, pqc_signature_b64,
       package_storage_key, package_wrapped_dek_json, created_at
-    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`
+    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`
   ).run(
     pkgId,
     opts.contractId,
@@ -713,10 +620,6 @@ export async function sealEvidencePackage(
     manifest.final_pdf.sha256,
     manifestCbor,
     manifestSha256,
-    "ML-DSA-65",
-    pqcKey.id,
-    pqcKey.key_version,
-    signResp.signatureB64,
     zipBlob.storageKey,
     zipBlob.wrappedDekJson,
     createdAt
@@ -738,8 +641,6 @@ export async function sealEvidencePackage(
     metadata: {
       manifestSha256,
       certificateId: cert.id,
-      pqcKeyId: pqcKey.id,
-      pqcKeyVersion: pqcKey.key_version,
     },
   });
 
@@ -748,7 +649,6 @@ export async function sealEvidencePackage(
     contractId: opts.contractId,
     documentVersion: contract.current_version,
     manifestSha256,
-    pqcSignatureB64: signResp.signatureB64,
     zipBytes,
   };
 }

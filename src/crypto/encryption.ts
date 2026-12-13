@@ -101,26 +101,6 @@ export function unwrapDek(
   return dek;
 }
 
-/** Wraps a private signing key with SIGNING_KEK using domain-separated AAD. */
-export function wrapSigningKey(
-  secretBytes: Uint8Array,
-  signingKek32: Uint8Array,
-  context: { keyId: string; keyPurpose: string; algorithm: string; keyVersion: number }
-): EncryptedEnvelope {
-  const aad = `purpose=signing-key-wrap|keyId=${context.keyId}|keyPurpose=${context.keyPurpose}|alg=${context.algorithm}|ver=${context.keyVersion}`;
-  return encryptAes256Gcm(secretBytes, signingKek32, aad);
-}
-
-/** Unwraps a private signing key using SIGNING_KEK. */
-export function unwrapSigningKey(
-  wrapped: EncryptedEnvelope,
-  signingKek32: Uint8Array,
-  context: { keyId: string; keyPurpose: string; algorithm: string; keyVersion: number }
-): Uint8Array {
-  const aad = `purpose=signing-key-wrap|keyId=${context.keyId}|keyPurpose=${context.keyPurpose}|alg=${context.algorithm}|ver=${context.keyVersion}`;
-  return decryptAes256Gcm(wrapped, signingKek32, aad);
-}
-
 /** Derives a 32-byte key from a passphrase using scrypt with explicit cost parameters. */
 export function deriveKeyScrypt(
   passphrase: string,

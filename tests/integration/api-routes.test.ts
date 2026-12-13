@@ -7,9 +7,6 @@ import { PDFDocument, StandardFonts } from "pdf-lib";
 import { createApp } from "../../src/api/app.ts";
 import { loadAppConfig } from "../../src/config/env.ts";
 import { openDatabase } from "../../src/db/database.ts";
-import { WorkerJournal } from "../../src/signer/journal.ts";
-import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
-import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
 import { pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
@@ -25,15 +22,9 @@ let expectedOrigin: string;
 beforeAll(async () => {
   tempDir = mkdtempSync(join(tmpdir(), "jp-contract-api-"));
   const dataMwk = new Uint8Array(crypto.randomBytes(32));
-  const signingKek = new Uint8Array(crypto.randomBytes(32));
 
   db = openDatabase(join(tempDir, "db/app.sqlite"));
   const blobStore = new EncryptedBlobStore(join(tempDir, "blobs"), dataMwk, 1);
-  const keyProvider = new LocalEncryptedKeyProvider(join(tempDir, "worker-keys"), signingKek);
-  await keyProvider.ensureInitialized("API Test Authority");
-  const journal = new WorkerJournal(join(tempDir, "worker-journal/ops.journal"));
-  const worker = new SignerWorkerCore(keyProvider, journal);
-  const signerClient = new DirectWorkerSignerClient(worker);
 
   // Start server on ephemeral port first to know expectedOrigin
   const cfg = loadAppConfig({
@@ -61,7 +52,6 @@ beforeAll(async () => {
     config: cfg,
     db,
     blobStore,
-    signerClient,
     dataMwk32: dataMwk,
   });
 });
@@ -85,10 +75,8 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
     // 1. System status & health before setup
     const status0 = (await (await fetch(`${baseUrl}/api/v1/system/status`)).json()) as {
       initialized: boolean;
-      workerHealthy: boolean;
     };
     expect(status0.initialized).toBe(false);
-    expect(status0.workerHealthy).toBe(true);
 
     // 2. API 404 never falls back to SPA, while HTML nav does
     const api404 = await fetch(`${baseUrl}/api/v1/does-not-exist`, {
@@ -359,31 +347,19 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
     expect(evZipRes.status).toBe(200);
     const evZipBytes = new Uint8Array(await evZipRes.arrayBuffer());
 
-    const settingsData = (await (
-      await fetch(`${baseUrl}/api/v1/settings`, { headers: { Cookie: cookiePair } })
-    ).json()) as { keys: Array<{ key_purpose: string; public_key_fingerprint: string }> };
-    const pqcFp = settingsData.keys.find((k) => k.key_purpose === "pqc-evidence-signing")!
-      .public_key_fingerprint;
-
     const verifyApiRes = (await (
       await fetch(`${baseUrl}/api/v1/verify/package`, {
         method: "POST",
         headers: authedHeaders,
         body: JSON.stringify({
           packageZipBase64: Buffer.from(evZipBytes).toString("base64"),
-          trustedPqcFingerprints: [pqcFp],
+          packageSha256: crypto.createHash("sha256").update(evZipBytes).digest("hex"),
         }),
       })
     ).json()) as { overallStatus: string };
     expect(verifyApiRes.overallStatus).toBe("valid");
 
-    // 9. Audit checkpoint + Backup create & validate via HTTP
-    const cpRes = await fetch(`${baseUrl}/api/v1/audit/checkpoint`, {
-      method: "POST",
-      headers: authedHeaders,
-    });
-    expect(cpRes.status).toBe(200);
-
+    // 9. Backup create & validate via HTTP
     const backupRes = await fetch(`${baseUrl}/api/v1/backup/create`, {
       method: "POST",
       headers: authedHeaders,
@@ -397,7 +373,6 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
         headers: authedHeaders,
         body: JSON.stringify({
           backupZipBase64: Buffer.from(backupBytes).toString("base64"),
-          trustedPqcFingerprints: [pqcFp],
         }),
       })
     ).json()) as { valid: boolean; verifiedEvidencePackages: number };

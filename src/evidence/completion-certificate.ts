@@ -57,17 +57,12 @@ export interface CompletionCertificatePayload {
     finalPdfSha256: string;
   };
   parties: CompletionCertificateParty[];
-  stageAttestationHashes: string[];
   auditChain: {
     rootHash: string;
     eventCount: number;
   };
-  pqcVerificationInfo: {
-    algorithm: "ML-DSA-65";
-    keyId: string;
-    keyVersion: number;
-    verifierSpecVersion: string;
-  };
+  /** Evidence package format the verifier checks; each signer signs with a passkey and an ML-DSA-65 key. */
+  verifierSpecVersion: string;
   tsa: {
     attached: boolean;
     providerId: string | null;
@@ -179,12 +174,8 @@ async function renderCertificatePdf(payload: CompletionCertificatePayload): Prom
   y -= 6;
 
   writeLine("Cryptographic & Audit Evidence:", 11, true);
-  writeLine(
-    `PQC Key: ${payload.pqcVerificationInfo.algorithm} keyId=${payload.pqcVerificationInfo.keyId} v${payload.pqcVerificationInfo.keyVersion}`,
-    8.5
-  );
+  writeLine(`Signer keys: passkey + ML-DSA-65 (evidence format ${payload.verifierSpecVersion})`, 8.5);
   writeLine(`Audit Chain Root: ${payload.auditChain.rootHash} (events=${payload.auditChain.eventCount})`, 8.5);
-  writeLine(`Stage Attestations: ${payload.stageAttestationHashes.length} signed checkpoints`, 8.5);
   y -= 4;
 
   writeLine("Third-Party Timestamp (TSA):", 11, true);
@@ -366,24 +357,11 @@ export async function issueCompletionCertificate(
     finalDoc.final_pdf_sha256
   );
 
-  const stageAtts = db
-    .query(
-      "SELECT payload_sha256 FROM stage_attestations WHERE contract_id = ?1 AND document_version = ?2 ORDER BY rowid ASC"
-    )
-    .all(opts.contractId, contract.current_version) as Array<{ payload_sha256: string }>;
-
   const auditSummary = db
     .query(
       "SELECT COUNT(*) AS cnt, COALESCE((SELECT event_hash FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence DESC LIMIT 1), '') AS root_hash FROM audit_events WHERE tenant_id = ?1"
     )
     .get(contract.tenant_id) as { cnt: number; root_hash: string };
-
-  const pqcKey = db
-    .query(
-      "SELECT id, key_version FROM crypto_keys WHERE key_purpose = 'pqc-evidence-signing' AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1"
-    )
-    .get() as { id: string; key_version: number } | null;
-  if (!pqcKey) throw new Error("ACTIVE_PQC_KEY_METADATA_MISSING");
 
   const tsaRow = db
     .query(
@@ -468,17 +446,11 @@ export async function issueCompletionCertificate(
       finalPdfSha256: finalDoc.final_pdf_sha256,
     },
     parties,
-    stageAttestationHashes: stageAtts.map((a) => a.payload_sha256),
     auditChain: {
       rootHash: auditSummary.root_hash,
       eventCount: auditSummary.cnt,
     },
-    pqcVerificationInfo: {
-      algorithm: "ML-DSA-65",
-      keyId: pqcKey.id,
-      keyVersion: pqcKey.key_version,
-      verifierSpecVersion: APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION,
-    },
+    verifierSpecVersion: APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION,
     tsa: {
       attached: tsaRow?.status === "attached" && tsaRow.token_blob !== null,
       providerId: tsaRow?.provider_id ?? null,

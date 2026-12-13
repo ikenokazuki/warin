@@ -24,7 +24,6 @@ import { sha256Hex } from "../../crypto/hashing.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import type { EvidenceManifest } from "../../evidence/package.ts";
 import { issueCompletionCertificate } from "../../evidence/completion-certificate.ts";
-import { verifyEvidencePackageOffline } from "../../evidence/verifier.ts";
 import { sanitizeSvg } from "../../pdf/stamps.ts";
 import { formatContentDisposition, HttpError, requireSession } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
@@ -33,7 +32,6 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
   return {
     db: services.db,
     blobStore: services.blobStore,
-    signerClient: services.signerClient,
     dataMwk32: services.dataMwk32,
     rpId: services.config.rpId,
     expectedOrigin: services.config.expectedOrigin,
@@ -186,7 +184,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       .all(id);
     const evidence = services.db
       .query(
-        "SELECT id, document_version, pdf_sha256, manifest_sha256, pqc_algorithm, pqc_key_id, pqc_key_version, created_at FROM evidence_packages WHERE contract_id = ?1 ORDER BY document_version DESC LIMIT 1"
+        "SELECT id, document_version, pdf_sha256, manifest_sha256, created_at FROM evidence_packages WHERE contract_id = ?1 ORDER BY document_version DESC LIMIT 1"
       )
       .get(id);
     const timestamps = services.db
@@ -683,13 +681,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       )
       .all(session.tenantId, id);
 
-    const attestations = services.db
-      .query(
-        "SELECT id, event_id, document_version, document_sha256, payload_sha256, signing_key_id, signing_key_version, signature_algorithm, verification_status, created_at FROM stage_attestations WHERE contract_id = ?1 ORDER BY created_at ASC"
-      )
-      .all(id);
-
-    return c.json({ events, attestations });
+    return c.json({ events });
   });
 
   r.get("/:id/completion-certificate", (c) => {
@@ -897,46 +889,6 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         "Content-Disposition": `attachment; filename="evidence-contract-${id}.zip"`,
       },
     });
-  });
-
-  r.get("/:id/evidence/verify", async (c) => {
-    const session = requireSession(c);
-    const id = c.req.param("id");
-    const contract = services.db
-      .query("SELECT tenant_id, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { tenant_id: string; current_version: number } | null;
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
-
-    const pkg = services.db
-      .query("SELECT * FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2")
-      .get(id, contract.current_version) as {
-      id: string;
-      pqc_key_id: string;
-      pqc_key_version: number;
-      package_storage_key: string;
-      package_wrapped_dek_json: string;
-    } | null;
-    if (!pkg) throw new HttpError(404, "EVIDENCE_NOT_FOUND", "Evidence package not sealed yet");
-
-    const zipBytes = services.blobStore.getBlob(
-      pkg.package_storage_key,
-      pkg.package_wrapped_dek_json,
-      {
-        tenantId: session.tenantId,
-        objectId: pkg.id,
-        version: contract.current_version,
-        contentType: "application/zip",
-      }
-    );
-    const keyRow = services.db
-      .query("SELECT public_key_fingerprint FROM crypto_keys WHERE id = ?1 AND key_version = ?2")
-      .get(pkg.pqc_key_id, pkg.pqc_key_version) as { public_key_fingerprint: string } | null;
-
-    const report = await verifyEvidencePackageOffline(
-      { zipBytes },
-      keyRow ? { trustedPqcFingerprints: [keyRow.public_key_fingerprint] } : {}
-    );
-    return c.json(report);
   });
 
   return r;

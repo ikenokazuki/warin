@@ -5,10 +5,8 @@ import {
   createSigningIntentChallenge,
   updateSignerOwnStampFields,
 } from "../../src/contracts/workflow.ts";
-import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import { signerKeyFingerprint } from "../../src/crypto/pqc/mldsa.ts";
-import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import { derivePqConsentKey, signPqConsent } from "../../web/src/lib/pq-consent-key.ts";
 import {
@@ -251,7 +249,7 @@ describe("Signing intent v3", () => {
         },
       });
       expect(res.status).toBe(400);
-      expect(signerStatus(env, fc.signers[0]!.contractSignerId)).not.toBe("INTENT_CONFIRMED");
+      expect(signerStatus(env, fc.signers[0]!.contractSignerId)).not.toBe("SIGNED");
     } finally {
       env.close();
     }
@@ -300,7 +298,7 @@ describe("Signing intent v3", () => {
       });
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toBe("PRF_OUTPUT_MUST_NOT_BE_SENT");
-      expect(signerStatus(env, fc.signers[0]!.contractSignerId)).not.toBe("INTENT_CONFIRMED");
+      expect(signerStatus(env, fc.signers[0]!.contractSignerId)).not.toBe("SIGNED");
     } finally {
       env.close();
     }
@@ -312,12 +310,11 @@ describe("Signing intent v3", () => {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const pkgId = await signAllParties(env, fc);
       const { zipBytes, files } = loadEvidenceZip(env, pkgId);
-      const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
-      const trust = { trustedPqcFingerprints: [manifest.signing_keys.pqc_public_key_fingerprint] };
+      const trust = {};
       const dir = `signer-consents/000001-${fc.signers[0]!.contractSignerId}/`;
       expect(files[dir + "mldsa65-public-key.bin"]?.length).toBe(1952);
       expect(files[dir + "mldsa65-signature.bin"]?.length).toBe(3309);
-      expect((await verifyEvidencePackageOffline({ zipBytes }, trust)).checks.signerConsents[0]!.status).toBe("indeterminate");
+      expect((await verifyEvidencePackageOffline({ zipBytes }, trust)).checks.signerConsents[0]!.status).toBe("valid");
 
       const rezip = (mutate: (f: Record<string, Uint8Array>) => void) => {
         const f = unzipSync(zipBytes);

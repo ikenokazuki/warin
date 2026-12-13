@@ -242,23 +242,6 @@ CREATE TABLE IF NOT EXISTS signature_intents (
   mldsa65_signature BLOB
 );
 
-CREATE TABLE IF NOT EXISTS stage_attestations (
-  id TEXT PRIMARY KEY,
-  contract_id TEXT NOT NULL REFERENCES contracts(id),
-  event_id TEXT NOT NULL UNIQUE,
-  document_version INTEGER NOT NULL,
-  document_sha256 TEXT NOT NULL,
-  attestation_schema_version INTEGER NOT NULL,
-  canonical_payload_cbor BLOB NOT NULL,
-  payload_sha256 TEXT NOT NULL,
-  signature_b64 TEXT NOT NULL,
-  signing_key_id TEXT NOT NULL,
-  signing_key_version INTEGER NOT NULL,
-  signature_algorithm TEXT NOT NULL,
-  verification_status TEXT NOT NULL CHECK (verification_status IN ('valid', 'invalid', 'indeterminate')),
-  created_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS evidence_packages (
   id TEXT PRIMARY KEY,
   contract_id TEXT NOT NULL REFERENCES contracts(id),
@@ -266,10 +249,6 @@ CREATE TABLE IF NOT EXISTS evidence_packages (
   pdf_sha256 TEXT NOT NULL,
   manifest_cbor BLOB NOT NULL,
   manifest_sha256 TEXT NOT NULL,
-  pqc_algorithm TEXT NOT NULL,
-  pqc_key_id TEXT NOT NULL,
-  pqc_key_version INTEGER NOT NULL,
-  pqc_signature_b64 TEXT NOT NULL,
   package_storage_key TEXT NOT NULL,
   package_wrapped_dek_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -294,21 +273,6 @@ CREATE TABLE IF NOT EXISTS agreement_completion_certificates (
   supersedes_certificate_id TEXT REFERENCES agreement_completion_certificates(id),
   issue_reason TEXT,
   UNIQUE (contract_id, certificate_version)
-);
-
--- Public metadata ONLY: private keys and SIGNING_KEK are NEVER stored in SQLite
-CREATE TABLE IF NOT EXISTS crypto_keys (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT REFERENCES tenants(id),
-  key_purpose TEXT NOT NULL CHECK (key_purpose IN ('pades-signing', 'pqc-evidence-signing', 'local-ca')),
-  algorithm TEXT NOT NULL,
-  public_key_b64 TEXT NOT NULL,
-  public_key_fingerprint TEXT NOT NULL,
-  certificate_pem TEXT,
-  key_version INTEGER NOT NULL,
-  created_at TEXT NOT NULL,
-  retired_at TEXT,
-  UNIQUE (id, key_version)
 );
 
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -345,18 +309,6 @@ BEFORE DELETE ON audit_events
 BEGIN
   SELECT RAISE(ABORT, 'audit_events is append-only: DELETE forbidden');
 END;
-
-CREATE TABLE IF NOT EXISTS audit_checkpoints (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL REFERENCES tenants(id),
-  from_sequence INTEGER NOT NULL,
-  to_sequence INTEGER NOT NULL,
-  root_hash TEXT NOT NULL,
-  pqc_key_id TEXT NOT NULL,
-  pqc_key_version INTEGER NOT NULL,
-  pqc_signature_b64 TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS timestamp_provider_settings (
   provider_id TEXT PRIMARY KEY,

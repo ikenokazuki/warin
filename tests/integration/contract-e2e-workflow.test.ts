@@ -32,12 +32,10 @@ import {
   verifyInviteSignerWebAuthnReg,
   type WorkflowDeps,
 } from "../../src/contracts/workflow.ts";
+import { sha256Hex } from "../../src/crypto/hashing.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { issueCompletionCertificate } from "../../src/evidence/completion-certificate.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
-import { WorkerJournal } from "../../src/signer/journal.ts";
-import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
-import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
@@ -56,23 +54,16 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
     const dir = mkdtempSync(join(tmpdir(), "jp-contract-e2e-"));
     try {
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
-      const signingKek = new Uint8Array(crypto.randomBytes(32));
 
       const db = openDatabase(join(dir, "db/app.sqlite"));
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
 
-      const keyProvider = new LocalEncryptedKeyProvider(join(dir, "worker-keys"), signingKek);
-      await keyProvider.ensureInitialized("Example Contract Org");
-      const journal = new WorkerJournal(join(dir, "worker-journal/ops.journal"));
-      const workerCore = new SignerWorkerCore(keyProvider, journal);
-      const signerClient = new DirectWorkerSignerClient(workerCore);
 
       const rpId = "contract.example.jp";
       const expectedOrigin = "https://contract.example.jp";
       const deps: WorkflowDeps = {
         db,
         blobStore,
-        signerClient,
         dataMwk32: dataMwk,
         rpId,
         expectedOrigin,
@@ -287,8 +278,6 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         id: string;
         package_storage_key: string;
         package_wrapped_dek_json: string;
-        pqc_key_id: string;
-        pqc_key_version: number;
       };
       const pkgZip = blobStore.getBlob(
         pkgRow.package_storage_key,
@@ -301,35 +290,26 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         }
       );
 
-      const pqcKeyRow = db
-        .query("SELECT public_key_fingerprint FROM crypto_keys WHERE id = ?1 AND key_version = ?2")
-        .get(pkgRow.pqc_key_id, pkgRow.pqc_key_version) as { public_key_fingerprint: string };
-
-      const verifiedValid = await verifyEvidencePackageOffline(
-        { zipBytes: pkgZip },
-        { trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint] }
-      );
+      // The package hash recorded outside the package is the external anchor.
+      const pkgSha256 = sha256Hex(pkgZip);
+      const anchor = { packageSha256: pkgSha256 };
+      const verifiedValid = await verifyEvidencePackageOffline({ zipBytes: pkgZip }, anchor);
       expect(verifiedValid.overallStatus).toBe("valid");
       expect(verifiedValid.checks.finalPdfRendering.status).toBe("valid");
-      expect(verifiedValid.checks.stageAttestations.verifiedCount).toBeGreaterThanOrEqual(6);
+      expect(verifiedValid.checks.signerConsents.every((c) => c.status === "valid")).toBe(true);
       expect(verifiedValid.checks.auditChain.status).toBe("valid");
 
-      // Without Trust Bundle -> indeterminate (never claims valid!)
+      // Without an external anchor -> indeterminate (never claims valid!)
       const verifiedNoTrust = await verifyEvidencePackageOffline({ zipBytes: pkgZip }, {});
       expect(verifiedNoTrust.overallStatus).toBe("indeterminate");
-      expect(verifiedNoTrust.checks.pqcManifest.status).toBe("indeterminate");
+      expect(verifiedNoTrust.checks.externalAnchor.status).toBe("indeterminate");
 
       // Run standalone CLI verifier binary
       const pkgZipPath = join(dir, "exported-evidence.zip");
-      const trustJsonPath = join(dir, "trust-bundle.json");
       writeFileSync(pkgZipPath, pkgZip);
-      writeFileSync(
-        trustJsonPath,
-        JSON.stringify({ trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint] })
-      );
       const cliRun = spawnSync(
         "bun",
-        ["run", "cli/verify.ts", "--package", pkgZipPath, "--trust-bundle", trustJsonPath, "--json"],
+        ["run", "cli/verify.ts", "--package", pkgZipPath, "--package-sha256", pkgSha256, "--json"],
         { cwd: process.cwd(), encoding: "utf8" }
       );
       expect(cliRun.status).toBe(0);
@@ -345,7 +325,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       const tamperPdfEntries = { ...extracted, "document.pdf": tamperPdfBuf };
       const tamperPdfRes = await verifyEvidencePackageOffline(
         { zipBytes: zipSync(tamperPdfEntries) },
-        { trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint] }
+        {}
       );
       expect(tamperPdfRes.overallStatus).toBe("invalid");
       expect(tamperPdfRes.checks.documentHash.status).toBe("invalid");
@@ -360,22 +340,10 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       };
       const tamperCertRes = await verifyEvidencePackageOffline(
         { zipBytes: zipSync(tamperCertEntries) },
-        { trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint] }
+        {}
       );
       expect(tamperCertRes.overallStatus).toBe("invalid");
       expect(tamperCertRes.checks.completionCertificate.status).toBe("invalid");
-
-      // 6c. 1-byte flip in a Stage Attestation -> invalid
-      const stageKey = Object.keys(extracted).find((k) => k.startsWith("stage-attestations/") && k.endsWith(".cbor"))!;
-      const tamperStageBuf = new Uint8Array(extracted[stageKey]!);
-      tamperStageBuf[5] = (tamperStageBuf[5] ?? 0) ^ 0xff;
-      const tamperStageEntries = { ...extracted, [stageKey]: tamperStageBuf };
-      const tamperStageRes = await verifyEvidencePackageOffline(
-        { zipBytes: zipSync(tamperStageEntries) },
-        { trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint] }
-      );
-      expect(tamperStageRes.overallStatus).toBe("invalid");
-      expect(tamperStageRes.checks.stageAttestations.status).toBe("invalid");
 
       // 6d. Delete an audit event line -> invalid
       const auditLines = Buffer.from(extracted["audit-events.jsonl"]!).toString("utf8").trim().split("\n");
@@ -386,7 +354,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       };
       const tamperAuditRes = await verifyEvidencePackageOffline(
         { zipBytes: zipSync(tamperAuditEntries) },
-        { trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint] }
+        {}
       );
       expect(tamperAuditRes.overallStatus).toBe("invalid");
       expect(tamperAuditRes.checks.auditChain.status).toBe("invalid");
@@ -436,7 +404,6 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         backupZipBytes: new Uint8Array(readFileSync(backupOut)),
         targetDir: restoreDir,
         dataMwk32: dataMwk,
-        trustedPqcFingerprints: [pqcKeyRow.public_key_fingerprint],
       });
       expect(restoreReport.valid).toBe(true);
       expect(restoreReport.dbIntegrityOk).toBe(true);

@@ -24,7 +24,6 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
   return {
     db: services.db,
     blobStore: services.blobStore,
-    signerClient: services.signerClient,
     dataMwk32: services.dataMwk32,
     rpId: services.config.rpId,
     expectedOrigin: services.config.expectedOrigin,

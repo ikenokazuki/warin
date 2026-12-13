@@ -34,9 +34,6 @@ import {
   requestAndRecordTimestamp,
   type TimestampProvider,
 } from "../../src/evidence/tsa.ts";
-import { WorkerJournal } from "../../src/signer/journal.ts";
-import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
-import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
@@ -203,13 +200,8 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
     const dir = mkdtempSync(join(tmpdir(), "jp-tsa-api-"));
     try {
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
-      const signingKek = new Uint8Array(crypto.randomBytes(32));
       const db = openDatabase(join(dir, "db.sqlite"));
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
-      const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
-      await keyProvider.ensureInitialized("TSA Test Org");
-      const worker = new SignerWorkerCore(keyProvider, new WorkerJournal(join(dir, "ops.journal")));
-      const signerClient = new DirectWorkerSignerClient(worker);
 
       const { rootPem, provider } = await createTestTsa();
       let failNext = true;
@@ -239,7 +231,6 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         config: cfg,
         db,
         blobStore,
-        signerClient,
         dataMwk32: dataMwk,
         tsaProvider: flakyProvider,
         tsaTrustedRootPem: rootPem,
@@ -286,7 +277,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         documentVersion: 1,
         finalPdfSha256: "a".repeat(64),
         frozenPdfSha256: "b".repeat(64),
-        stageAttestationHashes: ["c".repeat(64)],
+        signerIntentSha256: ["c".repeat(64)],
         auditChainRoot: "d".repeat(64),
       });
 
@@ -352,13 +343,8 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
     const dir = mkdtempSync(join(tmpdir(), "jp-seq-lock-"));
     try {
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
-      const signingKek = new Uint8Array(crypto.randomBytes(32));
       const db = openDatabase(join(dir, "db.sqlite"));
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
-      const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
-      await keyProvider.ensureInitialized("Sequence Lock Org");
-      const worker = new SignerWorkerCore(keyProvider, new WorkerJournal(join(dir, "ops.journal")));
-      const controllableClient = new DirectWorkerSignerClient(worker);
 
       const cfg = loadAppConfig({
         dataDir: dir,
@@ -375,7 +361,6 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         config: cfg,
         db,
         blobStore,
-        signerClient: controllableClient,
         dataMwk32: dataMwk,
       });
 
@@ -397,7 +382,6 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       const deps: WorkflowDeps = {
         db,
         blobStore,
-        signerClient: controllableClient,
         dataMwk32: dataMwk,
         rpId: "127.0.0.1",
         expectedOrigin: "http://127.0.0.1",
@@ -569,7 +553,6 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       expect(stagesARes.status).toBe(200);
       const stagesA = (await stagesARes.json()) as {
         events: Array<{ object_id: string }>;
-        attestations: Array<{ id: string }>;
       };
       const returnedObjectIds = new Set(stagesA.events.map((e) => e.object_id));
       expect(returnedObjectIds.has(contractA)).toBe(true);
@@ -633,13 +616,8 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
     const dir = mkdtempSync(join(tmpdir(), "jp-filename-"));
     try {
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
-      const signingKek = new Uint8Array(crypto.randomBytes(32));
       const db = openDatabase(join(dir, "db.sqlite"));
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
-      const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
-      await keyProvider.ensureInitialized("JP Filename Org");
-      const worker = new SignerWorkerCore(keyProvider, new WorkerJournal(join(dir, "ops.journal")));
-      const signerClient = new DirectWorkerSignerClient(worker);
 
       const cfg = loadAppConfig({
         dataDir: dir,
@@ -656,7 +634,6 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         config: cfg,
         db,
         blobStore,
-        signerClient,
         dataMwk32: dataMwk,
       });
 
@@ -893,7 +870,6 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
     try {
       const db = openDatabase(join(dir, "app.sqlite"));
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
-      const signingKek = new Uint8Array(crypto.randomBytes(32));
       const cfg = loadAppConfig({
         dataDir: dir,
         dbPath: join(dir, "app.sqlite"),
@@ -905,15 +881,9 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         secureCookies: false,
       });
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
-      const journal = new WorkerJournal(join(dir, "ops.journal"));
-      const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
-      await keyProvider.ensureInitialized("株式会社印影テスト");
-      const worker = new SignerWorkerCore(keyProvider, journal);
-      const signerClient = new DirectWorkerSignerClient(worker);
       const deps: WorkflowDeps = {
         db,
         blobStore,
-        signerClient,
         dataMwk32: dataMwk,
         rpId: cfg.rpId,
         expectedOrigin: cfg.expectedOrigin,
@@ -923,7 +893,6 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         config: cfg,
         db,
         blobStore,
-        signerClient,
         dataMwk32: dataMwk,
       });
 
@@ -1189,7 +1158,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         documentVersion: 1,
         finalPdfSha256: finalRow.final_pdf_sha256,
         frozenPdfSha256: frozenDoc.frozen_pdf_sha256,
-        stageAttestationHashes: [],
+        signerIntentSha256: [],
         auditChainRoot: "0".repeat(64),
       });
       const nowIso = new Date().toISOString();

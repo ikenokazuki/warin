@@ -25,12 +25,10 @@ import {
   signerKeyFingerprint,
   verifyMlDsa65,
 } from "../crypto/pqc/mldsa.ts";
-import { appendAuditEvent, type StoredAuditEvent } from "../evidence/audit-chain.ts";
+import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
-import { createAndSignStageAttestation } from "../evidence/stage-attestation.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import { freezeContractPdf, type StampFieldRecord } from "../pdf/render.ts";
-import type { SignerClient } from "../process/uds-client.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import {
   assertContractTransition,
@@ -43,14 +41,12 @@ import {
 export interface WorkflowDeps {
   db: Database;
   blobStore: EncryptedBlobStore;
-  signerClient: SignerClient;
   dataMwk32: Uint8Array;
   rpId: string;
   expectedOrigin: string;
   rpName: string;
 }
 
-/** Syncs public key metadata from Signer Worker into SQLite crypto_keys (NO private keys). */
 export interface ChatContact {
   service: string;
   id: string;
@@ -58,53 +54,6 @@ export interface ChatContact {
 
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
-}
-
-export async function syncPublicKeysFromWorker(
-  db: Database,
-  signerClient: SignerClient,
-  tenantId: string | null = null
-): Promise<void> {
-  const res = await signerClient.send({
-    op: "get-public-key-info",
-    protocolVersion: APP_PROTOCOL_CONSTANTS.UDS_PROTOCOL_VERSION,
-  });
-  if (!res.ok || res.op !== "get-public-key-info") {
-    throw new Error(`FAILED_TO_SYNC_WORKER_KEYS: ${res.ok ? "bad op" : res.message}`);
-  }
-  const tx = db.transaction(() => {
-    for (const k of res.keys) {
-      db.query(
-        `INSERT INTO crypto_keys (
-          id, tenant_id, key_purpose, algorithm, public_key_b64, public_key_fingerprint,
-          certificate_pem, key_version, created_at, retired_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-        ON CONFLICT(id, key_version) DO UPDATE SET retired_at = excluded.retired_at`
-      ).run(
-        `${k.keyId}`,
-        tenantId,
-        k.keyPurpose,
-        k.algorithm,
-        k.publicKeyB64,
-        k.publicKeyFingerprint,
-        k.certificatePem,
-        k.keyVersion,
-        k.createdAt,
-        k.retiredAt
-      );
-    }
-  });
-  tx();
-}
-
-function getActivePqcKeyMeta(db: Database): { id: string; key_version: number } {
-  const row = db
-    .query(
-      "SELECT id, key_version FROM crypto_keys WHERE key_purpose = 'pqc-evidence-signing' AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1"
-    )
-    .get() as { id: string; key_version: number } | null;
-  if (!row) throw new Error("ACTIVE_PQC_KEY_NOT_FOUND");
-  return row;
 }
 
 export async function initializeTenantAndOwner(
@@ -119,8 +68,6 @@ export async function initializeTenantAndOwner(
   if (existing) {
     throw new Error("TENANT_ALREADY_INITIALIZED");
   }
-
-  await syncPublicKeysFromWorker(deps.db, deps.signerClient, null);
 
   const tenantId = uuidv7();
   const ownerUserId = uuidv7();
@@ -506,7 +453,7 @@ export function loadStampsConfigCanonical(
 
 /**
  * Finalizes the draft PDF (burns visual stamps, inserts Signature1 placeholder, saves useObjectStreams:false),
- * freezes stamp fields, records DOCUMENT_FROZEN / SENDER_REVIEW_CONFIRMED / SEND_INTENT_CONFIRMED + Stage Attestations.
+ * freezes stamp fields, records DOCUMENT_FROZEN / SENDER_REVIEW_CONFIRMED / SEND_INTENT_CONFIRMED.
  */
 export async function prepareAndFreezeContract(
   deps: WorkflowDeps,
@@ -572,10 +519,6 @@ export async function prepareAndFreezeContract(
   });
 
   const nowIso = new Date().toISOString();
-  const pqcKey = getActivePqcKeyMeta(deps.db);
-
-  let frozenAuditEv!: StoredAuditEvent;
-  let sendAuditEv!: StoredAuditEvent;
 
   const tx = deps.db.transaction(() => {
     deps.db
@@ -603,7 +546,7 @@ export async function prepareAndFreezeContract(
       .query("UPDATE contracts SET status = 'READY_FOR_SIGNATURE', updated_at = ?1 WHERE id = ?2")
       .run(nowIso, opts.contractId);
 
-    frozenAuditEv = appendAuditEvent(deps.db, {
+    appendAuditEvent(deps.db, {
       tenantId: opts.tenantId,
       actorId: opts.actorUserId,
       actorRole: opts.actorRole,
@@ -626,7 +569,7 @@ export async function prepareAndFreezeContract(
       documentSha256: frozenBlob.sha256,
     });
 
-    sendAuditEv = appendAuditEvent(deps.db, {
+    appendAuditEvent(deps.db, {
       tenantId: opts.tenantId,
       actorId: opts.actorUserId,
       actorRole: opts.actorRole,
@@ -638,31 +581,6 @@ export async function prepareAndFreezeContract(
     });
   });
   tx();
-
-  // Sign Stage Attestations for DOCUMENT_FROZEN & SEND_INTENT_CONFIRMED via Signer Worker
-  await createAndSignStageAttestation(deps.db, deps.signerClient, {
-    auditEvent: frozenAuditEv,
-    contractId: opts.contractId,
-    documentVersion: contract.current_version,
-    documentSha256: frozenBlob.sha256,
-    signerId: null,
-    action: "DOCUMENT_FROZEN",
-    result: "frozen",
-    signingKeyId: pqcKey.id,
-    signingKeyVersion: pqcKey.key_version,
-  });
-
-  await createAndSignStageAttestation(deps.db, deps.signerClient, {
-    auditEvent: sendAuditEv,
-    contractId: opts.contractId,
-    documentVersion: contract.current_version,
-    documentSha256: frozenBlob.sha256,
-    signerId: null,
-    action: "SEND_INTENT_CONFIRMED",
-    result: "ready",
-    signingKeyId: pqcKey.id,
-    signingKeyVersion: pqcKey.key_version,
-  });
 
   return { frozenPdfSha256: frozenBlob.sha256, stampsConfigSha256 };
 }
@@ -1392,9 +1310,6 @@ export async function confirmSigningIntent(
   };
 
   const confirmedAt = new Date(nowMs).toISOString();
-  const pqcKey = getActivePqcKeyMeta(deps.db);
-  let authAuditEv!: StoredAuditEvent;
-  let intentAuditEv!: StoredAuditEvent;
 
   const tx = deps.db.transaction(() => {
     const upd = deps.db
@@ -1430,7 +1345,7 @@ export async function confirmSigningIntent(
       .run(confirmedAt, intentRow.document_sha256, invite.contractSignerId);
     markInviteUsed(deps.db, invite.inviteId);
 
-    authAuditEv = appendAuditEvent(deps.db, {
+    appendAuditEvent(deps.db, {
       tenantId: contract.tenant_id,
       actorId: invite.signerIdentityId,
       actorRole: "external_signer",
@@ -1444,7 +1359,7 @@ export async function confirmSigningIntent(
       metadata: authResultSummary,
     });
 
-    intentAuditEv = appendAuditEvent(deps.db, {
+    appendAuditEvent(deps.db, {
       tenantId: contract.tenant_id,
       actorId: invite.signerIdentityId,
       actorRole: "external_signer",
@@ -1458,30 +1373,6 @@ export async function confirmSigningIntent(
     });
   });
   tx();
-
-  await createAndSignStageAttestation(deps.db, deps.signerClient, {
-    auditEvent: authAuditEv,
-    contractId: invite.contractId,
-    documentVersion: contract.current_version,
-    documentSha256: intentRow.document_sha256,
-    signerId: invite.contractSignerId,
-    action: "SIGNER_AUTHENTICATED",
-    result: authMethod,
-    signingKeyId: pqcKey.id,
-    signingKeyVersion: pqcKey.key_version,
-  });
-
-  await createAndSignStageAttestation(deps.db, deps.signerClient, {
-    auditEvent: intentAuditEv,
-    contractId: invite.contractId,
-    documentVersion: contract.current_version,
-    documentSha256: intentRow.document_sha256,
-    signerId: invite.contractSignerId,
-    action: "SIGNING_INTENT_CONFIRMED",
-    result: "confirmed",
-    signingKeyId: pqcKey.id,
-    signingKeyVersion: pqcKey.key_version,
-  });
 
   try {
     const fin = await finalizeContractIfAllSigned(deps, invite.contractId);
@@ -1631,7 +1522,7 @@ async function finalizeOnce(deps: WorkflowDeps, contractId: string): Promise<Fin
     .get(contractId) as { status: ContractStatus; final_pdf_sha256: string | null };
   if (done.status !== "SIGNED" || !done.final_pdf_sha256) return { completed: false };
 
-  const sealed = await sealEvidencePackage(deps.db, deps.blobStore, deps.signerClient, {
+  const sealed = await sealEvidencePackage(deps.db, deps.blobStore, {
     contractId,
     actorUserId: contract.created_by_user_id,
     actorRole: "system",

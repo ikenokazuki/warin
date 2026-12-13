@@ -24,7 +24,7 @@ export function AppLayout() {
           <Link to="/contracts/new">新規契約作成</Link>
           <Link to="/search">電帳法検索</Link>
           <Link to="/audit">監査ログ</Link>
-          <Link to="/admin/keys">鍵・TSA・バックアップ</Link>
+          <Link to="/admin/settings">TSA・バックアップ</Link>
           <Link to="/verify">証跡検証</Link>
           <button type="button" className="btn" onClick={() => void handleLogout()}>
             ログアウト

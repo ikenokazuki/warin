@@ -8,7 +8,7 @@ import {
   validateAndRestoreBackup,
 } from "../../backup/backup-service.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
-import { initializeTenantAndOwner, syncPublicKeysFromWorker } from "../../contracts/workflow.ts";
+import { initializeTenantAndOwner } from "../../contracts/workflow.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import {
   buildSaltedCoreCommitment,
@@ -38,27 +38,16 @@ const TimestampSettingSchema = z.object({
 export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
   const r = new Hono<HonoAppEnv>();
 
-  r.get("/health", async (c) => {
+  r.get("/health", (c) => {
     const dbCheck = services.db.query("SELECT 1 AS ok").get() as { ok: number } | null;
-    let workerOk = false;
-    try {
-      const w = await services.signerClient.send({
-        op: "health",
-        protocolVersion: APP_PROTOCOL_CONSTANTS.UDS_PROTOCOL_VERSION,
-      });
-      workerOk = w.ok;
-    } catch {
-      workerOk = false;
-    }
     return c.json({
-      status: dbCheck?.ok === 1 && workerOk ? "ok" : "degraded",
+      status: dbCheck?.ok === 1 ? "ok" : "degraded",
       dbOk: dbCheck?.ok === 1,
-      workerOk,
       requestId: c.get("requestId"),
     });
   });
 
-  r.get("/system/status", async (c) => {
+  r.get("/system/status", (c) => {
     const tenant = services.db.query("SELECT id, name, created_at FROM tenants LIMIT 1").get() as {
       id: string;
       name: string;
@@ -78,21 +67,9 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       .query("SELECT enabled, endpoint, admin_consented_at FROM timestamp_provider_settings WHERE provider_id = ?1")
       .get(defaultProviderId) as { enabled: number; endpoint: string; admin_consented_at: string | null } | null;
 
-    let workerHealthy = false;
-    try {
-      const w = await services.signerClient.send({
-        op: "health",
-        protocolVersion: APP_PROTOCOL_CONSTANTS.UDS_PROTOCOL_VERSION,
-      });
-      workerHealthy = w.ok;
-    } catch {
-      workerHealthy = false;
-    }
-
     return c.json({
       initialized: tenant !== null,
       ownerPasskeyRegistered: ownerHasCred,
-      workerHealthy,
       httpsExpected: services.config.expectedOrigin.startsWith("https://"),
       expectedOrigin: services.config.expectedOrigin,
       rpId: services.config.rpId,
@@ -111,7 +88,6 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       {
         db: services.db,
         blobStore: services.blobStore,
-        signerClient: services.signerClient,
         dataMwk32: services.dataMwk32,
         rpId: services.config.rpId,
         expectedOrigin: services.config.expectedOrigin,
@@ -144,7 +120,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
         ownerUserId,
         csrfToken: issued.session.csrfSecret,
         keyBackupNotice:
-          "DATA_MWKとSIGNING_KEKはPodman secret等により別経路でバックアップしてください。紛失時は暗号化データの復号および署名継続ができません。",
+          "DATA_MWKはPodman secret等により別経路でバックアップしてください。紛失すると暗号化したデータを復号できません。",
       },
       201
     );
@@ -160,12 +136,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       settings_json: string;
       created_at: string;
     };
-    const keys = services.db
-      .query(
-        "SELECT id, key_purpose, algorithm, public_key_fingerprint, key_version, created_at, retired_at FROM crypto_keys ORDER BY key_version DESC, key_purpose ASC"
-      )
-      .all();
-    return c.json({ tenant, keys });
+    return c.json({ tenant });
   });
 
   r.put("/settings", async (c) => {
@@ -191,37 +162,6 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       );
     }
     return c.json({ ok: true });
-  });
-
-  r.post("/keys/rotate", async (c) => {
-    const session = requireSession(c, ["owner", "admin"]);
-    requireRecentReauth(session);
-
-    const rot = await services.signerClient.send({
-      op: "rotate-keys",
-      protocolVersion: APP_PROTOCOL_CONSTANTS.UDS_PROTOCOL_VERSION,
-      requestNonce: crypto.randomUUID(),
-      actorId: session.userId,
-    });
-    if (!rot.ok || rot.op !== "rotate-keys") {
-      throw new HttpError(500, "KEY_ROTATION_FAILED", rot.ok ? "bad op" : rot.message);
-    }
-    await syncPublicKeysFromWorker(services.db, services.signerClient, session.tenantId);
-
-    appendAuditEvent(services.db, {
-      tenantId: session.tenantId,
-      actorId: session.userId,
-      actorRole: session.role,
-      authMethod: session.authMethod,
-      eventType: "KEY_ROTATED",
-      objectType: "crypto_keys",
-      objectId: "worker-keystore",
-      metadata: {
-        activeKeys: rot.keys.filter((k) => k.retiredAt === null).map((k) => `${k.keyId}@v${k.keyVersion}`),
-      },
-    });
-
-    return c.json({ ok: true, keys: rot.keys });
   });
 
   r.get("/settings/timestamp", (c) => {
@@ -494,7 +434,6 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const body = z
       .object({
         backupZipBase64: z.string().min(1),
-        trustedPqcFingerprints: z.array(z.string()).optional(),
       })
       .parse(await c.req.json());
 
@@ -504,9 +443,6 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       backupZipBytes: zipBytes,
       targetDir,
       dataMwk32: services.dataMwk32,
-      ...(body.trustedPqcFingerprints
-        ? { trustedPqcFingerprints: body.trustedPqcFingerprints }
-        : {}),
     });
     void session;
     return c.json(report);

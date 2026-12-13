@@ -35,7 +35,7 @@ function collectFilesRecursive(baseDir: string, currentDir: string, prefix: stri
  * Creates a consistent backup ZIP containing:
  * - Online SQLite snapshot (via VACUUM INTO + integrity_check)
  * - Encrypted blobs (/data/blobs)
- * - Public crypto metadata (never exports DATA_MWK or SIGNING_KEK!)
+ * DATA_MWK is never exported.
  */
 export function createBackupArchive(opts: {
   db: Database;
@@ -58,7 +58,7 @@ export function createBackupArchive(opts: {
     backupVersion: 1,
     createdAt: new Date().toISOString(),
     keyWarning:
-      "DATA_MWK and SIGNING_KEK are NOT included in this data backup. Store both Podman secrets separately; without DATA_MWK encrypted blobs cannot be decrypted, and without SIGNING_KEK signing keys cannot be recovered.",
+      "DATA_MWK is NOT included in this data backup. Store the Podman secret separately; without DATA_MWK encrypted blobs cannot be decrypted.",
     files: Object.entries(entries)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([path, bytes]) => ({
@@ -84,13 +84,12 @@ export interface RestoreValidationReport {
 
 /**
  * Restores a backup ZIP into targetDir, checks all file SHA-256 digests, SQLite integrity,
- * audit hash chain, and re-verifies all stored Evidence Packages using DATA_MWK + Trust Bundle.
+ * audit hash chain, and re-verifies all stored Evidence Packages using DATA_MWK (an invalid package fails the restore).
  */
 export async function validateAndRestoreBackup(opts: {
   backupZipBytes: Uint8Array;
   targetDir: string;
   dataMwk32: Uint8Array;
-  trustedPqcFingerprints?: string[];
 }): Promise<RestoreValidationReport> {
   const errors: string[] = [];
   const entries = unzipSync(opts.backupZipBytes);
@@ -179,14 +178,7 @@ export async function validateAndRestoreBackup(opts: {
             contentType: "application/zip",
           }
         );
-        const ver = await verifyEvidencePackageOffline(
-          { zipBytes },
-          {
-            ...(opts.trustedPqcFingerprints
-              ? { trustedPqcFingerprints: opts.trustedPqcFingerprints }
-              : {}),
-          }
-        );
+        const ver = await verifyEvidencePackageOffline({ zipBytes });
         if (ver.overallStatus === "invalid") {
           errors.push(`EVIDENCE_PACKAGE_INVALID: ${pkg.id}`);
         } else {

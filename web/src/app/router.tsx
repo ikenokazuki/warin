@@ -3,7 +3,7 @@ import { createBrowserRouter, redirect } from "react-router";
 import { AppLayout, RouteErrorBoundary } from "../components/Layout.tsx";
 import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
 import {
-  AdminKeysPage,
+  AdminSettingsPage,
   AuditLogPage,
   CompletionCertificatePage,
   SearchPage,
@@ -133,16 +133,12 @@ export const router = createBrowserRouter([
         Component: AuditLogPage,
       },
       {
-        path: "admin/keys",
+        path: "admin/settings",
         loader: async () => {
           await requireSessionOrRedirect();
-          const [settings, tsa] = await Promise.all([
-            apiFetch("/settings"),
-            apiFetch("/settings/timestamp"),
-          ]);
-          return { settings, tsa };
+          return { tsa: await apiFetch("/settings/timestamp") };
         },
-        Component: AdminKeysPage,
+        Component: AdminSettingsPage,
       },
       {
         path: "verify",

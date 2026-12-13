@@ -90,18 +90,11 @@ export function SearchPage() {
   );
 }
 
-/** Screen 11: Audit Log & Checkpoint */
+/** Screen 11: Audit Log */
 export function AuditLogPage() {
   const initial = useLoaderData() as {
     chainStatus: { valid: boolean; checkedCount: number; rootHash: string };
     events: Array<Record<string, unknown>>;
-    checkpoints: Array<Record<string, unknown>>;
-  };
-  const [cpMsg, setCpMsg] = useState("");
-
-  const handleCheckpoint = async () => {
-    const res = await apiFetch<{ id: string; toSequence: number }>("/audit/checkpoint", { method: "POST" });
-    setCpMsg(`ML-DSA-65署名済みチェックポイント作成: seq=${res.toSequence} (${res.id})`);
   };
 
   return (
@@ -115,10 +108,6 @@ export function AuditLogPage() {
           </span>
         </p>
         <p className="mono">Root Hash: {initial.chainStatus.rootHash}</p>
-        <button type="button" className="btn btn-primary" onClick={() => void handleCheckpoint()}>
-          現在の監査ルートにML-DSAチェックポイント署名
-        </button>
-        {cpMsg && <p className="notice" style={{ marginTop: 10 }}>{cpMsg}</p>}
       </div>
 
       <div className="card">
@@ -143,27 +132,15 @@ export function AuditLogPage() {
   );
 }
 
-/** Screen 12: Keys, DigiCert TSA Consent & Backup Management */
-export function AdminKeysPage() {
+/** Screen 12: DigiCert TSA Consent & Backup Management */
+export function AdminSettingsPage() {
   const data = useLoaderData() as {
-    settings: { keys: Array<Record<string, unknown>> };
     tsa: { provider: { enabled: number; endpoint: string; admin_consented_at: string | null }; disclaimer: string };
   };
   const revalidator = useRevalidator();
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [restoreReport, setRestoreReport] = useState<string>("");
-
-  const handleRotate = async () => {
-    setErr("");
-    try {
-      await apiFetch("/keys/rotate", { method: "POST" });
-      setMsg("鍵ローテーションを実行しました。");
-      await revalidator.revalidate();
-    } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : "ローテーション失敗（再認証が必要な場合があります）");
-    }
-  };
 
   const handleToggleTsa = async (enable: boolean) => {
     setErr("");
@@ -198,33 +175,6 @@ export function AdminKeysPage() {
       {msg && <div className="notice">{msg}</div>}
 
       <div className="card">
-        <h2>鍵管理（Signer Worker分離管理）</h2>
-        <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
-          ここには公開鍵・証明書メタデータのみが表示されます。秘密鍵とSIGNING_KEKはSigner Workerプロセスのみが復号できます。
-        </p>
-        <button type="button" className="btn btn-primary" onClick={() => void handleRotate()}>
-          署名鍵をローテーションする（要直近再認証）
-        </button>
-        <table style={{ marginTop: 12 }}>
-          <thead>
-            <tr><th>Key ID</th><th>用途</th><th>アルゴリズム</th><th>Ver</th><th>Fingerprint</th><th>状態</th></tr>
-          </thead>
-          <tbody>
-            {data.settings.keys.map((k, i) => (
-              <tr key={i}>
-                <td className="mono">{String(k["id"])}</td>
-                <td>{String(k["key_purpose"])}</td>
-                <td>{String(k["algorithm"])}</td>
-                <td>v{String(k["key_version"])}</td>
-                <td className="mono">{String(k["public_key_fingerprint"]).slice(0, 20)}...</td>
-                <td>{k["retired_at"] ? "Retired" : "Active"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="card">
         <h3>DigiCert TSA 設定（同意ベース）</h3>
         <p>{data.tsa.disclaimer}</p>
         <p>現在の状態: <strong>{data.tsa.provider?.enabled === 1 ? "有効" : "無効"}</strong> ({data.tsa.provider?.endpoint})</p>
@@ -241,7 +191,7 @@ export function AdminKeysPage() {
       <div className="card">
         <h3>バックアップと復元テスト</h3>
         <div className="notice notice-warn">
-          データバックアップにはマスター鍵（DATA_MWK / SIGNING_KEK）を含みません。必ず別経路で鍵を保管し、定期的に復元訓練を行ってください。
+          データバックアップにはマスター鍵（DATA_MWK）を含みません。必ず別経路で鍵を保管し、定期的に復元訓練を行ってください。
         </div>
         <button
           type="button"
@@ -283,7 +233,7 @@ function splitFingerprints(text: string): string[] {
 /** Screen 13: Local Evidence Package Verifier */
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
-  const [trustFingerprints, setTrustFingerprints] = useState("");
+  const [packageSha256, setPackageSha256] = useState("");
   const [signerFingerprints, setSignerFingerprints] = useState("");
   const [report, setReport] = useState<Record<string, unknown> | null>(null);
   const [err, setErr] = useState("");
@@ -296,18 +246,18 @@ export function VerifyPage() {
       const buf = new Uint8Array(await pkgFile.arrayBuffer());
       let bin = "";
       for (const b of buf) bin += String.fromCharCode(b);
-      const fps = splitFingerprints(trustFingerprints);
+      const zipSha = packageSha256.trim();
       const signerFps = splitFingerprints(signerFingerprints);
-      const malformed = [...fps, ...signerFps].filter((fp) => !/^[0-9a-fA-F]{64}$/.test(fp));
+      const malformed = [...(zipSha ? [zipSha] : []), ...signerFps].filter((fp) => !/^[0-9a-fA-F]{64}$/.test(fp));
       if (malformed.length > 0) {
-        setErr(`フィンガープリントは SHA-256 の 64 文字で入力してください: ${malformed.join(", ")}`);
+        setErr(`SHA-256 と鍵の指紋は 64 文字の16進数で入力してください: ${malformed.join(", ")}`);
         return;
       }
       const res = await apiFetch<Record<string, unknown>>("/verify/package", {
         method: "POST",
         body: JSON.stringify({
           packageZipBase64: btoa(bin),
-          ...(fps.length > 0 ? { trustedPqcFingerprints: fps } : {}),
+          ...(zipSha ? { packageSha256: zipSha } : {}),
           ...(signerFps.length > 0 ? { trustedSignerKeyFingerprints: signerFps } : {}),
         }),
       });
@@ -320,13 +270,19 @@ export function VerifyPage() {
   return (
     <div className="card">
       <h2>Evidence Package ローカル検証</h2>
-      <p>エクスポート済みの Evidence Package (ZIP) をアップロードして検証します。Trust Bundle を指定しない場合、PQC公開鍵信頼性は indeterminate と判定されます。署名者の鍵の指紋を入れない場合、署名者の同意（パスキーと耐量子の鍵の署名）は indeterminate と判定されます（指紋は完了通知や、署名者本人から運営者を通さずに受け取ったものを使ってください）。</p>
+      <p>
+        Evidence Package (ZIP) をアップロードして検証します。中身の確認（署名者ごとのパスキーと耐量子の鍵の署名・最終 PDF・監査記録）がすべて通っても、次のどちらかを入れない限り全体は「判定不能（indeterminate）」になります。この画面はサーバーに保存された値を信頼に使いません。
+      </p>
+      <ul>
+        <li>完了通知に載っている ZIP の SHA-256（受け取った完了通知からそのまま写してください）</li>
+        <li>全署名者の鍵の指紋（署名者本人から、運営者を通さずに受け取ったもの）</li>
+      </ul>
       {err && <div className="notice notice-error">{err}</div>}
       <form onSubmit={(e) => void handleVerify(e)}>
         <label>Evidence Package ZIP *</label>
         <input type="file" accept=".zip" onChange={(e) => setPkgFile(e.target.files?.[0] ?? null)} required />
-        <label>信頼済み ML-DSA 公開鍵フィンガープリント（SHA-256 hex、任意・カンマ区切り）</label>
-        <input value={trustFingerprints} onChange={(e) => setTrustFingerprints(e.target.value)} />
+        <label>完了通知の ZIP の SHA-256（64 文字、任意）</label>
+        <input value={packageSha256} onChange={(e) => setPackageSha256(e.target.value)} />
         <label>署名者の鍵の指紋（SHA-256 hex 64 文字、任意・カンマ区切り）</label>
         <input value={signerFingerprints} onChange={(e) => setSignerFingerprints(e.target.value)} />
         <button type="submit" className="btn btn-primary">検証を実行</button>

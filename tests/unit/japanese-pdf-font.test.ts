@@ -21,9 +21,6 @@ import {
 } from "../../src/contracts/workflow.ts";
 import { issueSignatureInvite } from "../../src/auth/invitations.ts";
 import { openDatabase } from "../../src/db/database.ts";
-import { WorkerJournal } from "../../src/signer/journal.ts";
-import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
-import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { enrollSignerPqKey, pqConsentSignatureB64 } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
@@ -33,16 +30,11 @@ describe("Unit: Bundled Japanese TTF Font in Completion Certificates", () => {
     const dir = mkdtempSync(join(tmpdir(), "jp-cert-font-"));
     try {
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
-      const signingKek = new Uint8Array(crypto.randomBytes(32));
       const db = openDatabase(join(dir, "db.sqlite"));
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
-      const keyProvider = new LocalEncryptedKeyProvider(join(dir, "keys"), signingKek);
-      await keyProvider.ensureInitialized("株式会社日本語テスト");
-      const worker = new SignerWorkerCore(keyProvider, new WorkerJournal(join(dir, "ops.journal")));
       const deps: WorkflowDeps = {
         db,
         blobStore,
-        signerClient: new DirectWorkerSignerClient(worker),
         dataMwk32: dataMwk,
         rpId: "example.jp",
         expectedOrigin: "https://example.jp",
