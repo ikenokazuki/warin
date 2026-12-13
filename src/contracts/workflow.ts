@@ -31,6 +31,7 @@ import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import { stampPngSize } from "../pdf/incremental.ts";
 import { freezeContractPdf, type StampFieldRecord } from "../pdf/render.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
+import { getBitcoinAnchorRow } from "../evidence/bitcoin/anchor-store.ts";
 import {
   assertContractTransition,
   assertDraftMutable,
@@ -1742,6 +1743,12 @@ export function exportContractsBulkZip(
       const entryPath = `evidence/contract-${item.id}-v${item.current_version}.zip`;
       entries[entryPath] = pkgBytes;
       hashList.push({ path: entryPath, sha256: sha256Hex(pkgBytes) });
+      const proof = getBitcoinAnchorRow(db, item.id, item.current_version)?.proof_ots;
+      if (proof) {
+        const proofBytes = new Uint8Array(proof);
+        entries[`${entryPath}.ots`] = proofBytes;
+        hashList.push({ path: `${entryPath}.ots`, sha256: sha256Hex(proofBytes) });
+      }
     }
   }
 

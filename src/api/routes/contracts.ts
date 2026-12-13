@@ -27,6 +27,7 @@ import { issueCompletionCertificate } from "../../evidence/completion-certificat
 import { sanitizeSvg } from "../../pdf/stamps.ts";
 import { formatContentDisposition, HttpError, requireSession } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
+import { getBitcoinAnchorRow, getBitcoinAnchorSummary } from "../../evidence/bitcoin/anchor-store.ts";
 
 function toWorkflowDeps(services: ApiServices): WorkflowDeps {
   return {
@@ -201,6 +202,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       certificates,
       evidence,
       timestamps,
+      bitcoinAnchor: getBitcoinAnchorSummary(services.db, id, contract["current_version"] as number),
     });
   });
 
@@ -676,6 +678,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
              OR (object_type = 'completion_certificate' AND object_id IN (SELECT id FROM agreement_completion_certificates WHERE contract_id = ?2))
              OR (object_type = 'evidence_package' AND object_id IN (SELECT id FROM evidence_packages WHERE contract_id = ?2))
              OR (object_type = 'timestamp_receipt' AND object_id IN (SELECT id FROM timestamp_receipts WHERE contract_id = ?2))
+             OR (object_type = 'bitcoin_anchor' AND object_id IN (SELECT id FROM bitcoin_anchors WHERE contract_id = ?2))
            )
          ORDER BY sequence ASC`
       )
@@ -887,6 +890,24 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       headers: {
         "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="evidence-contract-${id}.zip"`,
+      },
+    });
+  });
+
+  r.get("/:id/evidence.ots", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const contract = services.db
+      .query("SELECT current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId) as { current_version: number } | null;
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    const proof = getBitcoinAnchorRow(services.db, id, contract.current_version)?.proof_ots;
+    if (!proof) throw new HttpError(404, "BITCOIN_PROOF_NOT_FOUND", "No Bitcoin proof for this evidence package");
+    return new Response(new Uint8Array(proof).slice().buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="evidence-contract-${id}.zip.ots"`,
       },
     });
   });
