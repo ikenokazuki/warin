@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
+import { BitcoinAnchorCard, type BitcoinAnchorSummaryView } from "../components/BitcoinAnchorCard.tsx";
 import { PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
 import { localDateIso } from "../lib/dates.ts";
@@ -883,6 +884,7 @@ export function ContractDetailPage() {
         attempt_count: number;
         created_at: string;
       }>;
+      bitcoinAnchor?: BitcoinAnchorSummaryView | null;
     };
     stages: {
       events: Array<{
@@ -908,7 +910,7 @@ export function ContractDetailPage() {
   const [retryingTsaId, setRetryingTsaId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState(false);
   const [err, setErr] = useState("");
-  const { contract, signers, certificates, evidence, timestamps } = data.detail;
+  const { contract, signers, certificates, evidence, timestamps, bitcoinAnchor } = data.detail;
 
   // Fetched ahead of the click so the copy button writes inside the user gesture.
   useEffect(() => {
@@ -1229,6 +1231,8 @@ export function ContractDetailPage() {
           </table>
         </div>
       )}
+
+      {bitcoinAnchor && <BitcoinAnchorCard contractId={contract.id} anchor={bitcoinAnchor} />}
 
       <div className="card">
         <h3>監査記録（{data.stages.events.length}件）</h3>
