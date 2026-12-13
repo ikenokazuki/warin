@@ -3,6 +3,7 @@ import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import { PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
 import { localDateIso } from "../lib/dates.ts";
+import { needsFinalizeRetry } from "../lib/finalize-retry.ts";
 import type { UiStampField } from "../lib/stamps.ts";
 
 interface ContractSummary {
@@ -918,9 +919,11 @@ export function ContractDetailPage() {
   }, [contract.id, evidence]);
 
   const nextSigner = signers.find((s) => s.signer_status !== "SIGNED") ?? null;
-  // Every consent is in but the final PDF or the evidence was not made (e.g. a disk error): let the issuer retry.
-  const needsFinalize =
-    signers.length > 0 && !nextSigner && contract.status !== "SIGNED" && contract.status !== "CANCELLED";
+  const needsFinalize = needsFinalizeRetry(
+    contract.status,
+    signers.map((s) => s.signer_status),
+    !!evidence
+  );
 
   const handleFinalize = async () => {
     setErr("");

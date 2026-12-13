@@ -61,6 +61,7 @@ function mapErrorToHttpStatus(err: Error): { status: number; code: string; messa
     msg.includes("REQUIRED") ||
     msg.includes("UNSUPPORTED_") ||
     msg.startsWith("PQ_") ||
+    msg.includes("PQ_KEY_NOT_ENROLLED") ||
     msg.startsWith("PRF_")
   ) {
     return { status: 400, code: msg.split(":")[0] ?? "BAD_REQUEST", message: msg };

@@ -234,6 +234,20 @@ describe("Signing intent v3", () => {
     }
   });
 
+  test("intent before enrollment answers 400 over HTTP, not 500", async () => {
+    const env = await createTestEnv("intent-v3-noenroll-http");
+    try {
+      const fc = await createFrozenContract(env, { parties: [sato] });
+      const token = fc.signers[0]!.inviteToken;
+      await registerSignerPasskeyOnly(env, token);
+      const res = await callApi(env.app, `/sign/${token}/intent`, { body: {} });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("SIGNER_PQ_KEY_NOT_ENROLLED");
+    } finally {
+      env.close();
+    }
+  });
+
   test("confirm without ML-DSA signature is rejected", async () => {
     const env = await createTestEnv("intent-v3-nomldsa");
     try {
