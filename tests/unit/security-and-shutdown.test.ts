@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { extractClientIp, formatContentDisposition, normalizeIp } from "../../src/api/middleware/security.ts";
 import type { HonoAppEnv } from "../../src/api/types.ts";
 
-describe("Unit: Client IP Verification & Shutdown Pipe Monitor", () => {
+describe("Unit: Client IP Verification & Shutdown", () => {
   test("normalizeIp strips IPv4-mapped IPv6 prefix and lowercases", () => {
     expect(normalizeIp(" ::ffff:127.0.0.1 ")).toBe("127.0.0.1");
     expect(normalizeIp("2001:DB8::1")).toBe("2001:db8::1");
@@ -77,44 +81,48 @@ describe("Unit: Client IP Verification & Shutdown Pipe Monitor", () => {
     expect(onlyJp).toContain('filename="___.pdf"');
   });
 
-  test("watchLauncherShutdownFd invokes callback promptly on FD 3 pipe EOF", async () => {
-    const script = `
-      import { watchLauncherShutdownFd } from "./src/process/shutdown-pipe.ts";
-      let triggered = false;
-      const timer = setTimeout(() => process.exit(2), 3000);
-      watchLauncherShutdownFd(() => {
-        if (triggered) return;
-        triggered = true;
-        clearTimeout(timer);
-        console.log("SHUTDOWN_CB_OK");
-        process.exit(0);
+  test("server closes on SIGTERM", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "jc-sigterm-"));
+    try {
+      const mwkPath = join(dir, "data-mwk");
+      writeFileSync(mwkPath, randomBytes(32).toString("hex"));
+      const port = 20000 + Math.floor(Math.random() * 20000);
+      const child = spawn("bun", ["run", "src/server.ts"], {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          DATA_DIR: dir,
+          DATA_MWK_FILE: mwkPath,
+          HOST: "127.0.0.1",
+          PORT: String(port),
+          STATIC_DIR: join(dir, "public"),
+          NO_PROXY: "127.0.0.1,localhost",
+          no_proxy: "127.0.0.1,localhost",
+        },
+        stdio: ["ignore", "ignore", "pipe"],
       });
-      console.log("READY");
-    `;
-    const child = spawn("bun", ["-e", script], {
-      cwd: process.cwd(),
-      env: { ...process.env, LAUNCHER_SHUTDOWN_FD: "3" },
-      stdio: ["inherit", "pipe", "pipe", "pipe"],
-    });
-
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (chunk) => {
-      stdout += chunk.toString();
-      if (stdout.includes("READY")) {
-        (child.stdio[3] as NodeJS.WritableStream).end();
+      const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+      try {
+        let healthy = false;
+        for (let i = 0; i < 100 && !healthy; i++) {
+          try {
+            healthy = (await fetch(`http://127.0.0.1:${port}/api/v1/health`)).status === 200;
+          } catch {
+            await new Promise((r) => setTimeout(r, 100));
+          }
+        }
+        expect(healthy).toBe(true);
+        child.kill("SIGTERM");
+        const code = await Promise.race([
+          exited,
+          new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 5000)),
+        ]);
+        expect(code).toBe(0);
+      } finally {
+        if (child.exitCode === null) child.kill("SIGKILL");
       }
-    });
-    child.stderr?.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-
-    const exitCode = await new Promise<number | null>((resolve) => {
-      child.on("exit", (code) => resolve(code));
-    });
-
-    expect(exitCode).toBe(0);
-    expect(stdout).toContain("SHUTDOWN_CB_OK");
-    expect(stderr).toBe("");
-  });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
 });

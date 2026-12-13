@@ -92,7 +92,7 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   app.use(
     "/api/*",
     bodyLimit({
-      maxSize: APP_PROTOCOL_CONSTANTS.MAX_UDS_FRAME_BYTES,
+      maxSize: APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES,
       onError: (c) => c.json({ error: "PAYLOAD_TOO_LARGE", message: "Request body too large" }, 413),
     })
   );

@@ -2,7 +2,6 @@ import { createApp } from "./api/app.ts";
 import { loadAppConfig } from "./config/env.ts";
 import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { openDatabase } from "./db/database.ts";
-import { watchLauncherShutdownFd } from "./process/shutdown-pipe.ts";
 import { EncryptedBlobStore } from "./storage/encrypted-blob-store.ts";
 
 async function main(): Promise<void> {
@@ -29,17 +28,14 @@ async function main(): Promise<void> {
   );
 
   let shuttingDown = false;
-  let stopShutdownWatch: (() => void) | null = null;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    stopShutdownWatch?.();
     server.stop(true);
     db.close();
     dataMwk32.fill(0);
     process.exit(0);
   };
-  stopShutdownWatch = watchLauncherShutdownFd(shutdown);
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 }

@@ -6,7 +6,6 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev:app": "bun run src/server.ts",
-    "dev:worker": "bun run src/signer-worker.ts",
     "build:web": "bun run src/build-web.ts",
     "verify:cli": "bun run cli/verify.ts",
     "test": "NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost bun test --timeout 30000 tests/",

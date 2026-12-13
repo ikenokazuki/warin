@@ -62,10 +62,10 @@ describe("Phase A Unit: Crypto, Canonicalization, Key Separation, ML-DSA", () =>
     const redacted = redactForLog({
       contractId: "c1",
       inviteToken: "secret-tok",
-      nested: { signingKek: "abcd", okField: 123 },
+      nested: { dataMwk: "abcd", okField: 123 },
     }) as Record<string, unknown>;
     expect(redacted["inviteToken"]).toBe("[REDACTED]");
-    expect((redacted["nested"] as Record<string, unknown>)["signingKek"]).toBe("[REDACTED]");
+    expect((redacted["nested"] as Record<string, unknown>)["dataMwk"]).toBe("[REDACTED]");
     expect((redacted["nested"] as Record<string, unknown>)["okField"]).toBe(123);
   });
 

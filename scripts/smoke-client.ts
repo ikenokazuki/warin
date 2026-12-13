@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import { pqConsentSignatureB64 } from "../tests/helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../tests/helpers/virtual-authenticator.ts";
+import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../web/src/lib/pq-consent-key.ts";
 
 const BASE_URL = process.env["SMOKE_BASE_URL"] ?? "http://127.0.0.1:13000";
 const RP_ID = "127.0.0.1";
@@ -15,8 +18,8 @@ async function waitForHealth(): Promise<void> {
       const r = await fetch(`${BASE_URL}/api/v1/health`);
       const text = await r.text();
       if (r.ok) {
-        const body = JSON.parse(text) as { status: string; dbOk: boolean; workerOk: boolean };
-        if (body.status === "ok" && body.dbOk && body.workerOk) return;
+        const body = JSON.parse(text) as { status: string; dbOk: boolean };
+        if (body.status === "ok" && body.dbOk) return;
         lastErr = `HTTP ${r.status}: ${text}`;
       } else {
         lastErr = `HTTP ${r.status}: ${text}`;
@@ -117,20 +120,21 @@ if (phase === "full") {
   });
   if (!upRes.ok) throw new Error("PDF upload failed");
 
-  const { contractSignerId } = (await (
-    await fetch(`${BASE_URL}/api/v1/contracts/${contractId}/signers`, {
-      method: "POST",
-      headers: authed,
-      body: JSON.stringify({
-        sequence: 1,
-        roleLabel: "署名者",
-        displayName: "田中テスト",
-        organizationName: "スモーク商事",
-        identityAssuranceMethod: "known_contact_verified",
-        identityAssuranceNote: "smoke test",
-      }),
-    })
-  ).json()) as { contractSignerId: string };
+  const signerRes = await fetch(`${BASE_URL}/api/v1/contracts/${contractId}/signers`, {
+    method: "POST",
+    headers: authed,
+    body: JSON.stringify({
+      sequence: 1,
+      roleLabel: "署名者",
+      displayName: "田中テスト",
+      organizationName: "スモーク商事",
+      emailNormalized: "tanaka@smoke.local",
+      identityAssuranceMethod: "known_contact_verified",
+      identityAssuranceNote: "smoke test",
+    }),
+  });
+  if (!signerRes.ok) throw new Error(`Add signer failed: ${await signerRes.text()}`);
+  const { contractSignerId } = (await signerRes.json()) as { contractSignerId: string };
 
   const stampRes = await fetch(`${BASE_URL}/api/v1/contracts/${contractId}/stamps`, {
     method: "POST",
@@ -152,7 +156,7 @@ if (phase === "full") {
       ],
     }),
   });
-  if (!stampRes.ok) throw new Error("Save stamps failed");
+  if (!stampRes.ok) throw new Error(`Save stamps failed: ${await stampRes.text()}`);
 
   const prepRes = await fetch(`${BASE_URL}/api/v1/contracts/${contractId}/prepare`, {
     method: "POST",
@@ -168,7 +172,7 @@ if (phase === "full") {
     })
   ).json()) as { token: string };
 
-  // 3. Sign via public invite flow (triggers real UDS Worker PAdES + ML-DSA + Certificate + Evidence Package)
+  // 3. Sign via public invite flow: passkey + ML-DSA-65 key derived from the passkey PRF
   await fetch(`${BASE_URL}/api/v1/sign/${token}/identity`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
@@ -196,6 +200,25 @@ if (phase === "full") {
     }),
   });
 
+  const enrollOpts = (await (
+    await fetch(`${BASE_URL}/api/v1/sign/${token}/pq/enroll/options`, {
+      method: "POST",
+      headers: { Origin: ORIGIN },
+    })
+  ).json()) as { challengeId: string; options: { challenge: string } };
+  const pqKey = await derivePqConsentKey(sAuth.prf(PQ_PRF_SALT));
+  const enrollRes = await fetch(`${BASE_URL}/api/v1/sign/${token}/pq/enroll/verify`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN },
+    body: JSON.stringify({
+      challengeId: enrollOpts.challengeId,
+      response: await sAuth.authenticate(enrollOpts.options.challenge, ORIGIN, RP_ID),
+      mldsa65PublicKey: Buffer.from(pqKey.publicKey).toString("base64"),
+      mldsa65Signature: Buffer.from(signPqEnroll(pqKey.secretKey, enrollOpts.options.challenge)).toString("base64"),
+    }),
+  });
+  if (!enrollRes.ok) throw new Error(`PQ key enrollment failed: ${await enrollRes.text()}`);
+
   const intent = (await (
     await fetch(`${BASE_URL}/api/v1/sign/${token}/intent`, {
       method: "POST",
@@ -204,25 +227,21 @@ if (phase === "full") {
     })
   ).json()) as {
     intentId: string;
+    canonicalIntentHash: string;
     webauthn: { challengeId: string; options: { challenge: string } };
   };
-  await fetch(`${BASE_URL}/api/v1/sign/${token}/intent/confirm`, {
+  const confirmRes = await fetch(`${BASE_URL}/api/v1/sign/${token}/intent/confirm`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
     body: JSON.stringify({
       intentId: intent.intentId,
       webauthnChallengeId: intent.webauthn.challengeId,
       webauthnResponse: await sAuth.authenticate(intent.webauthn.options.challenge, ORIGIN, RP_ID),
+      mldsa65SignatureB64: await pqConsentSignatureB64(sAuth, intent.canonicalIntentHash),
     }),
   });
-
-  const completeBody = (await (
-    await fetch(`${BASE_URL}/api/v1/sign/${token}/complete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: ORIGIN },
-      body: JSON.stringify({ intentId: intent.intentId }),
-    })
-  ).json()) as { contractCompleted: boolean };
+  if (!confirmRes.ok) throw new Error(`Consent failed: ${await confirmRes.text()}`);
+  const completeBody = (await confirmRes.json()) as { contractCompleted: boolean };
   if (!completeBody.contractCompleted) throw new Error("Contract not completed");
 
   // 4. Download Evidence Package & verify with host standalone CLI
@@ -230,20 +249,15 @@ if (phase === "full") {
     headers: { Cookie: cookiePair },
   });
   const evBytes = new Uint8Array(await evRes.arrayBuffer());
-  const settings = (await (
-    await fetch(`${BASE_URL}/api/v1/settings`, { headers: { Cookie: cookiePair } })
-  ).json()) as { keys: Array<{ key_purpose: string; public_key_fingerprint: string }> };
-  const pqcFp = settings.keys.find((k) => k.key_purpose === "pqc-evidence-signing")!
-    .public_key_fingerprint;
+  // The package hash kept outside the package is the external anchor.
+  const packageSha256 = createHash("sha256").update(evBytes).digest("hex");
 
   const pkgPath = join(outDir, "smoke-evidence.zip");
-  const trustPath = join(outDir, "smoke-trust.json");
   writeFileSync(pkgPath, evBytes);
-  writeFileSync(trustPath, JSON.stringify({ trustedPqcFingerprints: [pqcFp] }));
 
   const cliVerify = spawnSync(
     "bun",
-    ["run", "cli/verify.ts", "--package", pkgPath, "--trust-bundle", trustPath, "--json"],
+    ["run", "cli/verify.ts", "--package", pkgPath, "--package-sha256", packageSha256, "--json"],
     { cwd: process.cwd(), encoding: "utf8" }
   );
   if (cliVerify.status !== 0) {
@@ -267,7 +281,6 @@ if (phase === "full") {
       headers: authed,
       body: JSON.stringify({
         backupZipBase64: Buffer.from(bkBytes).toString("base64"),
-        trustedPqcFingerprints: [pqcFp],
       }),
     })
   ).json()) as { valid: boolean; verifiedEvidencePackages: number };
@@ -277,29 +290,44 @@ if (phase === "full") {
 
   writeFileSync(
     join(outDir, "smoke-state.json"),
-    JSON.stringify({ contractId, pqcFp, cookiePair })
+    JSON.stringify({ contractId, packageSha256, cookiePair, csrfToken })
   );
-  console.log(`[smoke-full] PASSED contractId=${contractId} pqcFp=${pqcFp}`);
+  console.log(`[smoke-full] PASSED contractId=${contractId} packageSha256=${packageSha256}`);
 } else {
   // Phase: after-restart (verify persisted DB, keys, session/evidence after container stop+rm+recreate)
   const statePath = join(outDir, "smoke-state.json");
   const state = JSON.parse(await Bun.file(statePath).text()) as {
     contractId: string;
-    pqcFp: string;
+    packageSha256: string;
     cookiePair: string;
+    csrfToken: string;
   };
   const statusAfter = (await (await fetch(`${BASE_URL}/api/v1/system/status`)).json()) as {
     initialized: boolean;
     ownerPasskeyRegistered: boolean;
-    workerHealthy: boolean;
   };
-  if (!statusAfter.initialized || !statusAfter.ownerPasskeyRegistered || !statusAfter.workerHealthy) {
+  if (!statusAfter.initialized || !statusAfter.ownerPasskeyRegistered) {
     throw new Error(`Post-restart status check failed: ${JSON.stringify(statusAfter)}`);
   }
 
+  const evAfter = await fetch(`${BASE_URL}/api/v1/contracts/${state.contractId}/evidence`, {
+    headers: { Cookie: state.cookiePair },
+  });
+  if (!evAfter.ok) throw new Error(`Post-restart evidence download failed: ${evAfter.status}`);
+  const evAfterBytes = new Uint8Array(await evAfter.arrayBuffer());
   const verifyAfter = (await (
-    await fetch(`${BASE_URL}/api/v1/contracts/${state.contractId}/evidence/verify`, {
-      headers: { Cookie: state.cookiePair },
+    await fetch(`${BASE_URL}/api/v1/verify/package`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: state.cookiePair,
+        "X-CSRF-Token": state.csrfToken,
+        Origin: ORIGIN,
+      },
+      body: JSON.stringify({
+        packageZipBase64: Buffer.from(evAfterBytes).toString("base64"),
+        packageSha256: state.packageSha256,
+      }),
     })
   ).json()) as { overallStatus: string };
   if (verifyAfter.overallStatus !== "valid") {

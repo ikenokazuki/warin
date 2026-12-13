@@ -19,7 +19,7 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
       .parse(await c.req.json());
 
     const zipBytes = new Uint8Array(Buffer.from(body.packageZipBase64, "base64"));
-    if (zipBytes.length > APP_PROTOCOL_CONSTANTS.MAX_UDS_FRAME_BYTES) {
+    if (zipBytes.length > APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES) {
       throw new HttpError(413, "PACKAGE_TOO_LARGE", "Evidence package exceeds size limit");
     }
 
