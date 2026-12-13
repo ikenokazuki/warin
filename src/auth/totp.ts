@@ -80,16 +80,16 @@ export function verifyTotpCode(
   return false;
 }
 
-function buildTotpAad(credId: string, ownerType: "user" | "signer", ownerId: string): string {
-  return `purpose=totp-secret|credId=${credId}|owner=${ownerType}:${ownerId}`;
+// TOTP is for internal users' login only (signers use passkeys); the AAD keeps its original "user:" form.
+function buildTotpAad(credId: string, userId: string): string {
+  return `purpose=totp-secret|credId=${credId}|owner=user:${userId}`;
 }
 
 export function enrollTotp(
   db: Database,
   dataMwk32: Uint8Array,
   opts: {
-    userId?: string;
-    signerIdentityId?: string;
+    userId: string;
     accountLabel: string;
     issuer?: string;
     keyVersion?: number;
@@ -100,15 +100,10 @@ export function enrollTotp(
   base32SecretOnce: string;
   recoveryCodesOnce: string[];
 } {
-  if (!opts.userId && !opts.signerIdentityId) {
-    throw new Error("TOTP owner required");
-  }
   const credId = uuidv7();
-  const ownerType = opts.userId ? "user" : "signer";
-  const ownerId = (opts.userId ?? opts.signerIdentityId)!;
   const secretBytes = new Uint8Array(crypto.randomBytes(20));
   const base32SecretOnce = base32Encode(secretBytes);
-  const envelope = encryptAes256Gcm(secretBytes, dataMwk32, buildTotpAad(credId, ownerType, ownerId));
+  const envelope = encryptAes256Gcm(secretBytes, dataMwk32, buildTotpAad(credId, opts.userId));
   secretBytes.fill(0);
 
   const nowIso = new Date().toISOString();
@@ -117,17 +112,9 @@ export function enrollTotp(
   const recoveryCodesOnce: string[] = [];
   const tx = db.transaction(() => {
     db.query(
-      `INSERT INTO totp_credentials (
-        id, user_id, signer_identity_id, secret_envelope_json, key_version, created_at
-      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
-    ).run(
-      credId,
-      opts.userId ?? null,
-      opts.signerIdentityId ?? null,
-      JSON.stringify(envelope),
-      keyVersion,
-      nowIso
-    );
+      `INSERT INTO totp_credentials (id, user_id, secret_envelope_json, key_version, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5)`
+    ).run(credId, opts.userId, JSON.stringify(envelope), keyVersion, nowIso);
 
     for (let i = 0; i < 8; i++) {
       const code = randomTokenBase64Url(6).toUpperCase();
@@ -160,20 +147,17 @@ export function confirmTotpEnrollment(
   nowMs = Date.now()
 ): boolean {
   const row = db
-    .query("SELECT * FROM totp_credentials WHERE id = ?1 AND revoked_at IS NULL")
+    .query("SELECT * FROM totp_credentials WHERE id = ?1 AND user_id IS NOT NULL AND revoked_at IS NULL")
     .get(totpCredentialId) as {
     id: string;
-    user_id: string | null;
-    signer_identity_id: string | null;
+    user_id: string;
     secret_envelope_json: string;
     confirmed_at: string | null;
   } | null;
   if (!row) return false;
 
-  const ownerType = row.user_id ? "user" : "signer";
-  const ownerId = (row.user_id ?? row.signer_identity_id)!;
   const envelope = JSON.parse(row.secret_envelope_json) as EncryptedEnvelope;
-  const secretBytes = decryptAes256Gcm(envelope, dataMwk32, buildTotpAad(row.id, ownerType, ownerId));
+  const secretBytes = decryptAes256Gcm(envelope, dataMwk32, buildTotpAad(row.id, row.user_id));
   try {
     if (!verifyTotpCode(secretBytes, code, nowMs)) return false;
     db.query("UPDATE totp_credentials SET confirmed_at = ?1 WHERE id = ?2").run(
@@ -190,41 +174,20 @@ export function verifyConfirmedTotpOrRecovery(
   db: Database,
   dataMwk32: Uint8Array,
   opts: {
-    userId?: string;
-    signerIdentityId?: string;
+    userId: string;
     code: string;
     nowMs?: number;
   }
 ): { ok: boolean; method: "totp" | "totp_recovery" | null } {
   const nowMs = opts.nowMs ?? Date.now();
-  const row = opts.userId
-    ? (db
-        .query(
-          "SELECT * FROM totp_credentials WHERE user_id = ?1 AND confirmed_at IS NOT NULL AND revoked_at IS NULL"
-        )
-        .get(opts.userId) as {
-        id: string;
-        user_id: string | null;
-        signer_identity_id: string | null;
-        secret_envelope_json: string;
-      } | null)
-    : (db
-        .query(
-          "SELECT * FROM totp_credentials WHERE signer_identity_id = ?1 AND confirmed_at IS NOT NULL AND revoked_at IS NULL"
-        )
-        .get(opts.signerIdentityId!) as {
-        id: string;
-        user_id: string | null;
-        signer_identity_id: string | null;
-        secret_envelope_json: string;
-      } | null);
+  const row = db
+    .query("SELECT * FROM totp_credentials WHERE user_id = ?1 AND confirmed_at IS NOT NULL AND revoked_at IS NULL")
+    .get(opts.userId) as { id: string; user_id: string; secret_envelope_json: string } | null;
 
   if (!row) return { ok: false, method: null };
 
-  const ownerType = row.user_id ? "user" : "signer";
-  const ownerId = (row.user_id ?? row.signer_identity_id)!;
   const envelope = JSON.parse(row.secret_envelope_json) as EncryptedEnvelope;
-  const secretBytes = decryptAes256Gcm(envelope, dataMwk32, buildTotpAad(row.id, ownerType, ownerId));
+  const secretBytes = decryptAes256Gcm(envelope, dataMwk32, buildTotpAad(row.id, row.user_id));
   try {
     if (verifyTotpCode(secretBytes, opts.code, nowMs)) {
       return { ok: true, method: "totp" };
