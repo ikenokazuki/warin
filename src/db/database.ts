@@ -4,6 +4,14 @@ import { dirname, join } from "node:path";
 
 const DEFAULT_MIGRATIONS_DIR = join(import.meta.dir, "migrations");
 
+/** Migrations of versions before v0.3.0, squashed into 001_initial.sql. Such databases cannot be upgraded. */
+const LEGACY_MIGRATIONS = new Set([
+  "001_initial_v7.sql",
+  "002_tsa_preimage_and_indexes.sql",
+  "003_switch_tsa_to_digicert.sql",
+  "004_passkey_consent_evidence.sql",
+]);
+
 /**
  * Opens SQLite database with WAL, foreign keys, FULL synchronous, and busy_timeout,
  * then applies pending SQL migrations inside transactions.
@@ -45,6 +53,13 @@ export function applyMigrations(
       (r) => r.version
     )
   );
+
+  if ([...applied].some((v) => LEGACY_MIGRATIONS.has(v))) {
+    throw new Error(
+      "LEGACY_DATABASE_UNSUPPORTED: this database was created by a version before v0.3.0. " +
+        "v0.3.0 は旧版の DB を引き継げません。データを作り直してください（古い DB は別の場所に保管してください）。"
+    );
+  }
 
   const newlyApplied: string[] = [];
   for (const file of files) {

@@ -1,4 +1,4 @@
--- Initial v7 schema for Japanese Self-Hosted Contract Infrastructure
+-- Initial schema (v0.3.0). Databases created by earlier versions are refused at startup.
 -- Enforces foreign keys, append-only audit triggers, and Electronic Bookkeeping Act search indexes.
 
 CREATE TABLE IF NOT EXISTS tenants (
@@ -47,8 +47,12 @@ CREATE TABLE IF NOT EXISTS signer_identities (
   identity_assurance_note TEXT NOT NULL DEFAULT '',
   identity_checked_by_user_id TEXT REFERENCES users(id),
   identity_checked_at TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  chat_service TEXT,
+  chat_id TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_signer_identities_tenant_email ON signer_identities(tenant_id, email_normalized);
 
 CREATE TABLE IF NOT EXISTS webauthn_credentials (
   id TEXT PRIMARY KEY,
@@ -64,6 +68,7 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
   created_at TEXT NOT NULL,
   last_used_at TEXT,
   revoked_at TEXT,
+  mldsa65_public_key BLOB,
   CHECK (user_id IS NOT NULL OR signer_identity_id IS NOT NULL)
 );
 
@@ -71,7 +76,7 @@ CREATE TABLE IF NOT EXISTS webauthn_challenges (
   id TEXT PRIMARY KEY,
   challenge TEXT NOT NULL UNIQUE,
   challenge_hash TEXT NOT NULL UNIQUE,
-  flow_type TEXT NOT NULL CHECK (flow_type IN ('register_user', 'auth_user', 'register_signer', 'sign_intent')),
+  flow_type TEXT NOT NULL CHECK (flow_type IN ('register_user', 'auth_user', 'register_signer', 'enroll_pq', 'sign_intent')),
   user_id TEXT REFERENCES users(id),
   signer_identity_id TEXT REFERENCES signer_identities(id),
   intent_id TEXT,
@@ -130,7 +135,9 @@ CREATE TABLE IF NOT EXISTS contracts (
   created_by_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  completed_at TEXT
+  completed_at TEXT,
+  sender_chat_service TEXT,
+  sender_chat_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_contracts_tenant_date ON contracts(tenant_id, transaction_date);
@@ -154,6 +161,9 @@ CREATE TABLE IF NOT EXISTS contract_documents (
   frozen_storage_key TEXT,
   frozen_wrapped_dek_json TEXT,
   stamps_config_sha256 TEXT,
+  final_pdf_sha256 TEXT,
+  final_storage_key TEXT,
+  final_wrapped_dek_json TEXT,
   created_at TEXT NOT NULL,
   UNIQUE (contract_id, version)
 );
@@ -224,7 +234,14 @@ CREATE TABLE IF NOT EXISTS signature_intents (
   confirmed_at TEXT,
   consumed_at TEXT,
   expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  stamps_config_canonical_json TEXT,
+  webauthn_credential_id TEXT,
+  webauthn_client_data_json BLOB,
+  webauthn_authenticator_data BLOB,
+  webauthn_signature BLOB,
+  webauthn_user_handle TEXT,
+  mldsa65_signature BLOB
 );
 
 CREATE TABLE IF NOT EXISTS signing_operations (
@@ -395,6 +412,12 @@ INSERT OR IGNORE INTO timestamp_provider_settings (
   'freetsa', 'https://freetsa.org/tsr', 0, NULL, NULL, 1, '2026-12-12T00:00:00.000Z', '2026-12-12T00:00:00.000Z'
 );
 
+INSERT OR IGNORE INTO timestamp_provider_settings (
+  provider_id, endpoint, enabled, admin_consented_at, consent_version, rate_limit_per_second, created_at, updated_at
+) VALUES (
+  'digicert', 'http://timestamp.digicert.com', 0, NULL, NULL, 2, '2026-12-12T00:00:00.000Z', '2026-12-12T00:00:00.000Z'
+);
+
 CREATE TABLE IF NOT EXISTS timestamp_receipts (
   id TEXT PRIMARY KEY,
   contract_id TEXT NOT NULL REFERENCES contracts(id),
@@ -408,6 +431,7 @@ CREATE TABLE IF NOT EXISTS timestamp_receipts (
   nonce TEXT,
   request_blob BLOB NOT NULL,
   token_blob BLOB,
+  commitment_preimage_blob BLOB,
   tsa_certificate_chain_pem TEXT,
   tsa_policy_oid TEXT,
   tsa_serial_number TEXT,
@@ -420,3 +444,6 @@ CREATE TABLE IF NOT EXISTS timestamp_receipts (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pdf_signatures_contract_ver_rev
+  ON pdf_signatures(contract_id, document_version, pdf_revision);
