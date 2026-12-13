@@ -47,6 +47,7 @@ describe("Evidence package v2", () => {
         expect(consent.intent_sha256).toBe(sha256Hex(files[dir + "intent.json"]!));
         expect(consent.stamps_config_sha256).toBe(sha256Hex(files[dir + "stamps-config.json"]!));
         expect(consent.credential_public_key_sha256).toBe(sha256Hex(files[dir + "webauthn-credential-public-key.cose"]!));
+        expect(consent.credential_record_sha256).toBe(sha256Hex(files[dir + "webauthn-credential.json"]!));
         expect(consent.registered_in_contract_id).toBe(fc.contractId);
         expect(consent.registered_after_reset).toBe(false);
         expect(consent.origin).toBe("http://127.0.0.1");

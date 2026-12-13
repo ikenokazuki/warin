@@ -331,6 +331,8 @@ export async function verifyEvidencePackageOffline(
       signerId: signer.signer_id,
       sequence: signer.sequence,
       frozenPdfSha256,
+      contractId: manifest.contract_id,
+      documentVersion: manifest.document_version,
       trustedCredentialFingerprints,
     });
     signerConsents.push({

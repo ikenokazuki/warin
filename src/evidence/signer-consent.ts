@@ -1,4 +1,5 @@
 import { verifyAuthenticationResponse, type AuthenticationResponseJSON } from "@simplewebauthn/server";
+import { canonicalizeJcs } from "../crypto/canonicalization.ts";
 import { sha256Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
 import type { TrustBundleVerifyStatus } from "../crypto/pqc/mldsa.ts";
 import type { SignerConsentManifest } from "./package.ts";
@@ -10,6 +11,7 @@ export const SIGNER_CONSENT_FILE_NAMES = {
   authenticatorData: "webauthn-authenticator-data.bin",
   signature: "webauthn-signature.bin",
   credentialPublicKeyCose: "webauthn-credential-public-key.cose",
+  credentialRecordJson: "webauthn-credential.json",
 } as const;
 
 export interface SignerConsentFiles {
@@ -19,6 +21,7 @@ export interface SignerConsentFiles {
   authenticatorData: Uint8Array;
   signature: Uint8Array;
   credentialPublicKeyCose: Uint8Array;
+  credentialRecordJson: Uint8Array;
 }
 
 export const CONSENT_KEY_NOT_EXTERNALLY_BOUND =
@@ -40,6 +43,8 @@ export async function verifySignerConsentOffline(opts: {
   signerId: string;
   sequence: number;
   frozenPdfSha256: string;
+  contractId: string;
+  documentVersion: number;
   trustedCredentialFingerprints: Set<string>;
 }): Promise<{ status: TrustBundleVerifyStatus; reason: string; credentialPublicKeyFingerprint: string }> {
   const { files, manifest } = opts;
@@ -53,6 +58,9 @@ export async function verifySignerConsentOffline(opts: {
   try {
     if (!timingSafeEqualHex(fingerprint, manifest.credential_public_key_sha256)) {
       return invalid("CREDENTIAL_PUBLIC_KEY_HASH_MISMATCH");
+    }
+    if (!timingSafeEqualHex(sha256Hex(files.credentialRecordJson), manifest.credential_record_sha256)) {
+      return invalid("CREDENTIAL_RECORD_HASH_MISMATCH");
     }
 
     // 1. intent.json is byte-exact what the manifest committed to
@@ -111,15 +119,22 @@ export async function verifySignerConsentOffline(opts: {
     });
     if (!verification.verified) return invalid("PASSKEY_SIGNATURE_INVALID");
 
-    // 5. the intent points at the frozen PDF and the exported stamp configuration
-    const intent = JSON.parse(utf8(files.intentJson)) as {
+    // 5. the intent is canonical JCS (one reading for every parser) and points at this contract,
+    //    the frozen PDF and the exported stamp configuration
+    const intentText = utf8(files.intentJson);
+    const intent = JSON.parse(intentText) as {
       protocol?: unknown;
+      envelopeId?: unknown;
+      documentVersion?: unknown;
       documentSha256?: unknown;
       stampsConfigSha256?: unknown;
       rpId?: unknown;
       signer?: { signerId?: unknown; sequence?: unknown };
     };
+    if (canonicalizeJcs(intent) !== intentText) return invalid("INTENT_NOT_CANONICAL_JCS");
     if (intent.protocol !== "contract-sign-intent-v2") return invalid("INTENT_PROTOCOL_MISMATCH");
+    if (intent.envelopeId !== opts.contractId) return invalid("INTENT_ENVELOPE_MISMATCH");
+    if (intent.documentVersion !== opts.documentVersion) return invalid("INTENT_DOCUMENT_VERSION_MISMATCH");
     if (intent.rpId !== manifest.rp_id) return invalid("INTENT_RP_ID_MISMATCH");
     if (intent.documentSha256 !== opts.frozenPdfSha256) return invalid("INTENT_DOCUMENT_HASH_MISMATCH");
     const stampsSha256 = sha256Hex(files.stampsConfigJson);

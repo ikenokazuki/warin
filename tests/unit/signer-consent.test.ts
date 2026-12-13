@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { unzipSync, zipSync } from "fflate";
-import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
+import { canonicalizeJcs, decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { EvidenceManifest } from "../../src/evidence/package.ts";
+import { verifySignerConsentOffline } from "../../src/evidence/signer-consent.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import {
   createFrozenContract,
@@ -11,6 +12,7 @@ import {
   signAllParties,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
+import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 let env: TestEnv;
 let zipBytes: Uint8Array;
@@ -80,6 +82,7 @@ describe("Passkey consent verification (offline)", () => {
       "webauthn-authenticator-data.bin",
       "webauthn-signature.bin",
       "stamps-config.json",
+      "webauthn-credential.json",
     ];
     for (const name of targets) {
       const tampered = rezip((f) => {
@@ -117,5 +120,69 @@ describe("Passkey consent verification (offline)", () => {
     const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, {});
     expect(report.overallStatus).toBe("invalid");
     expect(report.checks.packageStructure.detail).toContain("UNSUPPORTED_PROTOCOL_VERSION");
+  });
+});
+
+/**
+ * Signs intentText with a fresh passkey and verifies it as signer #1's consent, so the checks
+ * after the signature (intent content, canonical form) can be exercised on their own.
+ */
+async function verifyCraftedIntent(intentText: string) {
+  const files = unzipSync(zipBytes);
+  const dir = consentDirs[0]!;
+  const consent = manifest.signers[0]!.consent;
+  const auth = new TestVirtualAuthenticator();
+  await auth.init();
+  const intentBytes = new Uint8Array(Buffer.from(intentText, "utf8"));
+  const intentSha256 = sha256Hex(intentBytes);
+  const assertion = await auth.authenticate(Buffer.from(intentSha256, "hex").toString("base64url"), consent.origin, consent.rp_id);
+  const cose = auth.publicKeyCose();
+  const fromB64 = (v: string) => new Uint8Array(Buffer.from(v, "base64url"));
+  return verifySignerConsentOffline({
+    files: {
+      intentJson: intentBytes,
+      stampsConfigJson: files[dir + "stamps-config.json"]!,
+      clientDataJson: fromB64(assertion.response.clientDataJSON),
+      authenticatorData: fromB64(assertion.response.authenticatorData),
+      signature: fromB64(assertion.response.signature),
+      credentialPublicKeyCose: cose,
+      credentialRecordJson: files[dir + "webauthn-credential.json"]!,
+    },
+    manifest: { ...consent, intent_sha256: intentSha256, credential_id: assertion.id, credential_public_key_sha256: sha256Hex(cose) },
+    signerId: manifest.signers[0]!.signer_id,
+    sequence: 1,
+    frozenPdfSha256: manifest.frozen_pdf.sha256,
+    contractId: manifest.contract_id,
+    documentVersion: manifest.document_version,
+    trustedCredentialFingerprints: new Set(),
+  });
+}
+
+function realIntentText(): string {
+  return Buffer.from(unzipSync(zipBytes)[consentDirs[0]! + "intent.json"]!).toString("utf8");
+}
+
+describe("Passkey consent: intent content checks", () => {
+  test("a correctly signed canonical intent is accepted", async () => {
+    expect((await verifyCraftedIntent(realIntentText())).status).toBe("indeterminate");
+  });
+
+  test("an intent for another contract or document version is invalid", async () => {
+    const intent = JSON.parse(realIntentText()) as { envelopeId: string; documentVersion: number };
+    const otherContract = await verifyCraftedIntent(canonicalizeJcs({ ...intent, envelopeId: "other-contract" }));
+    expect(otherContract).toMatchObject({ status: "invalid", reason: "INTENT_ENVELOPE_MISMATCH" });
+    const otherVersion = await verifyCraftedIntent(canonicalizeJcs({ ...intent, documentVersion: intent.documentVersion + 1 }));
+    expect(otherVersion).toMatchObject({ status: "invalid", reason: "INTENT_DOCUMENT_VERSION_MISMATCH" });
+  });
+
+  test("an intent.json that is not canonical JCS is invalid even when signed", async () => {
+    const text = realIntentText();
+    const pretty = JSON.stringify(JSON.parse(text), null, 2);
+    expect(await verifyCraftedIntent(pretty)).toMatchObject({ status: "invalid", reason: "INTENT_NOT_CANONICAL_JCS" });
+    // Same compact layout, one non-ASCII character written as a \u escape: parses the same, bytes differ.
+    const escaped = text.replace(/[^\x00-\x7f]/, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    expect(escaped).not.toBe(text);
+    expect(JSON.parse(escaped)).toEqual(JSON.parse(text));
+    expect(await verifyCraftedIntent(escaped)).toMatchObject({ status: "invalid", reason: "INTENT_NOT_CANONICAL_JCS" });
   });
 });

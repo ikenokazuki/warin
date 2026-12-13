@@ -55,6 +55,19 @@ export class TestVirtualAuthenticator {
     this.y = new Uint8Array(Buffer.from(jwk.y!, "base64url"));
   }
 
+  /** COSE_Key (EC2, ES256) bytes, as stored by the server at registration. */
+  publicKeyCose(): Uint8Array {
+    return cborg.encode(
+      new Map<number, unknown>([
+        [1, 2],
+        [3, -7],
+        [-1, 1],
+        [-2, this.x],
+        [-3, this.y],
+      ])
+    );
+  }
+
   async register(challenge: string, origin: string, rpId: string, uv = true) {
     const clientDataJSON = Buffer.from(
       JSON.stringify({ type: "webauthn.create", challenge, origin, crossOrigin: false }),
@@ -66,15 +79,7 @@ export class TestVirtualAuthenticator {
     signCount.writeUInt32BE(this.counter, 0);
     const credLen = Buffer.alloc(2);
     credLen.writeUInt16BE(this.credentialId.length, 0);
-    const coseKey = cborg.encode(
-      new Map<number, unknown>([
-        [1, 2],
-        [3, -7],
-        [-1, 1],
-        [-2, this.x],
-        [-3, this.y],
-      ])
-    );
+    const coseKey = this.publicKeyCose();
 
     const authData = Buffer.concat([
       rpIdHash,

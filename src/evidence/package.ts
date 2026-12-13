@@ -19,6 +19,8 @@ export interface SignerConsentManifest {
   credential_id: string;
   /** SHA-256 of the COSE public key bytes; the same passkey yields the same value in every package. */
   credential_public_key_sha256: string;
+  /** SHA-256 of webauthn-credential.json (registration record: AAGUID, backup flags, where and when). */
+  credential_record_sha256: string;
   rp_id: string;
   origin: string;
   confirmed_at: string;
@@ -203,12 +205,31 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
 
   const intentBytes = Buffer.from(intent.canonical_intent_json, "utf8");
   const publicKey = new Uint8Array(cred.public_key);
+  const credentialRecord = new Uint8Array(
+    Buffer.from(
+      JSON.stringify(
+        {
+          credentialId: cred.credential_id,
+          aaguid: cred.aaguid,
+          backupEligible: cred.backup_eligible === 1,
+          backupState: cred.backup_state === 1,
+          registeredAt: cred.created_at,
+          registeredInContractId: cred.registered_in_contract_id,
+          registeredAfterReset,
+        },
+        null,
+        2
+      ),
+      "utf8"
+    )
+  );
   const manifest: SignerConsentManifest = {
     intent_id: intent.id,
     intent_sha256: sha256Hex(intentBytes),
     stamps_config_sha256: intent.stamps_config_sha256,
     credential_id: cred.credential_id,
     credential_public_key_sha256: sha256Hex(publicKey),
+    credential_record_sha256: sha256Hex(credentialRecord),
     rp_id: challenge.expected_rp_id,
     origin: challenge.expected_origin,
     confirmed_at: intent.confirmed_at,
@@ -225,24 +246,7 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
       "webauthn-authenticator-data.bin": new Uint8Array(intent.webauthn_authenticator_data),
       "webauthn-signature.bin": new Uint8Array(intent.webauthn_signature),
       "webauthn-credential-public-key.cose": publicKey,
-      "webauthn-credential.json": new Uint8Array(
-        Buffer.from(
-          JSON.stringify(
-            {
-              credentialId: cred.credential_id,
-              aaguid: cred.aaguid,
-              backupEligible: cred.backup_eligible === 1,
-              backupState: cred.backup_state === 1,
-              registeredAt: cred.created_at,
-              registeredInContractId: cred.registered_in_contract_id,
-              registeredAfterReset,
-            },
-            null,
-            2
-          ),
-          "utf8"
-        )
-      ),
+      "webauthn-credential.json": credentialRecord,
     },
   };
 }

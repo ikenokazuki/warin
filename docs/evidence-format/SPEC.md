@@ -19,7 +19,7 @@ evidence-contract-<id>.zip
 │       ├── webauthn-authenticator-data.bin
 │       ├── webauthn-signature.bin
 │       ├── webauthn-credential-public-key.cose
-│       └── webauthn-credential.json     # credentialId, AAGUID, backup flags, registration contract/time
+│       └── webauthn-credential.json     # credentialId, AAGUID, backup flags, registration contract/time (hash in the manifest)
 ├── stage-attestations/
 │   ├── 000001-<event_id>.cbor           # Deterministic CBOR Stage Attestation
 │   └── 000001-<event_id>.sig            # Raw ML-DSA-65 signature (context: jp-contract-stage-attestation-v1)
@@ -75,6 +75,7 @@ evidence-contract-<id>.zip
 | `stamps_config_sha256` | `SHA-256(stamps-config.json)` |
 | `credential_id` | WebAuthn credential ID (base64url) |
 | `credential_public_key_sha256` | `SHA-256` of the COSE public key bytes (the credential fingerprint) |
+| `credential_record_sha256` | `SHA-256(webauthn-credential.json)` |
 | `rp_id`, `origin` | RP ID and origin the challenge was issued for |
 | `confirmed_at` | Server UTC time the intent was confirmed |
 | `registered_in_contract_id`, `registered_at` | Contract and time the passkey was registered |
@@ -86,11 +87,11 @@ A counterparty reuses one passkey per email within an organization, so the same 
 
 For every signer listed in the manifest, the verifier checks the files under `signer-consents/<seq6>-<signer_id>/`. Any failure makes that signer `invalid`:
 
-1. `SHA-256(intent.json)` equals `intent_sha256`, and `SHA-256(webauthn-credential-public-key.cose)` equals `credential_public_key_sha256`.
+1. `SHA-256(intent.json)` equals `intent_sha256`, `SHA-256(webauthn-credential-public-key.cose)` equals `credential_public_key_sha256`, and `SHA-256(webauthn-credential.json)` equals `credential_record_sha256`.
 2. `clientDataJSON.type` is `webauthn.get`, its `challenge` (base64url-decoded) equals `SHA-256(intent.json)`, and its `origin` equals the manifest `origin`.
 3. The first 32 bytes of `authenticatorData` equal `SHA-256(rp_id)`, and the User Present and User Verified flags are set.
 4. The signature over `authenticatorData || SHA-256(clientDataJSON)` verifies with the COSE public key (ES256, RS256 or EdDSA).
-5. `intent.json` has `protocol` `contract-sign-intent-v2`, `rpId` equal to the manifest `rp_id`, `documentSha256` equal to `SHA-256(document-frozen.pdf)`, and `stampsConfigSha256` equal to `SHA-256(stamps-config.json)` and to the manifest value.
+5. `intent.json` is byte-for-byte the RFC 8785 JCS form of its own content (no whitespace, no `\u` escapes JCS would not write, no duplicate keys), so every parser reads the same values. It has `protocol` `contract-sign-intent-v2`, `envelopeId` equal to the manifest `contract_id`, `documentVersion` equal to the manifest `document_version`, `rpId` equal to the manifest `rp_id`, `documentSha256` equal to `SHA-256(document-frozen.pdf)`, and `stampsConfigSha256` equal to `SHA-256(stamps-config.json)` and to the manifest value.
 6. `intent.json` `signer.signerId` and `signer.sequence` match the manifest signer, and every signer has a complete set of consent files.
 
 When all checks pass, the signer is `valid` only if `credential_public_key_sha256` is in the caller's trust bundle (`trustedSignerCredentialFingerprints`). Otherwise it is `indeterminate`: the passkey signature is mathematically correct, but the link between the public key and the person has not been confirmed outside the operator's registration records.
