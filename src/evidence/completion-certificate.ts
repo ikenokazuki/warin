@@ -27,7 +27,7 @@ export interface CompletionCertificateParty {
     declaredTitle: string | null;
   };
   authMethod: string;
-  /** First 16 hex chars of SHA-256 of the passkey's COSE public key ("" if none). */
+  /** SHA-256 hex of the passkey's COSE public key ("" if none), as passed to the verifier's --signer-fingerprint. */
   passkeyFingerprint: string;
   agreedServerRecordedAt: string;
   serverSignedAt: string;
@@ -457,7 +457,7 @@ export async function issueCompletionCertificate(
         declaredTitle: s.declared_title,
       },
       authMethod: intent?.auth_method ?? "unknown",
-      passkeyFingerprint: intent?.public_key ? sha256Hex(new Uint8Array(intent.public_key)).slice(0, 16) : "",
+      passkeyFingerprint: intent?.public_key ? sha256Hex(new Uint8Array(intent.public_key)) : "",
       agreedServerRecordedAt: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
       serverSignedAt: sigOp.created_at,
       intentEventId: intent?.id ?? "",

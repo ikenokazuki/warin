@@ -6,6 +6,7 @@ import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import { verifySignerConsentOffline } from "../../src/evidence/signer-consent.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import {
+  callApi,
   createFrozenContract,
   createTestEnv,
   loadEvidenceZip,
@@ -73,6 +74,21 @@ describe("Passkey consent verification (offline)", () => {
     expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid", "valid"]);
     expect(report.checks.signerConsents[0]!.credentialPublicKeyFingerprint).toBe(fps[0]!);
     expect(report.overallStatus).toBe("valid");
+  });
+
+  test("the verify API takes signer fingerprints and refuses malformed ones", async () => {
+    const files = unzipSync(zipBytes);
+    const fps = consentDirs.map((d) => sha256Hex(files[d + "webauthn-credential-public-key.cose"]!));
+    const body = { packageZipBase64: Buffer.from(zipBytes).toString("base64"), trustedPqcFingerprints: [pqcFingerprint] };
+    const res = await callApi(env.app, "/verify/package", { body: { ...body, trustedSignerCredentialFingerprints: fps } });
+    expect(res.status).toBe(200);
+    const report = (await res.json()) as { checks: { signerConsents: Array<{ status: string }> } };
+    expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid", "valid"]);
+
+    const prefix = await callApi(env.app, "/verify/package", {
+      body: { ...body, trustedSignerCredentialFingerprints: [fps[0]!.slice(0, 16)] },
+    });
+    expect(prefix.status).toBe(400);
   });
 
   test("tampering any consent file is invalid", async () => {

@@ -107,4 +107,4 @@ The standalone verifier (`cli/verify.ts`) evaluates each check independently as:
 
 The overall status takes `invalid` from the TSA timestamp and from passkey consents, but not their `indeterminate`; those are listed under unverified items instead. The in-app verification never places the operator's own stored passkey keys in the trust bundle.
 
-Signer credential fingerprints can be passed in the trust bundle JSON or with `--signer-fingerprint <sha256-hex>` (repeatable). Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`.
+Signer credential fingerprints can be passed in the trust bundle JSON or with `--signer-fingerprint <sha256-hex>` (repeatable). Every fingerprint must be the full 64-hex SHA-256; the CLI exits with status 2 on anything else instead of silently matching nothing. The web verifier and `POST /api/v1/verify/package` take the same values as `trustedSignerCredentialFingerprints` (and reject malformed ones with 400). The completion notice and the completion certificate show the full fingerprint. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`.

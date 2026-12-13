@@ -95,7 +95,7 @@ bun run cli/verify.ts --package ./evidence-contract.zip --trust-bundle ./trust-b
 bun run cli/verify.ts --package ./evidence-contract.zip --trust-bundle ./trust-bundle.json --signer-fingerprint <sha256-hex>
 ```
 
-DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・Stage Attestation・合意締結証明書・ML-DSA-65 署名・監査ハッシュチェーン・RFC 3161 TSA トークン（`DigiCert Trusted Root G4` 同梱）・署名者ごとのパスキーによる同意の署名を検証し、`valid` / `invalid` / `indeterminate` を出力します。パスキーの署名が数学的に正しくても、公開鍵と本人の結び付けは運営側の登録記録によるため、指紋を `--signer-fingerprint` か Trust Bundle の `trustedSignerCredentialFingerprints` で渡して照合しない限り、同意の項目は `indeterminate`（未確認の項目）として表示されます。
+DB やネットワークに接続せず、文書ハッシュ・PAdES 署名・Stage Attestation・合意締結証明書・ML-DSA-65 署名・監査ハッシュチェーン・RFC 3161 TSA トークン（`DigiCert Trusted Root G4` 同梱）・署名者ごとのパスキーによる同意の署名を検証し、`valid` / `invalid` / `indeterminate` を出力します。パスキーの署名が数学的に正しくても、公開鍵と本人の結び付けは運営側の登録記録によるため、指紋を `--signer-fingerprint` か Trust Bundle の `trustedSignerCredentialFingerprints` で渡して照合しない限り、同意の項目は `indeterminate`（未確認の項目）として表示されます。指紋は SHA-256 の 64 文字（完了通知・合意締結証明書に全桁を記載）で渡し、形式の違うものは受け付けません。画面の検証と `POST /api/v1/verify/package`（`trustedSignerCredentialFingerprints`）でも同じように渡せます。
 
 ---
 

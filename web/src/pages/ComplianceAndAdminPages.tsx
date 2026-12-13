@@ -273,10 +273,18 @@ export function AdminKeysPage() {
   );
 }
 
+function splitFingerprints(text: string): string[] {
+  return text
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 /** Screen 13: Local Evidence Package Verifier */
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [trustFingerprints, setTrustFingerprints] = useState("");
+  const [signerFingerprints, setSignerFingerprints] = useState("");
   const [report, setReport] = useState<Record<string, unknown> | null>(null);
   const [err, setErr] = useState("");
 
@@ -288,15 +296,19 @@ export function VerifyPage() {
       const buf = new Uint8Array(await pkgFile.arrayBuffer());
       let bin = "";
       for (const b of buf) bin += String.fromCharCode(b);
-      const fps = trustFingerprints
-        .split(/[\s,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const fps = splitFingerprints(trustFingerprints);
+      const signerFps = splitFingerprints(signerFingerprints);
+      const malformed = [...fps, ...signerFps].filter((fp) => !/^[0-9a-fA-F]{64}$/.test(fp));
+      if (malformed.length > 0) {
+        setErr(`フィンガープリントは SHA-256 の 64 文字で入力してください: ${malformed.join(", ")}`);
+        return;
+      }
       const res = await apiFetch<Record<string, unknown>>("/verify/package", {
         method: "POST",
         body: JSON.stringify({
           packageZipBase64: btoa(bin),
           ...(fps.length > 0 ? { trustedPqcFingerprints: fps } : {}),
+          ...(signerFps.length > 0 ? { trustedSignerCredentialFingerprints: signerFps } : {}),
         }),
       });
       setReport(res);
@@ -308,13 +320,15 @@ export function VerifyPage() {
   return (
     <div className="card">
       <h2>Evidence Package ローカル検証</h2>
-      <p>エクスポート済みの Evidence Package (ZIP) をアップロードして検証します。Trust Bundle を指定しない場合、PQC公開鍵信頼性は indeterminate と判定されます。</p>
+      <p>エクスポート済みの Evidence Package (ZIP) をアップロードして検証します。Trust Bundle を指定しない場合、PQC公開鍵信頼性は indeterminate と判定されます。署名者のパスキーの指紋を入れない場合、パスキーによる同意は indeterminate と判定されます（指紋は完了通知や、署名者本人から運営者を通さずに受け取ったものを使ってください）。</p>
       {err && <div className="notice notice-error">{err}</div>}
       <form onSubmit={(e) => void handleVerify(e)}>
         <label>Evidence Package ZIP *</label>
         <input type="file" accept=".zip" onChange={(e) => setPkgFile(e.target.files?.[0] ?? null)} required />
         <label>信頼済み ML-DSA 公開鍵フィンガープリント（SHA-256 hex、任意・カンマ区切り）</label>
         <input value={trustFingerprints} onChange={(e) => setTrustFingerprints(e.target.value)} />
+        <label>署名者のパスキーの公開鍵フィンガープリント（SHA-256 hex 64 文字、任意・カンマ区切り）</label>
+        <input value={signerFingerprints} onChange={(e) => setSignerFingerprints(e.target.value)} />
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>
       {report && <pre className="mono" style={{ marginTop: 16 }}>{JSON.stringify(report, null, 2)}</pre>}

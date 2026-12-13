@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { verifyEvidencePackageOffline, type VerifierTrustBundle } from "../src/evidence/verifier.ts";
+import { SHA256_HEX, verifyEvidencePackageOffline, type VerifierTrustBundle } from "../src/evidence/verifier.ts";
 
 function parseArgs(argv: string[]): {
   packagePath: string;
@@ -50,6 +50,14 @@ async function main(): Promise<void> {
       ...args.signerFingerprints,
     ];
   }
+  const malformed = [
+    ...(trustBundle.trustedPqcFingerprints ?? []),
+    ...(trustBundle.trustedSignerCredentialFingerprints ?? []),
+  ].filter((fp) => !SHA256_HEX.test(fp));
+  if (malformed.length > 0) {
+    console.error(`Fingerprints must be the full SHA-256 (64 hex characters): ${malformed.join(", ")}`);
+    process.exit(2);
+  }
 
   const st = statSync(args.packagePath);
   const report = await verifyEvidencePackageOffline(
@@ -82,7 +90,7 @@ async function main(): Promise<void> {
     console.log(`- TSA Token:    ${report.checks.tsaTimestamp.status} (${report.checks.tsaTimestamp.detail})`);
     for (const c of report.checks.signerConsents) {
       console.log(
-        `- Consent #${c.sequence}: ${c.status} (${c.detail}) fp=${c.credentialPublicKeyFingerprint.slice(0, 16)}`
+        `- Consent #${c.sequence}: ${c.status} (${c.detail}) fp=${c.credentialPublicKeyFingerprint}`
       );
     }
     if (report.unverifiedItems.length > 0) {

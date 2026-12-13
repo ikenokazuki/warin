@@ -22,6 +22,9 @@ import {
   type CoreCommitmentInput,
 } from "./tsa.ts";
 
+/** Fingerprints in a trust bundle are full SHA-256 hex; a prefix would only ever match nothing. */
+export const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
+
 export interface VerifierTrustBundle {
   trustedPqcFingerprints?: string[];
   trustedCaPems?: string[];

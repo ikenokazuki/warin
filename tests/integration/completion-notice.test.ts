@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { formatJapanTime } from "../../src/contracts/messages.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import {
   callApi,
@@ -24,7 +25,7 @@ describe("Completion notice and invite message endpoints", () => {
       expect(res.status).toBe(201);
       const body = (await res.json()) as { signUrl: string; expiresAt: string; inviteMessage: string };
       expect(body.inviteMessage).toContain(body.signUrl);
-      expect(body.inviteMessage).toContain(body.expiresAt);
+      expect(body.inviteMessage).toContain(formatJapanTime(body.expiresAt));
       expect(body.inviteMessage).toContain("sato@example.jp");
       expect(body.inviteMessage).toContain("owner@example.jp");
     } finally {
@@ -52,12 +53,12 @@ describe("Completion notice and invite message endpoints", () => {
 
       const { files } = loadEvidenceZip(env, pkgId);
       const dir = `signer-consents/000001-${fc.signers[0]!.contractSignerId}/`;
-      const fp16 = sha256Hex(files[dir + "webauthn-credential-public-key.cose"]!).slice(0, 16);
-      expect(message).toContain(fp16);
+      const fingerprint = sha256Hex(files[dir + "webauthn-credential-public-key.cose"]!);
+      expect(message).toContain(fingerprint);
       const cert = JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as {
         parties: Array<{ passkeyFingerprint: string }>;
       };
-      expect(cert.parties[0]!.passkeyFingerprint).toBe(fp16);
+      expect(cert.parties[0]!.passkeyFingerprint).toBe(fingerprint);
     } finally {
       env.close();
     }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildCompletionNoticeMessage, buildInviteMessage } from "../../src/contracts/messages.ts";
+import { buildCompletionNoticeMessage, buildInviteMessage, formatJapanTime } from "../../src/contracts/messages.ts";
 
 const frozen = "a".repeat(64);
 const issuer = {
@@ -23,7 +23,7 @@ describe("Copyable messages", () => {
       "業務委託契約",
       frozen,
       "https://contract.example.jp/sign/token123",
-      "2026-12-20T00:00:00.000Z",
+      "2026年12月20日 09:00:00（日本時間）",
       "owner@example.jp",
       "sato@example.jp",
       "U0OWNER",
@@ -59,14 +59,22 @@ describe("Copyable messages", () => {
       "c".repeat(64),
       "sato@example.jp",
       "suzuki@example.jp",
-      "0123456789abcdef",
-      "fedcba9876543210",
+      "0123456789abcdef".repeat(4),
+      "fedcba9876543210".repeat(4),
+      "2026年12月13日 10:00:00（日本時間）",
+      "2026年12月13日 11:00:00（日本時間）",
       "最終 PDF を添付します",
       "記録として保存",
     ]) {
       expect(msg).toContain(s);
     }
-    expect(msg).not.toContain("0123456789abcdef0123");
+    expect(msg).not.toContain("先頭 16 文字");
+    expect(msg).not.toContain("2026-12-13T01:00:00.000Z");
     expect(msg).not.toContain("証拠パッケージを添付");
+  });
+
+  test("times are shown in Japan time, including across midnight UTC", () => {
+    expect(formatJapanTime("2026-12-12T16:30:05.123Z")).toBe("2026年12月13日 01:30:05（日本時間）");
+    expect(formatJapanTime("2027-01-01T00:00:00.000Z")).toBe("2027年1月1日 09:00:00（日本時間）");
   });
 });
