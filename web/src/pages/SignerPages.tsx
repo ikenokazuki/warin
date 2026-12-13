@@ -3,6 +3,14 @@ import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import { Link, useLoaderData, useNavigate, useParams } from "react-router";
 import { PdfDocumentPreview } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
+import {
+  bytesToBase64,
+  derivePqConsentKey,
+  signPqEnroll,
+  takePrfOutput,
+  withPrfCreate,
+  withPrfGet,
+} from "../lib/pq-consent-key.ts";
 import { localDateIso } from "../lib/dates.ts";
 import {
   isStampLikeFieldType,
@@ -40,7 +48,8 @@ interface SignerInviteInfo {
   invitedName: string;
   invitedOrganization: string;
   identityAssuranceMethod: string;
-  hasPasskey: boolean;
+  /** none: no passkey yet; needs_pq_enroll: passkey registered but its ML-DSA key is not enrolled yet. */
+  passkeyState: "none" | "needs_pq_enroll" | "ready";
   /** Set when this signer already consented with a passkey but signing has not finished yet. */
   pendingIntentId: string | null;
   stampFields?: SignerStampFieldDto[];
@@ -595,12 +604,38 @@ function PartyContact({ label, name, org, email, chat }: { label: string; name: 
   );
 }
 
+const PRF_UNSUPPORTED_MESSAGE =
+  "この端末・ブラウザでは、耐量子の署名に必要なパスキーの機能（PRF）が使えません。Chrome・Edge、または iPhone・iPad の Safari など、対応する環境で同じリンクを開いてください。";
+
+/** Derives the ML-DSA-65 key from the passkey PRF and registers its public key. The PRF output stays in the browser. */
+async function enrollPqKey(token: string): Promise<void> {
+  const opts = await apiFetch<{
+    challengeId: string;
+    options: Parameters<typeof startAuthentication>[0]["optionsJSON"];
+  }>(`/sign/${token}/pq/enroll/options`, { method: "POST" });
+  const assertion = await startAuthentication({ optionsJSON: opts.options, overrideGetOptions: withPrfGet });
+  const { response, prfOutput } = takePrfOutput(assertion);
+  if (!prfOutput) throw new Error(PRF_UNSUPPORTED_MESSAGE);
+  const { publicKey, secretKey } = await derivePqConsentKey(prfOutput);
+  const signature = signPqEnroll(secretKey, opts.options.challenge);
+  await apiFetch(`/sign/${token}/pq/enroll/verify`, {
+    method: "POST",
+    body: JSON.stringify({
+      challengeId: opts.challengeId,
+      response,
+      mldsa65PublicKey: bytesToBase64(publicKey),
+      mldsa65Signature: bytesToBase64(signature),
+    }),
+  });
+}
+
 /** Screen 8: Passkey authentication & explicit signing consent over the displayed intent */
 export function SignerAuthenticatePage() {
   const { token } = useParams();
   const info = useLoaderData() as SignerInviteInfo;
   const navigate = useNavigate();
-  const [hasPasskey, setHasPasskey] = useState(info.hasPasskey);
+  const [passkeyState, setPasskeyState] = useState(info.passkeyState);
+  const hasPasskey = passkeyState === "ready";
   const [intent, setIntent] = useState<SigningIntentChallenge | null>(null);
   const [pendingIntentId, setPendingIntentId] = useState<string | null>(info.pendingIntentId);
   const [err, setErr] = useState("");
@@ -617,12 +652,14 @@ export function SignerAuthenticatePage() {
         challengeId: string;
         options: Parameters<typeof startRegistration>[0]["optionsJSON"];
       }>(`/sign/${token}/webauthn/register/options`, { method: "POST" });
-      const att = await startRegistration({ optionsJSON: regOpts.options });
+      const att = await startRegistration({ optionsJSON: regOpts.options, overrideCreateOptions: withPrfCreate });
       await apiFetch(`/sign/${token}/webauthn/register/verify`, {
         method: "POST",
         body: JSON.stringify({ challengeId: regOpts.challengeId, response: att }),
       });
-      setHasPasskey(true);
+      setPasskeyState("needs_pq_enroll");
+      await enrollPqKey(token!);
+      setPasskeyState("ready");
     } catch (e2) {
       const msg = e2 instanceof Error ? e2.message : "";
       setErr(
@@ -630,6 +667,20 @@ export function SignerAuthenticatePage() {
           ? "このメールアドレスのパスキーは登録済みです。端末を変えた場合は発行者に再設定を依頼してください。"
           : msg || "パスキー登録に失敗しました"
       );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEnrollPqKey = async () => {
+    setErr("");
+    setNote("");
+    setBusy(true);
+    try {
+      await enrollPqKey(token!);
+      setPasskeyState("ready");
+    } catch (e2) {
+      setErr(e2 instanceof Error && e2.message ? e2.message : "耐量子の鍵の登録に失敗しました");
     } finally {
       setBusy(false);
     }
@@ -737,7 +788,18 @@ export function SignerAuthenticatePage() {
           </div>
         )}
 
-        {!pendingIntentId && !hasPasskey && (
+        {!pendingIntentId && passkeyState === "needs_pq_enroll" && (
+          <div className="notice">
+            <p>
+              パスキーは登録済みです。署名に使う耐量子の鍵を、このパスキーから作って登録します。もう一度パスキーで認証してください。
+            </p>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleEnrollPqKey()}>
+              耐量子の鍵を登録する
+            </button>
+          </div>
+        )}
+
+        {!pendingIntentId && passkeyState === "none" && (
           <div className="notice">
             <p>
               このメールアドレスで初めて署名するため、お使いの端末でパスキーを登録してください。登録したパスキーは、同じ発行者からの以後の契約でも使えます。

@@ -16,6 +16,7 @@ export type ChallengeFlowType =
   | "register_user"
   | "auth_user"
   | "register_signer"
+  | "enroll_pq"
   | "sign_intent";
 
 interface ChallengeRow {
@@ -40,6 +41,7 @@ export interface StoredCredRow {
   public_key: Uint8Array;
   counter: number;
   transports_json: string;
+  mldsa65_public_key: Uint8Array | null;
 }
 
 /**
@@ -49,7 +51,8 @@ export interface StoredCredRow {
 export function listActiveSignerGroupCredentials(db: Database, signerIdentityId: string): StoredCredRow[] {
   return db
     .query(
-      `SELECT wc.id, wc.user_id, wc.signer_identity_id, wc.credential_id, wc.public_key, wc.counter, wc.transports_json
+      `SELECT wc.id, wc.user_id, wc.signer_identity_id, wc.credential_id, wc.public_key, wc.counter, wc.transports_json,
+              wc.mldsa65_public_key
        FROM webauthn_credentials wc
        JOIN signer_identities si ON si.id = wc.signer_identity_id
        JOIN signer_identities me ON me.id = ?1
@@ -69,7 +72,7 @@ function getExistingCredentials(
   if (target.userId) {
     return db
       .query(
-        "SELECT id, user_id, signer_identity_id, credential_id, public_key, counter, transports_json FROM webauthn_credentials WHERE user_id = ?1 AND revoked_at IS NULL"
+        "SELECT id, user_id, signer_identity_id, credential_id, public_key, counter, transports_json, mldsa65_public_key FROM webauthn_credentials WHERE user_id = ?1 AND revoked_at IS NULL"
       )
       .all(target.userId) as StoredCredRow[];
   }
@@ -262,7 +265,7 @@ export async function verifyAndStoreWebAuthnRegistration(
 export async function createWebAuthnAuthenticationChallenge(
   db: Database,
   opts: {
-    flowType: "auth_user" | "sign_intent";
+    flowType: "auth_user" | "enroll_pq" | "sign_intent";
     rpId: string;
     expectedOrigin: string;
     userId?: string;
@@ -310,6 +313,8 @@ export async function createWebAuthnAuthenticationChallenge(
 
 export interface VerifiedAssertionSummary {
   credentialId: string;
+  /** The challenge the assertion signed (base64url). */
+  challenge: string;
   userVerified: boolean;
   newCounter: number;
   counterAnomalyWarning: boolean;
@@ -329,7 +334,7 @@ export async function verifyWebAuthnAssertion(
   db: Database,
   opts: {
     challengeId: string;
-    flowType: "auth_user" | "sign_intent";
+    flowType: "auth_user" | "enroll_pq" | "sign_intent";
     response: AuthenticationResponseJSON;
     nowMs?: number;
   }
@@ -343,7 +348,7 @@ export async function verifyWebAuthnAssertion(
 
   const credRow = db
     .query(
-      "SELECT id, user_id, signer_identity_id, credential_id, public_key, counter, transports_json FROM webauthn_credentials WHERE credential_id = ?1 AND revoked_at IS NULL"
+      "SELECT id, user_id, signer_identity_id, credential_id, public_key, counter, transports_json, mldsa65_public_key FROM webauthn_credentials WHERE credential_id = ?1 AND revoked_at IS NULL"
     )
     .get(opts.response.id) as StoredCredRow | null;
 
@@ -397,6 +402,7 @@ export async function verifyWebAuthnAssertion(
 
   return {
     credentialId: credRow.credential_id,
+    challenge: ch.challenge,
     userVerified: verification.authenticationInfo.userVerified,
     newCounter,
     counterAnomalyWarning,

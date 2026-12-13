@@ -59,7 +59,9 @@ function mapErrorToHttpStatus(err: Error): { status: number; code: string; messa
     msg.includes("INVALID_PDF") ||
     msg.includes("SVG_") ||
     msg.includes("REQUIRED") ||
-    msg.includes("UNSUPPORTED_")
+    msg.includes("UNSUPPORTED_") ||
+    msg.startsWith("PQ_") ||
+    msg.startsWith("PRF_")
   ) {
     return { status: 400, code: msg.split(":")[0] ?? "BAD_REQUEST", message: msg };
   }

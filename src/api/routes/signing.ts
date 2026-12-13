@@ -10,10 +10,12 @@ import {
   completeSignerSignature,
   confirmSigningIntent,
   createInviteSignerWebAuthnRegOptions,
+  createPqEnrollChallenge,
   createSigningIntentChallenge,
   declareSignerIdentityAndReview,
   updateSignerOwnStampFields,
   verifyInviteSignerWebAuthnReg,
+  verifyPqEnroll,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
 import { formatContentDisposition, HttpError } from "../middleware/security.ts";
@@ -57,7 +59,9 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
 
     if (!info) throw new HttpError(404, "SIGNER_NOT_FOUND", "Invitation target not found");
 
-    const hasPasskey = listActiveSignerGroupCredentials(services.db, invite.signerIdentityId).length > 0;
+    const creds = listActiveSignerGroupCredentials(services.db, invite.signerIdentityId);
+    const passkeyState: "none" | "needs_pq_enroll" | "ready" =
+      creds.length === 0 ? "none" : creds.some((cr) => cr.mldsa65_public_key !== null) ? "ready" : "needs_pq_enroll";
     // Lets a signer whose /complete was refused (e.g. an earlier signer had not signed yet) finish later.
     const pending =
       info["signer_status"] === "INTENT_CONFIRMED"
@@ -100,7 +104,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       declaredName: info["declared_name"],
       declaredOrganization: info["declared_organization"],
       declaredTitle: info["declared_title"],
-      hasPasskey,
+      passkeyState,
       pendingIntentId: pending?.id ?? null,
       stampFields,
       expiresAt: invite.expiresAt,
@@ -262,6 +266,30 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       inviteToken: token,
       challengeId: body.challengeId,
       response: body.response as RegistrationResponseJSON,
+    });
+    return c.json(res);
+  });
+
+  r.post("/:token/pq/enroll/options", async (c) => {
+    const res = await createPqEnrollChallenge(toWorkflowDeps(services), c.req.param("token"));
+    return c.json(res);
+  });
+
+  r.post("/:token/pq/enroll/verify", async (c) => {
+    const body = z
+      .object({
+        challengeId: z.string().min(1),
+        response: z.unknown(),
+        mldsa65PublicKey: z.string().min(1).max(4096),
+        mldsa65Signature: z.string().min(1).max(8192),
+      })
+      .parse(await c.req.json());
+    const res = await verifyPqEnroll(toWorkflowDeps(services), {
+      inviteToken: c.req.param("token"),
+      challengeId: body.challengeId,
+      webauthnResponse: body.response as AuthenticationResponseJSON,
+      mldsa65PublicKeyB64: body.mldsa65PublicKey,
+      mldsa65SignatureB64: body.mldsa65Signature,
     });
     return c.json(res);
   });

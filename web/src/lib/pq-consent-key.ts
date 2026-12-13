@@ -1,5 +1,9 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
-import type { AuthenticationResponseJSON } from "@simplewebauthn/browser";
+import type {
+  AuthenticationResponseJSON,
+  CredentialCreationOptions,
+  CredentialRequestOptions,
+} from "@simplewebauthn/browser";
 
 // The signer's ML-DSA-65 key is derived in the browser from the passkey PRF output.
 // The PRF output, the seed and the secret key never leave this module.
@@ -25,6 +29,13 @@ function base64UrlToBytes(value: string): Uint8Array {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+/** Standard base64 (the API takes ML-DSA keys and signatures in this form). */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
 }
 
 export async function derivePqConsentKey(

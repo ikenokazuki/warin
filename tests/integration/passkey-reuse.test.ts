@@ -32,7 +32,7 @@ const satoB = { ...satoA, email: " Sato@Example.JP " };
 async function hasPasskey(env: TestEnv, token: string): Promise<boolean> {
   const res = await callApi(env.app, `/sign/${token}`);
   expect(res.status).toBe(200);
-  return ((await res.json()) as { hasPasskey: boolean }).hasPasskey;
+  return ((await res.json()) as { passkeyState: string }).passkeyState === "ready";
 }
 
 function declare(env: TestEnv, inviteToken: string): void {

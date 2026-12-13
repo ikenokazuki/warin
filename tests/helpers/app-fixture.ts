@@ -16,6 +16,7 @@ import {
   confirmSigningIntent,
   createDraftContract,
   createInviteSignerWebAuthnRegOptions,
+  createPqEnrollChallenge,
   createSigningIntentChallenge,
   declareSignerIdentityAndReview,
   initializeTenantAndOwner,
@@ -23,6 +24,7 @@ import {
   saveStampFields,
   uploadContractPdf,
   verifyInviteSignerWebAuthnReg,
+  verifyPqEnroll,
   type ChatContact,
   type WorkflowDeps,
 } from "../../src/contracts/workflow.ts";
@@ -31,6 +33,7 @@ import { WorkerJournal } from "../../src/signer/journal.ts";
 import { LocalEncryptedKeyProvider } from "../../src/signer/key-provider.ts";
 import { DirectWorkerSignerClient, SignerWorkerCore } from "../../src/signer/worker.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
+import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
 
 export const TEST_ORIGIN = "http://127.0.0.1";
@@ -235,8 +238,32 @@ export async function addFrozenContract(
   };
 }
 
-/** Declares identity and registers a fresh passkey for the invite. Returns the authenticator. */
+/** Declares identity, registers a fresh passkey and enrolls its PRF-derived ML-DSA key. Returns the authenticator. */
 export async function registerSignerPasskey(
+  env: TestEnv,
+  inviteToken: string,
+  auth?: TestVirtualAuthenticator
+): Promise<TestVirtualAuthenticator> {
+  const authenticator = await registerSignerPasskeyOnly(env, inviteToken, auth);
+  await enrollSignerPqKey(env, inviteToken, authenticator);
+  return authenticator;
+}
+
+/** Enrolls the ML-DSA key derived from the authenticator's PRF, as the signer's browser does. */
+export async function enrollSignerPqKey(env: TestEnv, inviteToken: string, auth: TestVirtualAuthenticator): Promise<void> {
+  const ch = await createPqEnrollChallenge(env.deps, inviteToken);
+  const { publicKey, secretKey } = await derivePqConsentKey(auth.prf(PQ_PRF_SALT));
+  await verifyPqEnroll(env.deps, {
+    inviteToken,
+    challengeId: ch.challengeId,
+    webauthnResponse: await auth.authenticate(ch.options.challenge, TEST_ORIGIN, TEST_RP_ID),
+    mldsa65PublicKeyB64: Buffer.from(publicKey).toString("base64"),
+    mldsa65SignatureB64: Buffer.from(signPqEnroll(secretKey, ch.options.challenge)).toString("base64"),
+  });
+}
+
+/** Declares identity and registers a fresh passkey without enrolling the ML-DSA key. */
+export async function registerSignerPasskeyOnly(
   env: TestEnv,
   inviteToken: string,
   auth?: TestVirtualAuthenticator

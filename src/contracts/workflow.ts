@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type {
   AuthenticationResponseJSON,
+  PublicKeyCredentialRequestOptionsJSON,
   RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { zipSync } from "fflate";
@@ -19,6 +20,12 @@ import {
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { canonicalizeJcs } from "../crypto/canonicalization.ts";
 import { randomTokenBase64Url, sha256Hex, uuidv7 } from "../crypto/hashing.ts";
+import {
+  ML_DSA_65_PUBLIC_KEY_BYTES,
+  PQ_CONTEXTS,
+  signerKeyFingerprint,
+  verifyMlDsa65,
+} from "../crypto/pqc/mldsa.ts";
 import { appendAuditEvent, type StoredAuditEvent } from "../evidence/audit-chain.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
 import { createAndSignStageAttestation } from "../evidence/stage-attestation.ts";
@@ -932,8 +939,14 @@ export async function createInviteSignerWebAuthnRegOptions(
   };
   if (!identity.email_normalized) throw new Error("SIGNER_EMAIL_REQUIRED");
   // One passkey per counterparty email; a lost one is replaced only after the issuer resets it.
-  if (listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId).length > 0) {
+  // A passkey whose ML-DSA key was never enrolled cannot sign, so a new registration replaces it.
+  const active = listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId);
+  if (active.some((c) => c.mldsa65_public_key !== null)) {
     throw new Error("SIGNER_PASSKEY_ALREADY_REGISTERED");
+  }
+  const nowIso = new Date().toISOString();
+  for (const c of active) {
+    deps.db.query("UPDATE webauthn_credentials SET revoked_at = ?1 WHERE id = ?2 AND mldsa65_public_key IS NULL").run(nowIso, c.id);
   }
 
   return createWebAuthnRegistrationChallenge(deps.db, {
@@ -1010,6 +1023,83 @@ export async function verifyInviteSignerWebAuthnReg(
     flowType: "register_signer",
     response: opts.response,
   });
+}
+
+/** Asks the signer's only passkey for an assertion plus its PRF output, to enroll the derived ML-DSA-65 key. */
+export async function createPqEnrollChallenge(
+  deps: WorkflowDeps,
+  inviteToken: string
+): Promise<{ challengeId: string; options: PublicKeyCredentialRequestOptionsJSON }> {
+  const invite = lookupActiveInvite(deps.db, inviteToken);
+  const active = listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId);
+  if (active.length === 0) throw new Error("NO_WEBAUTHN_CREDENTIALS_REGISTERED");
+  if (active.some((c) => c.mldsa65_public_key !== null)) throw new Error("PQ_KEY_ALREADY_ENROLLED");
+  const ch = await createWebAuthnAuthenticationChallenge(deps.db, {
+    flowType: "enroll_pq",
+    rpId: deps.rpId,
+    expectedOrigin: deps.expectedOrigin,
+    signerIdentityId: invite.signerIdentityId,
+  });
+  return { challengeId: ch.challengeId, options: ch.options };
+}
+
+/** Stores the ML-DSA-65 public key after checking the passkey assertion and an ML-DSA signature over its challenge. */
+export async function verifyPqEnroll(
+  deps: WorkflowDeps,
+  opts: {
+    inviteToken: string;
+    challengeId: string;
+    webauthnResponse: AuthenticationResponseJSON;
+    mldsa65PublicKeyB64: string;
+    mldsa65SignatureB64: string;
+  }
+): Promise<{ signerKeyFingerprint: string }> {
+  const invite = lookupActiveInvite(deps.db, opts.inviteToken);
+  const ext = opts.webauthnResponse.clientExtensionResults as { prf?: { results?: unknown } } | undefined;
+  if (ext?.prf?.results !== undefined) throw new Error("PRF_OUTPUT_MUST_NOT_BE_SENT");
+
+  const summary = await verifyWebAuthnAssertion(deps.db, {
+    challengeId: opts.challengeId,
+    flowType: "enroll_pq",
+    response: opts.webauthnResponse,
+  });
+  if (summary.signerIdentityId !== invite.signerIdentityId) throw new Error("WEBAUTHN_CREDENTIAL_OWNER_MISMATCH");
+  const cred = listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId).find(
+    (c) => c.credential_id === summary.credentialId
+  );
+  if (!cred) throw new Error("WEBAUTHN_CREDENTIAL_OWNER_MISMATCH");
+
+  const publicKey = new Uint8Array(Buffer.from(opts.mldsa65PublicKeyB64, "base64"));
+  if (publicKey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) throw new Error("PQ_PUBLIC_KEY_INVALID");
+  const signature = new Uint8Array(Buffer.from(opts.mldsa65SignatureB64, "base64"));
+  const challengeBytes = new Uint8Array(Buffer.from(summary.challenge, "base64url"));
+  if (!verifyMlDsa65(signature, challengeBytes, publicKey, PQ_CONTEXTS.PQ_ENROLL)) {
+    throw new Error("PQ_ENROLL_SIGNATURE_INVALID");
+  }
+
+  const fingerprint = signerKeyFingerprint(new Uint8Array(cred.public_key), publicKey);
+  const contract = deps.db
+    .query("SELECT tenant_id FROM contracts WHERE id = ?1")
+    .get(invite.contractId) as { tenant_id: string };
+  deps.db.transaction(() => {
+    const res = deps.db
+      .query(
+        "UPDATE webauthn_credentials SET mldsa65_public_key = ?1 WHERE id = ?2 AND revoked_at IS NULL AND mldsa65_public_key IS NULL"
+      )
+      .run(publicKey, cred.id);
+    if (res.changes !== 1) throw new Error("PQ_KEY_ALREADY_ENROLLED");
+    appendAuditEvent(deps.db, {
+      tenantId: contract.tenant_id,
+      actorId: invite.signerIdentityId,
+      actorRole: "external_signer",
+      authMethod: "webauthn_passkey",
+      eventType: "SIGNER_PQ_KEY_ENROLLED",
+      objectType: "contract_signer",
+      objectId: invite.contractSignerId,
+      metadata: { credentialId: summary.credentialId, signerKeyFingerprint: fingerprint },
+    });
+  })();
+  return { signerKeyFingerprint: fingerprint };
 }
 
 export interface SigningIntentParty {
