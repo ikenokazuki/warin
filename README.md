@@ -51,7 +51,7 @@ GitHub Container Registry (GHCR) から配布済みイメージを取得でき�
 
 ```bash
 # 配布イメージを取得（バージョン指定推奨）
-podman pull ghcr.io/ikenokazuki/warin:v0.3.1
+podman pull ghcr.io/ikenokazuki/warin:v0.4.0
 # または最新安定版:
 podman pull ghcr.io/ikenokazuki/warin:latest
 
@@ -80,14 +80,18 @@ podman run -d --name warin \
   -v "$HOME/contract-data:/data:Z" \
   -e EXPECTED_ORIGIN=https://contract.example.jp \
   -e RP_ID=contract.example.jp \
-  ghcr.io/ikenokazuki/warin:v0.3.1
+  ghcr.io/ikenokazuki/warin:v0.4.0
 ```
 
 > **補足**: コンテナは UID/GID 10001 の 1 プロセスで動き、capability を持ちません。データディレクトリは `scripts/podman-init-data.sh` が UID 10001 の持ち物にします。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
 
 > **初期設定**: 起動後の画面で行う初期設定（組織と最初の管理者の登録）には、サーバーの起動ログに出る使い捨てのトークンが要ります（「setup token」の行。例: `podman logs warin`、Quadlet で動かしているときは `journalctl --user -u japanese-contract`）。トークンはメモリにだけあり、起動のたびに変わります。初期設定が済んだあとの起動では出ません。
 
-### 3.4 v0.2.x からの更新
+### 3.4 v0.3.x からの更新
+
+イメージを新しい版に入れ替えて起動し直すだけです。起動時に DB へ Bitcoin への記録の表が足されます（機能は無効のままで、外への通信は増えません）。
+
+### 3.5 v0.2.x からの更新
 
 v0.3.0 は DB と証拠パッケージの形式が変わり、旧版の DB は引き継げません（起動時に断ります）。進行中の契約を締結か取り消しで終え、旧版のデータディレクトリとイメージを残したうえで、新しいデータディレクトリで起動し直してください。signing-kek の secret は不要になります。手順は [docs/OPERATIONS.md](docs/OPERATIONS.md) を参照してください。旧版の証拠パッケージは旧版のタグの検証プログラムで検証します。
 

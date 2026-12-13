@@ -3,11 +3,11 @@
   "specVersion": "1.5",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-13T11:57:36.657Z",
+    "timestamp": "2026-12-13T18:56:08.352Z",
     "component": {
       "type": "application",
       "name": "warin",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "licenses": [
         {
           "license": {

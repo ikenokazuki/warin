@@ -10,7 +10,7 @@ Key runtime and library notices (Step 0 PoC baseline):
 - React / React DOM (MIT)
 - React Router (MIT)
 - @simplewebauthn/server / @simplewebauthn/browser (MIT)
-- @noble/post-quantum (MIT)
+- @noble/post-quantum / @noble/hashes (MIT)
 - pdf-lib / @pdf-lib/fontkit (MIT)
 - pdfjs-dist (Apache-2.0)
 - cborg (Apache-2.0)
