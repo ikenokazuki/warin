@@ -604,10 +604,13 @@ export function SignerAuthenticatePage() {
   const [intent, setIntent] = useState<SigningIntentChallenge | null>(null);
   const [pendingIntentId, setPendingIntentId] = useState<string | null>(info.pendingIntentId);
   const [err, setErr] = useState("");
+  // Not an error: the consent is recorded and the signer only waits for the previous signer.
+  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
 
   const handleRegisterPasskey = async () => {
     setErr("");
+    setNote("");
     setBusy(true);
     try {
       const regOpts = await apiFetch<{
@@ -634,6 +637,7 @@ export function SignerAuthenticatePage() {
 
   const handlePrepareIntent = async () => {
     setErr("");
+    setNote("");
     setBusy(true);
     try {
       setIntent(await apiFetch<SigningIntentChallenge>(`/sign/${token}/intent`, { method: "POST" }));
@@ -654,16 +658,21 @@ export function SignerAuthenticatePage() {
     );
   };
 
-  const describeCompleteError = (e2: unknown) => {
+  const showCompleteError = (e2: unknown) => {
     const msg = e2 instanceof Error ? e2.message : "";
-    return msg.includes("PRIOR_SIGNER_NOT_COMPLETED")
-      ? "パスキーによる同意は記録しました。前の署名者の締結がまだのため、まだ締結できません。前の署名者の締結が済んだら、同じリンクを開いて「締結を完了する」を押してください。"
-      : `パスキーによる同意は記録しました。締結の処理が完了しなかったため、「締結を完了する」をもう一度押してください。（${msg || "署名処理に失敗しました"}）`;
+    if (msg.includes("PRIOR_SIGNER_NOT_COMPLETED")) {
+      setNote(
+        "パスキーによる同意は記録しました。前の署名者の締結がまだのため、まだ締結できません。前の署名者の締結が済んだら、同じリンクを開いて「締結を完了する」を押してください。"
+      );
+    } else {
+      setErr(`パスキーによる同意は記録しました。締結の処理が完了しなかったため、「締結を完了する」をもう一度押してください。（${msg || "署名処理に失敗しました"}）`);
+    }
   };
 
   const handleSignWithPasskey = async () => {
     if (!intent) return;
     setErr("");
+    setNote("");
     setBusy(true);
     let confirmed = false;
     try {
@@ -683,7 +692,7 @@ export function SignerAuthenticatePage() {
       if (confirmed) {
         // The consent stands; only the signing step is left, and it can be retried with the same intent.
         setPendingIntentId(intent.intentId);
-        setErr(describeCompleteError(e2));
+        showCompleteError(e2);
       } else {
         // A used or expired challenge cannot be retried; prepare a fresh intent.
         setErr(e2 instanceof Error ? e2.message : "署名処理に失敗しました");
@@ -696,11 +705,12 @@ export function SignerAuthenticatePage() {
   const handleResume = async () => {
     if (!pendingIntentId) return;
     setErr("");
+    setNote("");
     setBusy(true);
     try {
       await completeSigning(pendingIntentId);
     } catch (e2) {
-      setErr(describeCompleteError(e2));
+      showCompleteError(e2);
     } finally {
       setBusy(false);
     }
@@ -716,6 +726,7 @@ export function SignerAuthenticatePage() {
         <p className="mono">署名対象文書 SHA-256: {info.documentSha256}</p>
 
         {err && <div className="notice notice-error">{err}</div>}
+        {note && <div className="notice">{note}</div>}
 
         {pendingIntentId && (
           <div>
