@@ -2,6 +2,8 @@ import { createApp } from "./api/app.ts";
 import { loadAppConfig } from "./config/env.ts";
 import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { openDatabase } from "./db/database.ts";
+import { startBitcoinAnchorJob } from "./evidence/bitcoin/job.ts";
+import { DEFAULT_BITCOIN_NETWORK } from "./evidence/bitcoin/network.ts";
 import { issueSetupToken } from "./auth/setup-token.ts";
 import { EncryptedBlobStore } from "./storage/encrypted-blob-store.ts";
 
@@ -19,6 +21,9 @@ async function main(): Promise<void> {
     dataMwk32,
     ...(setupToken ? { setupToken } : {}),
   });
+
+  // Does nothing (no traffic) until an administrator turns Bitcoin anchoring on.
+  const bitcoinJob = startBitcoinAnchorJob({ db, network: DEFAULT_BITCOIN_NETWORK });
 
   const server = Bun.serve({
     hostname: config.host,
@@ -38,6 +43,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     server.stop(true);
+    bitcoinJob.stop();
     db.close();
     dataMwk32.fill(0);
     process.exit(0);
