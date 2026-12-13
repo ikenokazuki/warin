@@ -212,8 +212,8 @@ export function AdminSettingsPage() {
       <div className="card">
         <h3>Bitcoin への記録（OpenTimestamps）</h3>
         <p>
-          締結が完了した証拠パッケージ（ZIP）のハッシュを Bitcoin のブロックチェーンに記録する任意の機能です。
-          記録した時点でその ZIP があったことを、このシステムに頼らず誰でも確かめられるようになります。
+          {"締結が完了した証拠パッケージ（ZIP）のハッシュを Bitcoin のブロックチェーンに記録する任意の機能です。" +
+            "記録した時点でその ZIP があったことを、このシステムに頼らず誰でも確かめられるようになります。"}
         </p>
         <p>現在の状態: <strong>{data.bitcoin.enabled ? "有効" : "無効"}</strong></p>
         <p>有効にする前に次の点を確認してください。</p>
@@ -353,9 +353,14 @@ export function VerifyPage() {
         <input value={signerFingerprints} onChange={(e) => setSignerFingerprints(e.target.value)} />
         <label>Bitcoin への記録の証明（evidence-contract-….zip.ots、任意）</label>
         <input type="file" accept=".ots" onChange={(e) => setOtsFile(e.target.files?.[0] ?? null)} />
-        <label>
-          <input type="checkbox" checked={bitcoinLookup} onChange={(e) => setBitcoinLookup(e.target.checked)} /> Bitcoin
-          のブロックを取りに行って照合する（このサーバーが mempool.space と Blockstream に問い合わせます）
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            type="checkbox"
+            style={{ width: "auto", margin: 0 }}
+            checked={bitcoinLookup}
+            onChange={(e) => setBitcoinLookup(e.target.checked)}
+          />
+          Bitcoin のブロックを取りに行って照合する（このサーバーが mempool.space と Blockstream に問い合わせます）
         </label>
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>

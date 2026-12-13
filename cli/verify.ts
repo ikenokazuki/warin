@@ -147,7 +147,10 @@ async function main(): Promise<void> {
     console.log(`- Anchor:       ${report.checks.externalAnchor.status} (${report.checks.externalAnchor.detail})`);
     const btc = report.checks.bitcoinAnchor;
     console.log(`- Bitcoin:      ${btc.status} (${btc.detail})`);
-    if (args.otsPath && btc.detail !== "NOT_PROVIDED") {
+    // A proof for another ZIP (or an unreadable one) says nothing about this ZIP: no block, values or steps.
+    const aboutThisZip = btc.detail !== "ZIP_SHA256_MISMATCH" && !btc.detail.startsWith("OTS_");
+    for (const n of btc.notes) console.log(`    Note: ${n}`);
+    if (args.otsPath && btc.detail !== "NOT_PROVIDED" && aboutThisZip) {
       if (btc.matched) {
         console.log(
           `    Block #${btc.matched.height} at ${btc.matched.blockTime} (checked with ${btc.checkedWith.join(", ")})`
@@ -157,7 +160,6 @@ async function main(): Promise<void> {
       }
       for (const l of [...btc.links.block, ...btc.links.tx]) console.log(`    ${l.name}: ${l.url}`);
       if (btc.transaction) console.log(`    Value in the transaction (OP_RETURN): ${btc.transaction.opReturnHex}`);
-      for (const n of btc.notes) console.log(`    Note: ${n}`);
       const height = btc.matched?.height ?? btc.lowestHeight;
       console.log("    To check it yourself:");
       console.log(`      ots verify -f ${args.packagePath} ${args.otsPath}   (official OpenTimestamps client; needs your own Bitcoin node)`);
