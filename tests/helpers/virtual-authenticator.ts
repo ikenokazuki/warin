@@ -38,9 +38,20 @@ export class TestVirtualAuthenticator {
   private y!: Uint8Array;
   public readonly credentialId: Uint8Array;
   public counter = 0;
+  private readonly prfSecret: Uint8Array;
 
   constructor() {
     this.credentialId = new Uint8Array(crypto.randomBytes(32));
+    this.prfSecret = new Uint8Array(crypto.randomBytes(32));
+  }
+
+  /** WebAuthn PRF (hmac-secret) as an authenticator computes it for one credential. */
+  prf(salt: Uint8Array): Uint8Array {
+    const evalSalt = crypto
+      .createHash("sha256")
+      .update(Buffer.concat([Buffer.from("WebAuthn PRF", "utf8"), Buffer.from([0]), Buffer.from(salt)]))
+      .digest();
+    return new Uint8Array(crypto.createHmac("sha256", this.prfSecret).update(evalSalt).digest());
   }
 
   async init(): Promise<void> {
