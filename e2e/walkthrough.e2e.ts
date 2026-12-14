@@ -88,6 +88,14 @@ test.describe.serial("通し試験", () => {
         await check("初期設定: 違うトークンでは初期化できない", true);
         await fill(owner, "初期設定のトークン", setupToken ?? "");
         await click(owner, "組織・暗号基盤を初期化する");
+        await waitText(owner, "WebAuthnパスキーを登録する");
+        // The setup session is lost before the first passkey (another browser, cleared cookies, 30 minutes idle).
+        await owner.context().clearCookies();
+        await owner.goto("/setup", { waitUntil: "networkidle" });
+        await fill(owner, "初期設定のトークン", setupToken ?? "");
+        await click(owner, "続ける");
+        await waitText(owner, "WebAuthnパスキーを登録する");
+        await check("初期設定: パスキーの登録前にセッションを失っても、トークンで再開できる", true);
         await click(owner, "WebAuthnパスキーを登録する");
         await waitText(owner, "セットアップが完了しました");
         await check("初期設定: 管理者のパスキーを登録して完了", true);
