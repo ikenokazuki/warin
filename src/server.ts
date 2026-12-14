@@ -4,7 +4,7 @@ import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { openDatabase } from "./db/database.ts";
 import { startBitcoinAnchorJob } from "./evidence/bitcoin/job.ts";
 import { DEFAULT_BITCOIN_NETWORK } from "./evidence/bitcoin/network.ts";
-import { issueSetupToken } from "./auth/setup-token.ts";
+import { issueSetupToken, setupStage } from "./auth/setup-token.ts";
 import { EncryptedBlobStore } from "./storage/encrypted-blob-store.ts";
 
 async function main(): Promise<void> {
@@ -35,7 +35,11 @@ async function main(): Promise<void> {
     `[app-server] listening on http://${config.host}:${server.port} (origin=${config.expectedOrigin}, rpId=${config.rpId})`
   );
   if (setupToken) {
-    console.error(`[app-server] setup token (初期設定のトークン、起動ごとに変わる): ${setupToken}`);
+    const purpose =
+      setupStage(db) === "resume"
+        ? "初期設定の続きのトークン。管理者のパスキーが未登録のため、初期設定の画面でこのトークンを入れると再開できる"
+        : "初期設定のトークン";
+    console.error(`[app-server] setup token (${purpose}、起動ごとに変わる): ${setupToken}`);
   }
 
   let shuttingDown = false;
