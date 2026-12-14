@@ -27,6 +27,7 @@ export const AUDIT_EVENT_TYPES = [
   "CONTRACT_SUPERSEDED",
   // System / security / operations events
   "TENANT_INITIALIZED",
+  "SETUP_RESUMED",
   "USER_LOGIN",
   "USER_LOGOUT",
   "AUTH_FAILED",

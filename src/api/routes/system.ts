@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { setCookie } from "hono/cookie";
 import { unzipSync } from "fflate";
 import { z } from "zod";
@@ -9,7 +9,7 @@ import {
 } from "../../backup/backup-service.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { initializeTenantAndOwner } from "../../contracts/workflow.ts";
-import { setupTokenMatches } from "../../auth/setup-token.ts";
+import { setupStage, setupTokenMatches } from "../../auth/setup-token.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import {
   buildSaltedCoreCommitment,
@@ -36,6 +36,10 @@ const InitializeSchema = z.object({
   setupToken: z.string().max(256).optional(),
 });
 
+const ResumeSchema = z.object({
+  setupToken: z.string().max(256),
+});
+
 const TimestampSettingSchema = z.object({
   enabled: z.boolean(),
   consented: z.boolean(),
@@ -51,6 +55,19 @@ const BitcoinAnchorSettingSchema = z.object({
 
 export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
   const r = new Hono<HonoAppEnv>();
+
+  /** The owner's session for finishing setup (registering the first passkey), set as the session cookie. */
+  const issueSetupSession = (c: Context<HonoAppEnv>, userId: string, tenantId: string) => {
+    const issued = createSession(services.db, { userId, tenantId, authMethod: "setup_bootstrap" });
+    setCookie(c, SESSION_COOKIE_NAME, issued.rawToken, {
+      httpOnly: true,
+      secure: services.config.secureCookies,
+      sameSite: "Lax",
+      path: "/",
+      maxAge: Math.floor(APP_PROTOCOL_CONSTANTS.SESSION_MAX_TTL_MS / 1000),
+    });
+    return issued;
+  };
 
   r.get("/health", (c) => {
     const dbCheck = services.db.query("SELECT 1 AS ok").get() as { ok: number } | null;
@@ -84,6 +101,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     return c.json({
       initialized: tenant !== null,
       ownerPasskeyRegistered: ownerHasCred,
+      setupResumable: setupStage(services.db) === "resume",
       httpsExpected: services.config.expectedOrigin.startsWith("https://"),
       expectedOrigin: services.config.expectedOrigin,
       rpId: services.config.rpId,
@@ -117,19 +135,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       }
     );
 
-    const issued = createSession(services.db, {
-      userId: ownerUserId,
-      tenantId,
-      authMethod: "setup_bootstrap",
-    });
-
-    setCookie(c, SESSION_COOKIE_NAME, issued.rawToken, {
-      httpOnly: true,
-      secure: services.config.secureCookies,
-      sameSite: "Lax",
-      path: "/",
-      maxAge: Math.floor(APP_PROTOCOL_CONSTANTS.SESSION_MAX_TTL_MS / 1000),
-    });
+    const issued = issueSetupSession(c, ownerUserId, tenantId);
 
     return c.json(
       {
@@ -141,6 +147,40 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       },
       201
     );
+  });
+
+  // Setup was finished but the setup session was lost before the first passkey: the startup token brings it back.
+  // No rate limit, as for /setup/initialize: the token is 32 random bytes.
+  r.post("/setup/resume", async (c) => {
+    const body = ResumeSchema.parse(await c.req.json());
+    if (!setupTokenMatches(body.setupToken, services.setupToken)) {
+      throw new HttpError(403, "SETUP_TOKEN_INVALID", "初期設定のトークンが違います。サーバーの起動ログに出ているトークンを入力してください。");
+    }
+    const stage = setupStage(services.db);
+    if (stage === "initialize") {
+      throw new HttpError(409, "SETUP_NOT_STARTED", "まだ初期設定が行われていません。初期設定から始めてください。");
+    }
+    if (stage === null) {
+      throw new HttpError(409, "SETUP_ALREADY_COMPLETED", "管理者のパスキーが登録済みのため、初期設定の再開はできません。パスキーでログインしてください。");
+    }
+    const owner = services.db
+      .query(
+        "SELECT u.id, u.tenant_id FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.role = 'owner' ORDER BY u.created_at LIMIT 1"
+      )
+      .get() as { id: string; tenant_id: string } | null;
+    if (!owner) throw new HttpError(409, "SETUP_NOT_STARTED", "初期管理者が見つかりません。");
+
+    const issued = issueSetupSession(c, owner.id, owner.tenant_id);
+    appendAuditEvent(services.db, {
+      tenantId: owner.tenant_id,
+      actorId: owner.id,
+      actorRole: "owner",
+      authMethod: "setup_token",
+      eventType: "SETUP_RESUMED",
+      objectType: "session",
+      objectId: issued.session.id,
+    });
+    return c.json({ tenantId: owner.tenant_id, ownerUserId: owner.id, csrfToken: issued.session.csrfSecret });
   });
 
   r.get("/settings", (c) => {
