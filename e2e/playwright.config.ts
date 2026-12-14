@@ -19,6 +19,8 @@ export default defineConfig({
   use: {
     baseURL: BASE_URL,
     headless: true,
+    // A missing element fails within half a minute instead of at the end of the test's 10 minutes.
+    actionTimeout: 30_000,
     viewport: { width: 1280, height: 900 },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",

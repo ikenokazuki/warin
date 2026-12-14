@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,14 +11,12 @@ export const NAME = process.env.E2E_CONTAINER_NAME ?? "warin-e2e";
 export const PORT = Number(process.env.E2E_PORT ?? 3093);
 export const BASE_URL = `http://localhost:${PORT}`;
 const VOLUME = `${NAME}-data`;
-const KEY_DIR = join(tmpdir(), `${NAME}-key`);
-const KEY_FILE = join(KEY_DIR, "data-mwk");
 const BUN = "/usr/local/bin/bun";
 
 function run(args: string[], allowFail = false): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync(CLI, args, { encoding: "utf8" });
+  const r = spawnSync(CLI, args, { encoding: "utf8", timeout: 120_000 });
   const out = { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-  if (!allowFail && out.status !== 0) {
+  if (!allowFail && (r.error || out.status !== 0)) {
     throw new Error(`${CLI} ${args[0]} failed (${out.status}): ${out.stderr.trim() || r.error?.message}`);
   }
   return out;
@@ -40,17 +38,21 @@ async function waitHealthy(timeoutMs = 30_000): Promise<void> {
 export function stopAndRemoveContainer(): void {
   run(["rm", "-f", NAME], true);
   run(["volume", "rm", "-f", VOLUME], true);
-  rmSync(KEY_DIR, { recursive: true, force: true });
+  // The key directory is per run: global setup and teardown share it through the environment.
+  if (process.env.E2E_KEY_DIR) rmSync(process.env.E2E_KEY_DIR, { recursive: true, force: true });
+  delete process.env.E2E_KEY_DIR;
 }
 
 export async function startContainer(): Promise<void> {
   stopAndRemoveContainer();
   run(["volume", "create", VOLUME]);
   // The image has no /data: let the app's UID own the fresh volume.
-  run(["run", "--rm", "--user", "0:0", "-v", `${VOLUME}:/data`, "--entrypoint", BUN, IMAGE,
+  run(["run", "--rm", "--network", "none", "--user", "0:0", "-v", `${VOLUME}:/data`, "--entrypoint", BUN, IMAGE,
     "-e", 'require("node:fs").chownSync("/data", 10001, 10001)']);
-  mkdirSync(KEY_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(KEY_FILE, randomBytes(32).toString("hex"), { mode: 0o444 });
+  const keyDir = mkdtempSync(join(tmpdir(), `${NAME}-key-`));
+  process.env.E2E_KEY_DIR = keyDir;
+  const keyFile = join(keyDir, "data-mwk");
+  writeFileSync(keyFile, randomBytes(32).toString("hex"), { mode: 0o444 });
   run([
     "run", "-d", "--name", NAME,
     "-p", `127.0.0.1:${PORT}:3000`,
@@ -60,7 +62,7 @@ export async function startContainer(): Promise<void> {
     // No name resolution: nothing in the run may reach a calendar, an explorer or a TSA.
     "--dns", "127.0.0.1",
     "-v", `${VOLUME}:/data`,
-    "-v", `${KEY_FILE}:/run/secrets/data-mwk:ro`,
+    "-v", `${keyFile}:/run/secrets/data-mwk:ro`,
     "-e", `EXPECTED_ORIGIN=${BASE_URL}`,
     "-e", "RP_ID=localhost",
     IMAGE,
@@ -77,7 +79,7 @@ export function containerLogs(): string {
 export async function runSqlWhileStopped(sql: string, params: unknown[]): Promise<number> {
   run(["stop", NAME]);
   const r = run([
-    "run", "--rm", "--user", "10001:10001", "-v", `${VOLUME}:/data`, "--entrypoint", BUN, IMAGE,
+    "run", "--rm", "--network", "none", "--user", "10001:10001", "-v", `${VOLUME}:/data`, "--entrypoint", BUN, IMAGE,
     "-e",
     'const { Database } = require("bun:sqlite"); const db = new Database(process.argv[1]); const r = db.query(process.argv[2]).run(...JSON.parse(process.argv[3])); console.log(r.changes); db.close();',
     "/data/db/app.sqlite", sql, JSON.stringify(params),
