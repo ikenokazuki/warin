@@ -191,7 +191,7 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 - 法的スコープと要件対照表: [docs/LEGAL_SCOPE.md](docs/LEGAL_SCOPE.md)
 - 電子契約の締結等に関する説明書（導入組織が名前・設定を書き入れて、裁判所・取引先などに仕組みを説明するひな形）: [docs/CONTRACT_EXPLANATION_TEMPLATE.md](docs/CONTRACT_EXPLANATION_TEMPLATE.md)
 - ロードマップ: [ROADMAP.md](ROADMAP.md)
-- 実装完了報告・技術評価: [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) / [docs/IMPLEMENTATION_REVIEW.md](docs/IMPLEMENTATION_REVIEW.md)
+- v0.1.0 時点の実装完了報告・技術評価（履歴。2 つの UID の分離・PAdES 署名・運営者の鍵は v0.3.0 で撤去）: [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) / [docs/IMPLEMENTATION_REVIEW.md](docs/IMPLEMENTATION_REVIEW.md)
 
 ### 設計判断記録 (ADR)
 - [ADR-0001: Distroless 単一コンテナと 2 UID/GID プロセス分離](docs/decisions/ADR-0001-container-distroless-and-two-uid-isolation.md)（v0.3.0 で撤去・履歴）

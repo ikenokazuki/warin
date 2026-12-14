@@ -2,7 +2,7 @@
 
 > v0.3.0 で撤去した（運営者の鍵・署名専用プロセスを外したため、UDS と Worker のジャーナルも無くなった）。現在の仕組みは [docs/ARCHITECTURE.md](../ARCHITECTURE.md)。以下は履歴として残す。
 
-- ステータス: Accepted（Step 0 PoC-6 で実証済み）
+- ステータス: 撤去（v0.3.0）。採用時は Accepted（Step 0 PoC-6 で実証済み）
 - 日付: 2026-12-12
 
 ## コンテキスト
