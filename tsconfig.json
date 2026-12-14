@@ -18,5 +18,5 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "web/**/*.ts", "web/**/*.tsx", "cli/**/*.ts", "poc/**/*.ts", "poc/**/*.tsx", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "web/**/*.ts", "web/**/*.tsx", "cli/**/*.ts", "poc/**/*.ts", "poc/**/*.tsx", "tests/**/*.ts", "e2e/**/*.ts"]
 }
