@@ -351,25 +351,40 @@ test.describe.serial("通し試験", () => {
 
       await test.step("Bitcoin（管理画面）", async () => {
         // Saving the setting needs a recent re-authentication.
-        // /auth/* allows 30 requests a minute: if the run has used them up, wait and log in again.
+        // /auth/* allows 30 requests in any 60 seconds. If the run has used them up, the 429 can come from the
+        // /login loader's /auth/me (an error page instead of the button) or from the login itself: wait out the window.
         for (let attempt = 1; ; attempt++) {
           await owner.goto("/login", { waitUntil: "networkidle" });
-          await click(owner, "WebAuthnパスキーでログイン");
-          const outcome = await (
+          let outcome = await (
             await owner.waitForFunction(
               () =>
-                location.pathname !== "/login"
-                  ? "in"
-                  : document.body?.innerText.includes("RATE_LIMIT_EXCEEDED")
-                    ? "limited"
+                document.body?.innerText.includes("RATE_LIMIT_EXCEEDED")
+                  ? "limited"
+                  : [...document.querySelectorAll("button")].some((b) => b.textContent?.includes("WebAuthnパスキーでログイン"))
+                    ? "ready"
                     : false,
               undefined,
               { timeout: 30_000, polling: 250 }
             )
           ).jsonValue();
+          if (outcome === "ready") {
+            await click(owner, "WebAuthnパスキーでログイン");
+            outcome = await (
+              await owner.waitForFunction(
+                () =>
+                  location.pathname !== "/login"
+                    ? "in"
+                    : document.body?.innerText.includes("RATE_LIMIT_EXCEEDED")
+                      ? "limited"
+                      : false,
+                undefined,
+                { timeout: 30_000, polling: 250 }
+              )
+            ).jsonValue();
+          }
           if (outcome === "in") break;
-          if (attempt === 3) throw new Error("ログインし直し: 3 回とも RATE_LIMIT_EXCEEDED");
-          await owner.waitForTimeout(20_000);
+          if (attempt === 2) throw new Error("ログインし直し: 1 分待っても RATE_LIMIT_EXCEEDED");
+          await owner.waitForTimeout(61_000);
         }
         await forgetCsrf(owner);
         await owner.goto("/admin/settings", { waitUntil: "networkidle" });
