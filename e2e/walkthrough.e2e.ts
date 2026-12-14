@@ -91,7 +91,17 @@ test.describe.serial("通し試験", () => {
         await waitText(owner, "WebAuthnパスキーを登録する");
         // The setup session is lost before the first passkey (another browser, cleared cookies, 30 minutes idle).
         await owner.context().clearCookies();
-        await owner.goto("/setup", { waitUntil: "networkidle" });
+        const landing: string[] = [];
+        for (const path of ["/login", "/"]) {
+          await owner.goto(path, { waitUntil: "networkidle" });
+          await waitPath(owner, { endsWith: "/setup" }, 10_000).catch(() => undefined);
+          landing.push(`${path} → ${new URL(owner.url()).pathname}`);
+        }
+        await check(
+          "初期設定: パスキーの登録前にセッションを失うと、トップとログインの画面から初期設定の画面へ案内される",
+          landing.every((l) => l.endsWith("→ /setup")),
+          landing.join(", ")
+        );
         await fill(owner, "初期設定のトークン", setupToken ?? "");
         await click(owner, "続ける");
         await waitText(owner, "WebAuthnパスキーを登録する");
