@@ -214,9 +214,12 @@ export interface VerifyReport {
 export async function verifyOnPage(page: Page, { zipSha = "", fps = "" }: { zipSha?: string; fps?: string }): Promise<VerifyReport> {
   await fill(page, "完了通知の ZIP の SHA-256", zipSha);
   await fill(page, "署名者の鍵の指紋", fps);
+  // /verify/* allows 10 requests a minute; one run of the walkthrough makes 7.
   const respP = page.waitForResponse((r) => r.url().endsWith("/api/v1/verify/package"), { timeout: 30_000 });
   await click(page, "検証を実行");
-  const report = (await (await respP).json()) as VerifyReport;
+  const resp = await respP;
+  expect(resp.status(), "検証の API").toBe(200);
+  const report = (await resp.json()) as VerifyReport;
   await page.waitForFunction(
     (st) => document.querySelector("pre.mono")?.textContent?.includes(`"overallStatus": "${st}"`) ?? false,
     report.overallStatus,

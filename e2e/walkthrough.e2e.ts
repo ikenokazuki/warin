@@ -341,9 +341,26 @@ test.describe.serial("通し試験", () => {
 
       await test.step("Bitcoin（管理画面）", async () => {
         // Saving the setting needs a recent re-authentication.
-        await owner.goto("/login", { waitUntil: "networkidle" });
-        await click(owner, "WebAuthnパスキーでログイン");
-        await waitPath(owner, { not: "/login" }, 30_000);
+        // /auth/* allows 30 requests a minute: if the run has used them up, wait and log in again.
+        for (let attempt = 1; ; attempt++) {
+          await owner.goto("/login", { waitUntil: "networkidle" });
+          await click(owner, "WebAuthnパスキーでログイン");
+          const outcome = await (
+            await owner.waitForFunction(
+              () =>
+                location.pathname !== "/login"
+                  ? "in"
+                  : document.body?.innerText.includes("RATE_LIMIT_EXCEEDED")
+                    ? "limited"
+                    : false,
+              undefined,
+              { timeout: 30_000, polling: 250 }
+            )
+          ).jsonValue();
+          if (outcome === "in") break;
+          if (attempt === 3) throw new Error("ログインし直し: 3 回とも RATE_LIMIT_EXCEEDED");
+          await owner.waitForTimeout(20_000);
+        }
         await forgetCsrf(owner);
         await owner.goto("/admin/settings", { waitUntil: "networkidle" });
         const card = owner.locator(".card").filter({ has: owner.getByRole("heading", { name: "Bitcoin への記録（OpenTimestamps）" }) });
@@ -361,17 +378,26 @@ test.describe.serial("通し試験", () => {
           items.join(" / ")
         );
         // No contract is sealed while it is on, so nothing is queued for the calendars.
+        // Always turn it off again; a failure to enable stays the error the run reports.
+        let enableError: unknown;
         try {
           await click(owner, "同意して有効にする");
           await waitText(owner, "Bitcoin への記録を有効にしました");
           await expect(card).toContainText("現在の状態: 有効");
           await check("Bitcoin（管理画面）: 同意して有効にすると「有効」になる", true);
-        } finally {
+        } catch (e) {
+          enableError = e;
+        }
+        try {
           await click(owner, "無効にする");
           await waitText(owner, "Bitcoin への記録を無効にしました");
           await expect(card).toContainText("現在の状態: 無効");
           await check("Bitcoin（管理画面）: 無効にすると「無効」に戻る", true);
+        } catch (e) {
+          if (enableError === undefined) throw e;
+          await check("Bitcoin（管理画面）: 無効にすると「無効」に戻る", false, e instanceof Error ? e.message : String(e));
         }
+        if (enableError !== undefined) throw enableError;
       });
 
       await test.step("12. favicon とログアウト", async () => {
