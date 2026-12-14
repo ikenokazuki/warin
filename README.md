@@ -151,6 +151,7 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
   - **Takumi Guard (`flatt-security/setup-takumi-guard-npm@v1`)**: `https://npm.flatt.tech/` レジストリプロキシ経由で既知の悪性パッケージをブロックし、`--ignore-scripts` と併用してインストール時スクリプト実行を遮断します。
   - **`npm audit --audit-level=high`**: High / Critical 以上の既知脆弱性を検出した場合はビルドを停止します。
   - **ライセンス検査・型チェック・Web ビルド・全自動テスト・Containerfile ビルド検証**: `check:licenses`, `typecheck`, `build:web`, `bun test`, `Containerfile` ビルドを実行します。
+  - **画面の通し試験**: ビルドしたコンテナを起動し、Playwright で初期設定から署名・締結・検証画面・管理画面までを実際のブラウザで操作します（試験のコンテナは名前の解決ができない状態で起動し、外へ通信しません）。
 - **CD ([.github/workflows/cd.yml](.github/workflows/cd.yml))**: `pre-production` / `production` ブランチまたは SemVer タグ（`v*.*.*`）の push 時に `Takumi Guard` + `npm audit` ゲートを通過した上で `ghcr.io/ikenokazuki/warin` へコンテナイメージを自動公開し、タグ push 時は CycloneDX SBOM（[docs/sbom.cdx.json](docs/sbom.cdx.json)）添付の GitHub Release を作成します。
 
 ---

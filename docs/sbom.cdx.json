@@ -3,7 +3,7 @@
   "specVersion": "1.5",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-13T18:56:08.352Z",
+    "timestamp": "2026-12-14T07:16:13.102Z",
     "component": {
       "type": "application",
       "name": "warin",
@@ -384,6 +384,19 @@
     },
     {
       "type": "library",
+      "name": "@playwright/test",
+      "version": "1.66.0",
+      "purl": "pkg:npm/%40playwright/test@1.66.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "@remix-run/route-pattern",
       "version": "0.22.1",
       "purl": "pkg:npm/%40remix-run/route-pattern@0.22.1",
@@ -651,6 +664,32 @@
         {
           "license": {
             "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "playwright",
+      "version": "1.66.0",
+      "purl": "pkg:npm/playwright@1.66.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "playwright-core",
+      "version": "1.66.0",
+      "purl": "pkg:npm/playwright-core@1.66.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
           }
         }
       ]

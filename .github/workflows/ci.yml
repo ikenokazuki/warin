@@ -111,3 +111,59 @@ jobs:
           tags: warin:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  browser-e2e:
+    name: Browser Walkthrough (Playwright, built container)
+    needs: test-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Takumi Guard (Malicious Package Proxy)
+        uses: flatt-security/setup-takumi-guard-npm@v1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies safely via Takumi Guard
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Reads the layer cache that container-verify writes; does not write it.
+      - name: Build Containerfile into the local image store
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Containerfile
+          push: false
+          load: true
+          tags: warin:e2e
+          cache-from: type=gha
+
+      # Uses the runner's Chrome; Playwright does not download a browser.
+      - name: Run the browser walkthrough (the test container has no DNS)
+        run: bun run test:e2e
+        env:
+          E2E_CONTAINER_CLI: docker
+          E2E_IMAGE: warin:e2e
+
+      - name: Upload traces, screenshots and the container log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-e2e-results
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
