@@ -22,7 +22,7 @@ v0.3.0 は DB のスキーマと証拠パッケージの形式（`jp-contract-ev
 2. コンテナを止め、旧版のデータディレクトリと旧版のイメージを残しておく（旧版の証拠パッケージは、旧版のタグの検証プログラムで検証する）。
 3. 新しいデータディレクトリを `./scripts/podman-init-data.sh <新しいデータディレクトリ> <secrets ディレクトリ>` で作る（`DATA_MWK` は旧版のものを使い続けてもよい）。
 4. Podman secret `contract-signing-kek` は使わなくなるので消す（`podman secret rm contract-signing-kek`）。Quadlet などの起動設定から、signing-kek の secret、`/run/ipc` の tmpfs、`SETUID` / `SETGID` の capability を外す。
-5. 新しいイメージで起動し、初期設定から始める。初期設定には、起動ログに出る使い捨てのトークン（「setup token」の行。例: `podman logs warin`、Quadlet なら `journalctl --user -u japanese-contract`）が要る。トークンは起動のたびに変わる。管理者のパスキーを登録する前に中断したときは、起動し直してログに出る新しいトークンを初期設定の画面で入れると、パスキーの登録から再開できる（再開は監査記録に `SETUP_RESUMED` として残る）。管理者のパスキーを登録したあとの起動ではトークンは出ない。
+5. 新しいイメージで起動し、初期設定から始める。初期設定には、起動ログに出る使い捨てのトークン（「setup token」の行。例: `podman logs warin`、Quadlet なら `journalctl --user -u japanese-contract`）が要る。トークンは起動のたびに変わる。管理者のパスキーを登録する前に中断したときは、サイトを開くと初期設定の画面に案内される。ログに出ているトークン（起動し直したときは新しいトークン）を入れると、パスキーの登録から再開できる（再開は監査記録に `SETUP_RESUMED` として残る）。管理者のパスキーを登録したあとの起動ではトークンは出ない。
 
 ## 4. HTTPS・Caddy・閉域網運用
 

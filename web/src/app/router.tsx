@@ -23,10 +23,11 @@ import {
 } from "../pages/SignerPages.tsx";
 
 async function requireSessionOrRedirect() {
-  const sys = await apiFetch<{ initialized: boolean }>("/system/status");
+  const sys = await apiFetch<{ initialized: boolean; setupResumable: boolean }>("/system/status");
   if (!sys.initialized) throw redirect("/setup");
   const auth = await refreshAuthCsrf();
-  if (!auth.authenticated) throw redirect("/login");
+  // Before the first admin passkey nobody can log in: send them to resume setup with the token.
+  if (!auth.authenticated) throw redirect(sys.setupResumable ? "/setup" : "/login");
   return auth;
 }
 
@@ -44,10 +45,11 @@ export const router = createBrowserRouter([
     path: "/login",
     ErrorBoundary: RouteErrorBoundary,
     loader: async () => {
-      const sys = await apiFetch<{ initialized: boolean }>("/system/status");
+      const sys = await apiFetch<{ initialized: boolean; setupResumable: boolean }>("/system/status");
       if (!sys.initialized) throw redirect("/setup");
       // Re-login with a live session (asked for before sensitive changes) needs that session's CSRF token.
-      await refreshAuthCsrf();
+      const auth = await refreshAuthCsrf();
+      if (sys.setupResumable && !auth.authenticated) throw redirect("/setup");
       return null;
     },
     Component: LoginPage,
