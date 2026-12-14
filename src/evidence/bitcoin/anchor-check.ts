@@ -55,10 +55,16 @@ export function notProvidedAnchorCheck(): BitcoinAnchorCheck {
   };
 }
 
-/** Bitcoin heights in the proof, lowest first, at most max; [] when the proof cannot be read. */
-export function bitcoinHeightsForLookup(otsBytes: Uint8Array, max: number): number[] {
+/**
+ * Bitcoin heights in the proof, lowest first, at most max. [] when the proof cannot be read, when the ZIP's SHA-256
+ * is unknown, or when the proof is for another ZIP: explorer answers could not be used then, so nothing is asked.
+ */
+export function bitcoinHeightsForLookup(otsBytes: Uint8Array, zipSha256Hex: string | null, max: number): number[] {
+  if (zipSha256Hex === null) return [];
   try {
-    return bitcoinHeights(parseOtsFile(otsBytes)).slice(0, max);
+    const file = parseOtsFile(otsBytes);
+    if (Buffer.from(file.digest).toString("hex") !== zipSha256Hex.toLowerCase()) return [];
+    return bitcoinHeights(file).slice(0, max);
   } catch {
     return [];
   }

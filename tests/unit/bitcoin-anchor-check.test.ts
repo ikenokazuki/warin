@@ -226,9 +226,15 @@ describe("checkBitcoinAnchor", () => {
   });
 
   test("heights for lookup are the lowest first, capped, and empty for a broken proof", () => {
-    expect(bitcoinHeightsForLookup(withExtraBitcoinAttestation(979990), 1)).toEqual([979990]);
-    expect(bitcoinHeightsForLookup(complete, 3)).toEqual([979994]);
-    expect(bitcoinHeightsForLookup(complete.slice(0, 10), 3)).toEqual([]);
+    expect(bitcoinHeightsForLookup(withExtraBitcoinAttestation(979990), sha256Hex(zip), 1)).toEqual([979990]);
+    expect(bitcoinHeightsForLookup(complete, sha256Hex(zip), 3)).toEqual([979994]);
+    expect(bitcoinHeightsForLookup(complete, sha256Hex(zip).toUpperCase(), 3)).toEqual([979994]);
+    expect(bitcoinHeightsForLookup(complete.slice(0, 10), sha256Hex(zip), 3)).toEqual([]);
+  });
+
+  test("no heights for another ZIP's proof or an unknown ZIP (the answers could not be used)", () => {
+    expect(bitcoinHeightsForLookup(complete, "0".repeat(64), 3)).toEqual([]);
+    expect(bitcoinHeightsForLookup(complete, null, 3)).toEqual([]);
   });
 
   test("links refuse non-hex and negative values", () => {
