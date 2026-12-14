@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { BASE_URL, containerLogs, execInApp, runSqlWhileStopped } from "./container.ts";
 import {
   addAuthenticator, api, check, click, consoleErrors, fill, forgetCsrf, hasText, inputByLabel, makeContractPdf,
-  pageErrors, prepareContract, placeStampsAndPrepare, signFlow, verifyOnPage, waitPath, waitText, watchPage,
+  PENDING_OTS, pageErrors, pendingOtsFor, prepareContract, placeStampsAndPrepare, signFlow, verifyOnPage, waitPath, waitText, watchPage,
 } from "./helpers.ts";
 
 // A zone whose calendar date differs from UTC right now, so a UTC-based default shows up as the wrong day.
@@ -27,6 +28,7 @@ test.describe.serial("通し試験", () => {
   let c2 = { cid: "", ids: [] as string[] };
   let c4 = { cid: "", ids: [] as string[] };
   let signUrl4 = "";
+  const verifyStatuses: number[] = []; // /verify/* allows 10 requests a minute per IP
 
   test.beforeAll(async ({ browser }) => {
     pdf = await makeContractPdf();
@@ -39,6 +41,9 @@ test.describe.serial("通し試験", () => {
       return page;
     };
     owner = await open("owner", true, { timezoneId: TZ, permissions: ["clipboard-read", "clipboard-write"] });
+    owner.on("response", (r) => {
+      if (r.url().endsWith("/api/v1/verify/package")) verifyStatuses.push(r.status());
+    });
     cp = await open("counterparty", true);
     np = await open("noprf", false);
     np2 = await open("prf2", true);
@@ -290,6 +295,70 @@ test.describe.serial("通し試験", () => {
     await click(np2, "パスキーを登録する");
     await waitText(np2, "署名する内容を確認する", 30_000);
     await check("PRF なし→対応端末: 同じリンクでパスキーを登録し、同意の準備まで進める", true);
+  });
+
+  test("Bitcoin（検証画面）", async () => {
+    // Nothing here leaves the container: the lookup box stays off and the .ots files are local.
+    await owner.goto("/verify", { waitUntil: "networkidle" });
+    const lookup = owner.getByLabel(/Bitcoin のブロックを取りに行って照合する/);
+    await check("Bitcoin（検証画面）: 照合のチェックは既定で外れている", !(await lookup.isChecked({ timeout: 10_000 })));
+    await owner.locator("input[type=file]").first().setInputFiles({ name: `evidence-${cid1}.zip`, mimeType: "application/zip", buffer: zipBytes });
+    const otsInput = inputByLabel(owner, "Bitcoin への記録の証明");
+    const shown = (text: string) => waitText(owner, text, 10_000).then(() => true, () => false);
+
+    await otsInput.setInputFiles({ name: `evidence-${cid1}.zip.ots`, mimeType: "application/octet-stream", buffer: pendingOtsFor(zipSha) });
+    const rPending = await verifyOnPage(owner, { zipSha });
+    const pending = rPending.checks["bitcoinAnchor"];
+    await check(
+      "Bitcoin（検証画面）: この ZIP の「待ち」の .ots は「待ち」と表示され、ZIP の判定は変わらない",
+      pending?.detail === "PENDING_ONLY" && rPending.overallStatus === "valid" && (await shown("まだ Bitcoin のブロックに入っていない「待ち」の証明です")),
+      `${pending?.detail} / ${rPending.overallStatus}`
+    );
+
+    await otsInput.setInputFiles({ name: "other.zip.ots", mimeType: "application/octet-stream", buffer: readFileSync(PENDING_OTS) });
+    const rOther = await verifyOnPage(owner, { zipSha });
+    const other = rOther.checks["bitcoinAnchor"];
+    await check(
+      "Bitcoin（検証画面）: 別の ZIP の .ots は「別の ZIP の証明」と表示され、有効にならない",
+      other?.detail === "ZIP_SHA256_MISMATCH" && other?.status !== "valid" && (await shown("この .ots は別の ZIP の証明です")),
+      `${other?.detail} / ${other?.status}`
+    );
+    await check("回数の制限: 検証で 429 を受けていない", !verifyStatuses.includes(429), verifyStatuses.join(","));
+  });
+
+  test("Bitcoin（管理画面）", async () => {
+    // Saving the setting needs a recent re-authentication.
+    await owner.goto("/login", { waitUntil: "networkidle" });
+    await click(owner, "WebAuthnパスキーでログイン");
+    await waitPath(owner, { not: "/login" }, 30_000);
+    await forgetCsrf(owner);
+    await owner.goto("/admin/settings", { waitUntil: "networkidle" });
+    const card = owner.locator(".card").filter({ has: owner.getByRole("heading", { name: "Bitcoin への記録（OpenTimestamps）" }) });
+    const settings = (await api(owner, "GET", "/settings/bitcoin-anchor")).json;
+    const cardText = await card.innerText({ timeout: 10_000 });
+    const items = await card.locator("li").allInnerTexts();
+    const consent: string[] = settings.consentText ?? [];
+    await check(
+      "Bitcoin（管理画面）: 状態「無効」・同意の文言・送り先（calendar 3 か所・explorer 2 つ）が出る",
+      cardText.includes("現在の状態: 無効") &&
+        consent.length > 0 &&
+        consent.every((line) => cardText.includes(line)) &&
+        items.filter((t) => t.startsWith("calendar: ")).length === 3 &&
+        items.filter((t) => t.startsWith("explorer: ")).length === 2,
+      items.join(" / ")
+    );
+    // No contract is sealed while it is on, so nothing is queued for the calendars.
+    try {
+      await click(owner, "同意して有効にする");
+      await waitText(owner, "Bitcoin への記録を有効にしました");
+      await expect(card).toContainText("現在の状態: 有効");
+      await check("Bitcoin（管理画面）: 同意して有効にすると「有効」になる", true);
+    } finally {
+      await click(owner, "無効にする");
+      await waitText(owner, "Bitcoin への記録を無効にしました");
+      await expect(card).toContainText("現在の状態: 無効");
+      await check("Bitcoin（管理画面）: 無効にすると「無効」に戻る", true);
+    }
   });
 
   test("12. favicon とログアウト", async () => {

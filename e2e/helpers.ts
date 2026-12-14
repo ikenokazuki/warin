@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 
@@ -222,4 +223,17 @@ export async function verifyOnPage(page: Page, { zipSha = "", fps = "" }: { zipS
     { timeout: 10_000, polling: 250 }
   );
   return report;
+}
+
+/** A pending OpenTimestamps proof made for another ZIP (the repository's fixture). */
+export const PENDING_OTS = new URL("../tests/fixtures/ots/pending.ots", import.meta.url);
+
+/** The pending fixture with its file digest swapped for this ZIP's SHA-256: still pending, now about this ZIP. */
+export function pendingOtsFor(zipSha256Hex: string): Buffer {
+  if (!/^[0-9a-f]{64}$/.test(zipSha256Hex)) throw new Error(`not a SHA-256 hex: ${zipSha256Hex}`);
+  const buf = Buffer.from(readFileSync(PENDING_OTS));
+  // 31-byte magic + version byte, then the SHA-256 file-hash op (0x08) and its 32-byte digest.
+  if (buf[32] !== 0x08) throw new Error("pending.ots: no SHA-256 op at byte 32");
+  Buffer.from(zipSha256Hex, "hex").copy(buf, 33);
+  return buf;
 }
