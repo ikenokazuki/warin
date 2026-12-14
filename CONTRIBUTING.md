@@ -20,6 +20,20 @@ bun run test
 bun run check:licenses
 ```
 
+### 画面の通し試験（Playwright）
+
+ビルドしたコンテナを起動し、実際のブラウザで初期設定から署名・締結・検証画面・管理画面までを操作します。CI でも毎回流れます。
+
+```bash
+docker build -f Containerfile -t warin:e2e .   # podman build でも同じ
+bun run test:e2e
+```
+
+- podman を使うときは `E2E_CONTAINER_CLI=podman` を付けます。
+- ブラウザは手元の Chrome を使います。Chrome 以外の Chromium を使うときは `CHROME_PATH=<Chromium の実行ファイル>` を付けます。`playwright install` でブラウザを取得する必要はありません。
+- 試験のコンテナは名前の解決ができない状態で起動し、外へ通信しません（OpenTimestamps の calendar・explorer・TSA にも送りません）。
+- 失敗したときは `test-results/`（スクリーンショット・トレース・コンテナのログ）と `playwright-report/` を見てください。
+
 ## コミット規約・PR ガイドライン
 
 - コミットメッセージは [Conventional Commits](https://www.conventionalcommits.org/) に従ってください。
