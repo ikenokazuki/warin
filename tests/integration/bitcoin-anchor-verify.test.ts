@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { unzipSync } from "fflate";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { sha256Bytes } from "../../src/crypto/hashing.ts";
 import { runBitcoinAnchorJobOnce } from "../../src/evidence/bitcoin/job.ts";
 import { fetchHeaderAnswers, HeaderCache, type BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
@@ -44,6 +45,13 @@ async function sealed(prefix: string, opts: { enabled: boolean; network?: Bitcoi
   }
   const pkgId = await signAllParties(env, fc);
   return { env, fc, zipBytes: loadEvidenceZip(env, pkgId).zipBytes };
+}
+
+/** Runs the CLI without blocking this process, so the stand-in explorer served from here can answer and count requests. */
+async function runCliAsync(args: string[]): Promise<{ status: number; stdout: string }> {
+  const proc = Bun.spawn(["bun", "run", "cli/verify.ts", ...args], { cwd: process.cwd(), stdout: "pipe", stderr: "pipe" });
+  const stdout = await new Response(proc.stdout).text();
+  return { status: await proc.exited, stdout };
 }
 
 const verifyApi = (env: TestEnv, body: Record<string, unknown>) => callApi(env.app, "/verify/package", { body });
@@ -139,6 +147,63 @@ describe("Bitcoin anchor in verification", () => {
       const report = JSON.parse(run.stdout) as { checks: { bitcoinAnchor: { lowestHeight: number; detail: string } } };
       expect(report.checks.bitcoinAnchor.lowestHeight).toBe(979994);
       expect(report.checks.bitcoinAnchor.detail).toBe("ZIP_SHA256_MISMATCH");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("lookup with a proof for another ZIP makes no request", async () => {
+    const f = fake();
+    const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
+    const { env, zipBytes } = await sealed("btc-verify-other-zip", { enabled: true, network });
+    const res = await verifyApi(env, { packageZipBase64: b64(zipBytes), otsProofBase64: b64(fixtureOts), bitcoinLookup: true });
+    expect(res.status).toBe(200);
+    const report = (await res.json()) as { checks: { bitcoinAnchor: { detail: string } } };
+    expect(report.checks.bitcoinAnchor.detail).toBe("ZIP_SHA256_MISMATCH");
+    expect(f.requests.filter((r) => r.startsWith("GET /api/block-height/"))).toEqual([]);
+  });
+
+  test("cli asks no explorer for another ZIP's proof", async () => {
+    const f = fake();
+    const { zipBytes } = await sealed("btc-verify-cli-other", { enabled: false });
+    const dir = mkdtempSync(join(tmpdir(), "btc-cli-other-"));
+    try {
+      writeFileSync(join(dir, "evidence.zip"), zipBytes);
+      writeFileSync(join(dir, "evidence.zip.ots"), fixtureOts);
+      const run = await runCliAsync([
+        "--package", join(dir, "evidence.zip"), "--ots", join(dir, "evidence.zip.ots"), "--bitcoin-esplora", f.explorer.apiBase, "--json",
+      ]);
+      const report = JSON.parse(run.stdout) as { checks: { bitcoinAnchor: { detail: string } } };
+      expect(report.checks.bitcoinAnchor.detail).toBe("ZIP_SHA256_MISMATCH");
+      expect(f.requests.filter((r) => r.startsWith("GET /api/block-height/"))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cli prints no ots hint for a directory package", async () => {
+    const f = fake();
+    const { zipBytes } = await sealed("btc-verify-cli-dir", { enabled: false });
+    const digest = sha256Bytes(zipBytes);
+    // A proof for this ZIP with a block height: a folder has no ZIP file to run `ots verify -f` on, and without the
+    // ZIP's SHA-256 the explorer's answer could not be used.
+    const proof = serializeOtsFile({
+      digest,
+      timestamp: { msg: digest, attestations: [{ kind: "bitcoin" as const, height: 11 }], ops: [] },
+    });
+    const dir = mkdtempSync(join(tmpdir(), "btc-cli-dir-"));
+    try {
+      const pkgDir = join(dir, "evidence");
+      for (const [name, bytes] of Object.entries(unzipSync(zipBytes))) {
+        if (name.endsWith("/")) continue;
+        mkdirSync(dirname(join(pkgDir, name)), { recursive: true });
+        writeFileSync(join(pkgDir, name), bytes);
+      }
+      writeFileSync(join(dir, "evidence.zip.ots"), proof);
+      const run = await runCliAsync(["--package", pkgDir, "--ots", join(dir, "evidence.zip.ots"), "--bitcoin-esplora", f.explorer.apiBase]);
+      expect(run.stdout).toContain("- Bitcoin:");
+      expect(run.stdout).not.toContain("ots verify");
+      expect(f.requests.filter((r) => r.startsWith("GET /api/block-height/"))).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

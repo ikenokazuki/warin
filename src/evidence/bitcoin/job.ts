@@ -194,7 +194,7 @@ async function check(deps: BitcoinAnchorJobDeps, row: BitcoinAnchorRow, now: Dat
     }
   }
   const answers = await fetchHeaderAnswers(
-    bitcoinHeightsForLookup(proof, CHECK_HEIGHTS),
+    bitcoinHeightsForLookup(proof, row.zip_sha256, CHECK_HEIGHTS),
     deps.network.explorers,
     deps.network,
     deps.headerCache ?? defaultHeaderCache

@@ -1,4 +1,5 @@
 import { japanTimeMinutes } from "../lib/dates.ts";
+import { recordedBlockNote } from "../lib/bitcoin-text.ts";
 
 export const BITCOIN_GUIDE_URL = "https://github.com/ikenokazuki/warin/blob/main/docs/BITCOIN_TIMESTAMP.md";
 
@@ -102,7 +103,7 @@ export function BitcoinAnchorCard({ contractId, anchor }: { contractId: string; 
           {anchor.checkedAt ? `（${japanTimeMinutes(anchor.checkedAt)}）` : ""}。
         </p>
       ) : (
-        anchor.lowestHeight !== null && <p>記録されたブロック: 第 {anchor.lowestHeight} 番（未照合）</p>
+        recordedBlockNote(anchor.status, anchor.lowestHeight) && <p>{recordedBlockNote(anchor.status, anchor.lowestHeight)}</p>
       )}
       {(anchor.status === "conflict" || anchor.status === "mismatch") && (
         <p>下のリンク先や OpenTimestamps の公式の道具（ots）で、ご自身で確かめてください。</p>

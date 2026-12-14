@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
+import { sha256Hex } from "../../crypto/hashing.ts";
 import { verifyAuditChain, type StoredAuditEvent } from "../../evidence/audit-chain.ts";
 import { bitcoinHeightsForLookup } from "../../evidence/bitcoin/anchor-check.ts";
 import { isBitcoinAnchorEnabled } from "../../evidence/bitcoin/anchor-store.ts";
@@ -41,7 +42,7 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
           // Only block heights go out, to the fixed explorers; answers are cached for 24 hours.
           const network = services.bitcoinNetwork ?? DEFAULT_BITCOIN_NETWORK;
           bitcoin.headerAnswers = await fetchHeaderAnswers(
-            bitcoinHeightsForLookup(otsProof, 3),
+            bitcoinHeightsForLookup(otsProof, sha256Hex(zipBytes), 3),
             network.explorers,
             network,
             defaultHeaderCache

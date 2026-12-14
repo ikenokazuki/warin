@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { bitcoinHeightsForLookup } from "../src/evidence/bitcoin/anchor-check.ts";
+import { sha256Hex } from "../src/crypto/hashing.ts";
 import { DEFAULT_BITCOIN_EXPLORERS, type BitcoinExplorer } from "../src/evidence/bitcoin/explorers.ts";
 import { fetchHeaderAnswers } from "../src/evidence/bitcoin/network.ts";
 import {
@@ -104,22 +105,21 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
+  const st = statSync(args.packagePath);
+  const zipBytes = st.isDirectory() ? null : new Uint8Array(readFileSync(args.packagePath));
+
   const bitcoin: BitcoinVerifyInput = {};
   if (args.otsPath) {
     bitcoin.otsProof = new Uint8Array(readFileSync(args.otsPath));
     if (args.explorers.length > 0) {
       // Only block heights are sent, and only to the explorers named on the command line.
-      bitcoin.headerAnswers = await fetchHeaderAnswers(bitcoinHeightsForLookup(bitcoin.otsProof, 10), args.explorers, {
-        timeoutMs: 10_000,
-      });
+      const heights = bitcoinHeightsForLookup(bitcoin.otsProof, zipBytes ? sha256Hex(zipBytes) : null, 10);
+      bitcoin.headerAnswers = await fetchHeaderAnswers(heights, args.explorers, { timeoutMs: 10_000 });
     }
   }
 
-  const st = statSync(args.packagePath);
   const report = await verifyEvidencePackageOffline(
-    st.isDirectory()
-      ? { dirPath: args.packagePath }
-      : { zipBytes: new Uint8Array(readFileSync(args.packagePath)) },
+    zipBytes ? { zipBytes } : { dirPath: args.packagePath },
     trustBundle,
     bitcoin
   );
@@ -161,8 +161,11 @@ async function main(): Promise<void> {
       for (const l of [...btc.links.block, ...btc.links.tx]) console.log(`    ${l.name}: ${l.url}`);
       if (btc.transaction) console.log(`    Value in the transaction (OP_RETURN): ${btc.transaction.opReturnHex}`);
       const height = btc.matched?.height ?? btc.lowestHeight;
-      console.log("    To check it yourself:");
-      console.log(`      ots verify -f ${args.packagePath} ${args.otsPath}   (official OpenTimestamps client; needs your own Bitcoin node)`);
+      // The .ots proves the ZIP file: a folder package has no file to hand to `ots verify -f`.
+      if (!st.isDirectory() || height !== null) console.log("    To check it yourself:");
+      if (!st.isDirectory()) {
+        console.log(`      ots verify -f ${args.packagePath} ${args.otsPath}   (official OpenTimestamps client; needs your own Bitcoin node)`);
+      }
       if (height !== null) {
         console.log(`      bitcoin-cli getblockhash ${height}`);
         console.log(`      bitcoin-cli getblockheader ${btc.matched?.blockHash ?? "<hash from getblockhash>"}`);
