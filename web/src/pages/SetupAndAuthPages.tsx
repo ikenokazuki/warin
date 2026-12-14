@@ -2,10 +2,14 @@ import React, { useState } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { useLoaderData, useNavigate } from "react-router";
 import { apiFetch } from "../lib/api.ts";
+import { initialSetupStep, type SetupStep } from "../lib/setup-step.ts";
 
 interface SystemStatusData {
   initialized: boolean;
   ownerPasskeyRegistered: boolean;
+  setupResumable: boolean;
+  /** Added by the /setup loader: whether this browser has a session. */
+  authenticated: boolean;
   httpsExpected: boolean;
   expectedOrigin: string;
   rpId: string;
@@ -22,9 +26,7 @@ export function SetupPage() {
   const [setupToken, setSetupToken] = useState("");
   const [enableTsa, setEnableTsa] = useState(false);
   const [tsaConsent, setTsaConsent] = useState(false);
-  const [step, setStep] = useState<"org" | "passkey" | "done">(
-    status.initialized ? "passkey" : "org"
-  );
+  const [step, setStep] = useState<SetupStep | "done">(initialSetupStep(status));
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
@@ -54,6 +56,21 @@ export function SetupPage() {
     }
   };
 
+  const handleResume = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    try {
+      await apiFetch("/setup/resume", {
+        method: "POST",
+        body: JSON.stringify({ setupToken: setupToken.trim() }),
+      });
+      setStep("passkey");
+      setMsg("初期設定を再開しました。続けて管理者のWebAuthnパスキーを登録してください。");
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "再開エラー");
+    }
+  };
+
   const handleRegisterPasskey = async () => {
     setErr("");
     try {
@@ -74,6 +91,24 @@ export function SetupPage() {
     }
   };
 
+  const tokenField = (
+    <>
+      <label htmlFor="setup-token">初期設定のトークン *</label>
+      <input
+        id="setup-token"
+        aria-describedby="setup-token-help"
+        value={setupToken}
+        onChange={(e) => setSetupToken(e.target.value)}
+        autoComplete="off"
+        spellCheck={false}
+        required
+      />
+      <p id="setup-token-help" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+        サーバーの起動ログに「setup token」として出ています（例: <code>podman logs warin</code>。Quadlet で動かしているときは <code>journalctl --user -u japanese-contract</code>）。起動のたびに変わります。
+      </p>
+    </>
+  );
+
   return (
     <div className="container" style={{ maxWidth: 680 }}>
       <div className="card">
@@ -92,19 +127,7 @@ export function SetupPage() {
 
         {step === "org" && (
           <form onSubmit={(e) => void handleInitOrg(e)}>
-            <label htmlFor="setup-token">初期設定のトークン *</label>
-            <input
-              id="setup-token"
-              aria-describedby="setup-token-help"
-              value={setupToken}
-              onChange={(e) => setSetupToken(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              required
-            />
-            <p id="setup-token-help" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              サーバーの起動ログに「setup token」として出ています（例: <code>podman logs warin</code>。Quadlet で動かしているときは <code>journalctl --user -u japanese-contract</code>）。起動のたびに変わります。
-            </p>
+            {tokenField}
             <label>組織名</label>
             <input value={tenantName} onChange={(e) => setTenantName(e.target.value)} required />
             <label>初期管理者 表示名</label>
@@ -147,6 +170,18 @@ export function SetupPage() {
 
             <button type="submit" className="btn btn-primary">
               組織・暗号基盤を初期化する
+            </button>
+          </form>
+        )}
+
+        {step === "resume" && (
+          <form onSubmit={(e) => void handleResume(e)}>
+            <p>
+              組織の初期設定は済んでいますが、管理者のパスキーがまだ登録されていません。初期設定のトークンを入れると、パスキーの登録から再開できます。
+            </p>
+            {tokenField}
+            <button type="submit" className="btn btn-primary">
+              続ける
             </button>
           </form>
         )}

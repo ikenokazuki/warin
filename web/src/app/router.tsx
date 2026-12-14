@@ -34,7 +34,10 @@ export const router = createBrowserRouter([
   {
     path: "/setup",
     ErrorBoundary: RouteErrorBoundary,
-    loader: async () => apiFetch("/system/status"),
+    loader: async () => {
+      const [status, auth] = await Promise.all([apiFetch<Record<string, unknown>>("/system/status"), refreshAuthCsrf()]);
+      return { ...status, authenticated: auth.authenticated };
+    },
     Component: SetupPage,
   },
   {
