@@ -14,6 +14,7 @@ import {
   loadEvidenceZip,
   sessionFor,
   signAllParties,
+  verifyForm,
   type HttpSession,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
@@ -231,7 +232,7 @@ describe("TSA settings API", () => {
 
       // The public verify page, the receipt check and the backup restore check.
       const statuses = async () => {
-        const body = { packageZipBase64: Buffer.from(zipBytes).toString("base64"), packageSha256: sha256Hex(zipBytes) };
+        const body = verifyForm({ package: zipBytes, packageSha256: sha256Hex(zipBytes) });
         const pkg = (await (await callApi(env.app, "/verify/package", { body })).json()) as { overallStatus: string; checks: { tsaTimestamp: { status: string } } };
         const again = (await (await callApi(env.app, `/timestamps/${receipt.id}/verify`, { session })).json()) as { status: string };
         const backup = new Uint8Array(await (await callApi(env.app, "/backup/create", { method: "POST", session })).arrayBuffer());

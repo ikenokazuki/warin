@@ -33,63 +33,55 @@ export function claimVerifySlot(): (() => void) | null {
   };
 }
 
-/** Decodes base64 within a byte limit; a string too long for the limit is refused before it is decoded. */
-function decodeCapped(b64: string, maxBytes: number, code: string, message: string): Uint8Array {
-  if (b64.length > Math.ceil(maxBytes / 3) * 4) throw new HttpError(413, code, message);
-  const bytes = new Uint8Array(Buffer.from(b64, "base64"));
-  if (bytes.length > maxBytes) throw new HttpError(413, code, message);
-  return bytes;
+/** The bytes of a non-empty file part within a byte limit, or undefined when the part is absent. */
+async function filePart(form: FormData, name: string, maxBytes: number, code: string, message: string): Promise<Uint8Array | undefined> {
+  const part = form.get(name);
+  if (part === null) return undefined;
+  if (!(part instanceof File) || part.size === 0) throw new HttpError(400, "VALIDATION_ERROR", `${name} must be a non-empty file part`);
+  if (part.size > maxBytes) throw new HttpError(413, code, message);
+  return new Uint8Array(await part.arrayBuffer());
 }
 
 export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppEnv> {
   const r = new Hono<HonoAppEnv>();
 
-  // A second request is refused, not queued: queued bodies would still be held in memory together.
-  r.use("/verify/package", async (c, next) => {
-    const release = claimVerifySlot();
-    if (!release) {
-      return c.json(
-        { error: "VERIFY_BUSY", message: "ほかの検証を処理中です。少し待ってからもう一度お試しください。" },
-        503,
-        { "Retry-After": "5" }
-      );
-    }
-    try {
-      await next();
-    } finally {
-      release();
-    }
-  });
-
   r.post("/verify/package", async (c) => {
-    const body = z
-      .object({
-        packageZipBase64: z.string().min(1),
-        packageSha256: z.string().regex(SHA256_HEX).optional(),
-        trustedSignerKeyFingerprints: z.array(z.string().regex(SHA256_HEX)).optional(),
-        otsProofBase64: z.string().min(1).optional(),
-        bitcoinLookup: z.boolean().optional(),
-        evidenceRecordBase64: z.string().min(1).optional(),
-        pdfBase64: z.string().min(1).optional(),
-      })
-      .parse(await c.req.json());
+    if (!/^multipart\/form-data\b/i.test(c.req.header("content-type") ?? "")) {
+      throw new HttpError(415, "UNSUPPORTED_MEDIA_TYPE", "Send the package as multipart/form-data (the ZIP in the part named package)");
+    }
+    let form: FormData;
+    try {
+      form = await c.req.formData();
+    } catch {
+      throw new HttpError(400, "INVALID_MULTIPART", "Request body is not valid multipart/form-data");
+    }
 
     const maxPackage = APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
-    const zipBytes = decodeCapped(body.packageZipBase64, maxPackage, "PACKAGE_TOO_LARGE", VERIFY_TOO_LARGE_MESSAGE);
-    const longTerm: LongTermVerifyInput = {
-      ...(body.evidenceRecordBase64
-        ? { evidenceRecord: decodeCapped(body.evidenceRecordBase64, MAX_EVIDENCE_RECORD_BYTES, "EVIDENCE_RECORD_TOO_LARGE", "Evidence record exceeds size limit") }
-        : {}),
-      ...(body.pdfBase64 ? { pdf: decodeCapped(body.pdfBase64, maxPackage, "PDF_TOO_LARGE", "PDF exceeds size limit") } : {}),
-    };
+    const zipBytes = await filePart(form, "package", maxPackage, "PACKAGE_TOO_LARGE", VERIFY_TOO_LARGE_MESSAGE);
+    if (!zipBytes) throw new HttpError(400, "VALIDATION_ERROR", "package (the evidence ZIP) is required");
+    const fields = z
+      .object({
+        packageSha256: z.string().regex(SHA256_HEX).optional(),
+        trustedSignerKeyFingerprints: z.array(z.string().regex(SHA256_HEX)).optional(),
+        bitcoinLookup: z.enum(["true", "false"]).optional(),
+      })
+      .parse({
+        packageSha256: form.get("packageSha256") ?? undefined,
+        trustedSignerKeyFingerprints: form.has("trustedSignerKeyFingerprints") ? form.getAll("trustedSignerKeyFingerprints") : undefined,
+        bitcoinLookup: form.get("bitcoinLookup") ?? undefined,
+      });
+    const evidenceRecord = await filePart(form, "evidenceRecord", MAX_EVIDENCE_RECORD_BYTES, "EVIDENCE_RECORD_TOO_LARGE", "Evidence record exceeds size limit");
+    const pdf = await filePart(form, "pdf", maxPackage, "PDF_TOO_LARGE", "PDF exceeds size limit");
+    const longTerm: LongTermVerifyInput = { ...(evidenceRecord ? { evidenceRecord } : {}), ...(pdf ? { pdf } : {}) };
 
     const bitcoin: BitcoinVerifyInput = {};
-    if (body.otsProofBase64) {
-      const otsProof = decodeCapped(body.otsProofBase64, MAX_OTS_PROOF_BYTES, "OTS_PROOF_TOO_LARGE", "OpenTimestamps proof exceeds size limit");
+    const otsProof = await filePart(form, "ots", MAX_OTS_PROOF_BYTES, "OTS_PROOF_TOO_LARGE", "OpenTimestamps proof exceeds size limit");
+    if (otsProof) {
       bitcoin.otsProof = otsProof;
-      if (body.bitcoinLookup) {
+      if (fields.bitcoinLookup === "true") {
         if (isBitcoinAnchorEnabled(services.db)) {
-          // Only block heights go out, to the fixed explorers; answers are cached for 24 hours.
+          // Only block heights go out, to the fixed explorers; answers are cached for 24 hours. Before the slot: this waits
+          // on the network (two requests of timeoutMs each, 20 s by default), not on CPU, and must not keep others waiting.
           const network = services.bitcoinNetwork ?? DEFAULT_BITCOIN_NETWORK;
           bitcoin.headerAnswers = await fetchHeaderAnswers(
             bitcoinHeightsForLookup(otsProof, sha256Hex(zipBytes), 3),
@@ -103,22 +95,33 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
       }
     }
 
-    const report = await verifyEvidencePackageOffline(
-      { zipBytes },
-      {
-        accreditedList: loadAccreditedTsaList(services.config.dataDir),
-        // Not only the current TSA's: a package sealed under an earlier custom root stays valid.
-        trustedTsaRootPems: registeredCustomTsaRootPems(services.db),
-        ...(body.packageSha256 ? { packageSha256: body.packageSha256 } : {}),
-        ...(body.trustedSignerKeyFingerprints
-          ? { trustedSignerKeyFingerprints: body.trustedSignerKeyFingerprints }
-          : {}),
-      },
-      bitcoin,
-      longTerm,
-      { capInflatedSize: true }
-    );
-    return c.json(report);
+    // Claimed only now, with the whole body in: a slow sender holds no slot. A second request is refused, not queued.
+    const release = claimVerifySlot();
+    if (!release) {
+      return c.json(
+        { error: "VERIFY_BUSY", message: "ほかの検証を処理中です。少し待ってからもう一度お試しください。" },
+        503,
+        { "Retry-After": "5" }
+      );
+    }
+    try {
+      const report = await verifyEvidencePackageOffline(
+        { zipBytes },
+        {
+          accreditedList: loadAccreditedTsaList(services.config.dataDir),
+          // Not only the current TSA's: a package sealed under an earlier custom root stays valid.
+          trustedTsaRootPems: registeredCustomTsaRootPems(services.db),
+          ...(fields.packageSha256 ? { packageSha256: fields.packageSha256 } : {}),
+          ...(fields.trustedSignerKeyFingerprints ? { trustedSignerKeyFingerprints: fields.trustedSignerKeyFingerprints } : {}),
+        },
+        bitcoin,
+        longTerm,
+        { capInflatedSize: true }
+      );
+      return c.json(report);
+    } finally {
+      release();
+    }
   });
 
   // The whole chain is checked one record at a time; only one page of records, newest first, is returned.

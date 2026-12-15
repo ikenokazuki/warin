@@ -110,7 +110,9 @@ export async function callApi(
   init: { method?: string; session?: HttpSession; body?: unknown } = {}
 ): Promise<Response> {
   const headers: Record<string, string> = { Origin: TEST_ORIGIN };
-  if (init.body !== undefined) headers["Content-Type"] = "application/json";
+  // A FormData body is sent as multipart/form-data; fetch writes its Content-Type with the boundary.
+  const form = init.body instanceof FormData;
+  if (init.body !== undefined && !form) headers["Content-Type"] = "application/json";
   if (init.session) {
     headers["Cookie"] = init.session.cookie;
     headers["X-CSRF-Token"] = init.session.csrfToken;
@@ -119,10 +121,20 @@ export async function callApi(
     new Request(`${TEST_ORIGIN}/api/v1${path}`, {
       method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
       headers,
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      ...(init.body !== undefined ? { body: form ? (init.body as FormData) : JSON.stringify(init.body) } : {}),
     }),
     { peerIp: "127.0.0.1" }
   );
+}
+
+/** The multipart body of POST /verify/package: bytes become file parts; a string, or each string of an array, a text part. */
+export function verifyForm(parts: Record<string, Uint8Array | string | string[]>): FormData {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(parts)) {
+    if (value instanceof Uint8Array) form.append(name, new Blob([new Uint8Array(value)]), name);
+    else for (const v of [value].flat()) form.append(name, v);
+  }
+  return form;
 }
 
 export async function initHttpSession(

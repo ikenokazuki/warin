@@ -16,6 +16,7 @@ import {
   loadEvidenceZip,
   sessionFor,
   signAllParties,
+  verifyForm,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { startFakeBitcoin, type FakeBitcoin } from "../helpers/fake-bitcoin.ts";
@@ -54,8 +55,7 @@ async function runCliAsync(args: string[]): Promise<{ status: number; stdout: st
   return { status: await proc.exited, stdout };
 }
 
-const verifyApi = (env: TestEnv, body: Record<string, unknown>) => callApi(env.app, "/verify/package", { body });
-const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+const verifyApi = (env: TestEnv, parts: Parameters<typeof verifyForm>[0]) => callApi(env.app, "/verify/package", { body: verifyForm(parts) });
 
 describe("Bitcoin anchor in verification", () => {
   test("report has bitcoinAnchor NOT_PROVIDED and the overall status is unchanged", async () => {
@@ -90,12 +90,12 @@ describe("Bitcoin anchor in verification", () => {
     expect(report.overallStatus).toBe("indeterminate");
   });
 
-  test("API accepts otsProofBase64 and caps its size", async () => {
+  test("API accepts the ots part and caps its size", async () => {
     const { env, zipBytes } = await sealed("btc-verify-cap", { enabled: false });
-    const big = await verifyApi(env, { packageZipBase64: b64(zipBytes), otsProofBase64: b64(new Uint8Array(65_537)) });
+    const big = await verifyApi(env, { package: zipBytes, ots: new Uint8Array(65_537) });
     expect(big.status).toBe(413);
     expect(((await big.json()) as { error: string }).error).toBe("OTS_PROOF_TOO_LARGE");
-    const ok = await verifyApi(env, { packageZipBase64: b64(zipBytes), otsProofBase64: b64(fixtureOts) });
+    const ok = await verifyApi(env, { package: zipBytes, ots: fixtureOts });
     expect(ok.status).toBe(200);
     expect(((await ok.json()) as { checks: { bitcoinAnchor: { detail: string } } }).checks.bitcoinAnchor.detail).toBe(
       "ZIP_SHA256_MISMATCH"
@@ -106,7 +106,7 @@ describe("Bitcoin anchor in verification", () => {
     const f = fake();
     const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
     const { env, zipBytes } = await sealed("btc-verify-disabled", { enabled: false, network });
-    const res = await verifyApi(env, { packageZipBase64: b64(zipBytes), otsProofBase64: b64(fixtureOts), bitcoinLookup: true });
+    const res = await verifyApi(env, { package: zipBytes, ots: fixtureOts, bitcoinLookup: "true" });
     expect(res.status).toBe(200);
     const report = (await res.json()) as { checks: { bitcoinAnchor: { notes: string[] } } };
     expect(report.checks.bitcoinAnchor.notes).toContain("BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER");
@@ -126,7 +126,7 @@ describe("Bitcoin anchor in verification", () => {
         ops: [],
       },
     });
-    const res = await verifyApi(env, { packageZipBase64: b64(zipBytes), otsProofBase64: b64(proof), bitcoinLookup: true });
+    const res = await verifyApi(env, { package: zipBytes, ots: proof, bitcoinLookup: "true" });
     expect(res.status).toBe(200);
     const asked = new Set(f.requests.filter((r) => r.startsWith("GET /api/block-height/")));
     expect([...asked].sort()).toEqual(["GET /api/block-height/11", "GET /api/block-height/12", "GET /api/block-height/13"]);
@@ -156,7 +156,7 @@ describe("Bitcoin anchor in verification", () => {
     const f = fake();
     const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
     const { env, zipBytes } = await sealed("btc-verify-other-zip", { enabled: true, network });
-    const res = await verifyApi(env, { packageZipBase64: b64(zipBytes), otsProofBase64: b64(fixtureOts), bitcoinLookup: true });
+    const res = await verifyApi(env, { package: zipBytes, ots: fixtureOts, bitcoinLookup: "true" });
     expect(res.status).toBe(200);
     const report = (await res.json()) as { checks: { bitcoinAnchor: { detail: string } } };
     expect(report.checks.bitcoinAnchor.detail).toBe("ZIP_SHA256_MISMATCH");
