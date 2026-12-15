@@ -12,6 +12,7 @@ import {
   createTestEnv,
   loadEvidenceZip,
   signAllParties,
+  verifyForm,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent } from "../../web/src/lib/pq-consent-key.ts";
@@ -80,15 +81,14 @@ describe("Passkey consent verification (offline)", () => {
     const fps = consentDirs.map((d) =>
       signerKeyFingerprint(files[d + "webauthn-credential-public-key.cose"]!, files[d + "mldsa65-public-key.bin"]!)
     );
-    const body = { packageZipBase64: Buffer.from(zipBytes).toString("base64") };
-    const res = await callApi(env.app, "/verify/package", { body: { ...body, trustedSignerKeyFingerprints: fps } });
+    const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: zipBytes, trustedSignerKeyFingerprints: fps }) });
     expect(res.status).toBe(200);
     const report = (await res.json()) as { overallStatus: string; checks: { externalAnchor: { status: string } } };
     expect(report.checks.externalAnchor.status).toBe("valid");
     expect(report.overallStatus).toBe("valid");
 
     const prefix = await callApi(env.app, "/verify/package", {
-      body: { ...body, trustedSignerKeyFingerprints: [fps[0]!.slice(0, 16)] },
+      body: verifyForm({ package: zipBytes, trustedSignerKeyFingerprints: [fps[0]!.slice(0, 16)] }),
     });
     expect(prefix.status).toBe(400);
   });

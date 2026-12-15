@@ -9,7 +9,7 @@ import { loadAppConfig } from "../../src/config/env.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
-import { pqConsentSignatureB64, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
+import { pqConsentSignatureB64, TEST_SETUP_TOKEN, verifyForm } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 let tempDir: string;
@@ -353,11 +353,9 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
     const verifyApiRes = (await (
       await fetch(`${baseUrl}/api/v1/verify/package`, {
         method: "POST",
-        headers: authedHeaders,
-        body: JSON.stringify({
-          packageZipBase64: Buffer.from(evZipBytes).toString("base64"),
-          packageSha256: crypto.createHash("sha256").update(evZipBytes).digest("hex"),
-        }),
+        // multipart/form-data: fetch writes the Content-Type with its boundary.
+        headers: { Cookie: cookiePair, "X-CSRF-Token": csrfToken, Origin: expectedOrigin },
+        body: verifyForm({ package: evZipBytes, packageSha256: crypto.createHash("sha256").update(evZipBytes).digest("hex") }),
       })
     ).json()) as { overallStatus: string };
     expect(verifyApiRes.overallStatus).toBe("valid");

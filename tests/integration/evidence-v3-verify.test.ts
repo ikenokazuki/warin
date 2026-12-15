@@ -9,10 +9,12 @@ import { APP_PROTOCOL_CONSTANTS } from "../../src/config/env.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
 import { buildEvidenceRecord } from "../../src/evidence/ers.ts";
+import { serializeOtsFile } from "../../src/evidence/bitcoin/ots.ts";
 import {
   MAX_EVIDENCE_ENTRIES,
   MAX_EVIDENCE_UNCOMPRESSED_BYTES,
   verifyEvidencePackageOffline,
+  type EvidenceVerificationReport,
   type VerifierTrustBundle,
 } from "../../src/evidence/verifier.ts";
 import { DOC_TIMESTAMP_RESERVED_BYTES, appendDocTimestamp, appendDss, listDocTimestamps } from "../../src/pdf/doc-timestamp.ts";
@@ -30,6 +32,7 @@ import {
   loadEvidenceZip,
   sessionFor,
   signAllParties,
+  verifyForm,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { renewedContracts } from "../helpers/renewal-fixture.ts";
@@ -321,7 +324,7 @@ describe("Evidence v3: the evidence record and the renewed PDF", () => {
       const { a } = r;
       r.env.db.query("UPDATE tsa_settings SET kind = 'custom', trusted_root_pem = ?1 WHERE id = 1").run(r.tsaRootPem);
       const res = await callApi(r.env.app, "/verify/package", {
-        body: { packageZipBase64: b64(a.zipBytes), packageSha256: sha256Hex(a.zipBytes), evidenceRecordBase64: b64(a.ers), pdfBase64: b64(a.pdf) },
+        body: verifyForm({ package: a.zipBytes, packageSha256: sha256Hex(a.zipBytes), evidenceRecord: a.ers, pdf: a.pdf }),
       });
       expect(res.status).toBe(200);
       const report = (await res.json()) as { overallStatus: string; checks: { evidenceRecord: { status: string; chain: unknown[] }; pdfPrefix: { status: string } } };
@@ -330,15 +333,54 @@ describe("Evidence v3: the evidence record and the renewed PDF", () => {
       expect(report.checks.pdfPrefix.status).toBe("valid");
       expect(report.overallStatus).toBe("valid");
 
-      // The base64 of 1 MiB + 3 bytes is longer than any 1 MiB record's; and a string one character over that length
-      // that would decode to nothing shows the refusal comes before decoding.
-      const cap = Math.ceil((1024 * 1024) / 3) * 4;
-      for (const evidenceRecordBase64 of [b64(new Uint8Array(1024 * 1024 + 3)), "!".repeat(cap + 1)]) {
-        expect(evidenceRecordBase64.length).toBeGreaterThan(cap);
-        const big = await callApi(r.env.app, "/verify/package", { body: { packageZipBase64: b64(a.zipBytes), evidenceRecordBase64 } });
-        expect(big.status).toBe(413);
-        expect(((await big.json()) as { error: string }).error).toBe("EVIDENCE_RECORD_TOO_LARGE");
+      for (const [size, status] of [[1024 * 1024 + 1, 413], [1024 * 1024, 200]] as const) {
+        const res2 = await callApi(r.env.app, "/verify/package", { body: verifyForm({ package: a.zipBytes, evidenceRecord: new Uint8Array(size) }) });
+        expect({ size, status: res2.status }).toEqual({ size, status });
+        if (status === 413) expect(((await res2.json()) as { error: string }).error).toBe("EVIDENCE_RECORD_TOO_LARGE");
       }
+    } finally {
+      r.env.close();
+    }
+  });
+
+  test("accepts the package as multipart", async () => {
+    const r = await renewedContracts("v3-multipart");
+    try {
+      const { a } = r;
+      r.env.db.query("UPDATE tsa_settings SET kind = 'custom', trusted_root_pem = ?1 WHERE id = 1").run(r.tsaRootPem);
+      const packageSha256 = sha256Hex(a.zipBytes);
+      const fps = (await verifyEvidencePackageOffline({ zipBytes: a.zipBytes })).checks.signerConsents.map((c) => c.signerKeyFingerprint);
+      const digest = new Uint8Array(createHash("sha256").update(a.zipBytes).digest());
+      const ots = serializeOtsFile({ digest, timestamp: { msg: digest, attestations: [{ kind: "bitcoin", height: 11 }], ops: [] } });
+
+      // Every part at once: the ZIP, the trust values, the .ots (Bitcoin anchoring is off here), the .ers and the PDF.
+      const res = await callApi(r.env.app, "/verify/package", {
+        body: verifyForm({ package: a.zipBytes, packageSha256, trustedSignerKeyFingerprints: fps, ots, bitcoinLookup: "true", evidenceRecord: a.ers, pdf: a.pdf }),
+      });
+      expect(res.status).toBe(200);
+      const report = (await res.json()) as EvidenceVerificationReport;
+      // The verdict the JSON route gave: the verifier's own, with the same inputs.
+      const direct = await verifyEvidencePackageOffline(
+        { zipBytes: a.zipBytes },
+        { trustedTsaRootPem: r.tsaRootPem, packageSha256, trustedSignerKeyFingerprints: fps },
+        { otsProof: ots },
+        { evidenceRecord: a.ers, pdf: a.pdf }
+      );
+      const verdict = (rep: EvidenceVerificationReport) => ({
+        overall: rep.overallStatus,
+        ...Object.fromEntries(
+          Object.entries(rep.checks).map(([k, v]) => [k, Array.isArray(v) ? v.map((c) => [c.status, c.detail]) : [v.status, v.detail]])
+        ),
+      });
+      expect(verdict(report)).toEqual(verdict(direct));
+      expect(report.overallStatus).toBe("valid");
+      expect(report.checks.bitcoinAnchor.notes).toContain("BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER");
+      expect(report.packageSha256).toBe(packageSha256);
+
+      // base64 in JSON is no longer taken.
+      const json = await callApi(r.env.app, "/verify/package", { body: { packageZipBase64: b64(a.zipBytes), packageSha256 } });
+      expect(json.status).toBe(415);
+      expect(((await json.json()) as { error: string }).error).toBe("UNSUPPORTED_MEDIA_TYPE");
     } finally {
       r.env.close();
     }
@@ -412,7 +454,7 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
 
     const env = await createTestEnv("v3-zip-bomb");
     try {
-      const res = await callApi(env.app, "/verify/package", { body: { packageZipBase64: b64(bomb) } });
+      const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: bomb }) });
       expect(res.status).toBe(200);
       refused((await res.json()) as Parameters<typeof refused>[0]);
     } finally {
@@ -428,7 +470,7 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
       // Entries the verifier does not read take the real package past the entry cap.
       const padding = Object.fromEntries(Array.from({ length: MAX_EVIDENCE_ENTRIES }, (_, i) => [`padding/${i}`, new Uint8Array(0)]));
       const padded = zipSync({ ...unzipSync(zipBytes), ...padding });
-      const res = await callApi(env.app, "/verify/package", { body: { packageZipBase64: b64(padded), packageSha256: sha256Hex(padded) } });
+      const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: padded, packageSha256: sha256Hex(padded) }) });
       expect(res.status).toBe(200);
       refused((await res.json()) as Parameters<typeof refused>[0]);
 
@@ -450,7 +492,7 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
     const env = await createTestEnv("v3-verify-body-limit");
     try {
       const res = await callApi(env.app, "/verify/package", {
-        body: { packageZipBase64: "A".repeat(APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES) },
+        body: verifyForm({ package: new Uint8Array(APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES) }),
       });
       expect(res.status).toBe(413);
       expect(((await res.json()) as { message: string }).message).toContain("cli/verify.ts");

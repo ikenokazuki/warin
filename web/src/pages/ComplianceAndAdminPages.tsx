@@ -694,11 +694,6 @@ export function VerifyPage() {
     if (!pkgFile) return;
     setErr("");
     try {
-      const toBase64 = async (file: File) => {
-        let bin = "";
-        for (const b of new Uint8Array(await file.arrayBuffer())) bin += String.fromCharCode(b);
-        return btoa(bin);
-      };
       const zipSha = packageSha256.trim();
       const signerFps = splitFingerprints(signerFingerprints);
       const malformed = [...(zipSha ? [zipSha] : []), ...signerFps].filter((fp) => !/^[0-9a-fA-F]{64}$/.test(fp));
@@ -706,17 +701,18 @@ export function VerifyPage() {
         setErr(`SHA-256 と鍵の指紋は 64 文字の16進数で入力してください: ${malformed.join(", ")}`);
         return;
       }
-      const res = await apiFetch<Record<string, unknown>>("/verify/package", {
-        method: "POST",
-        body: JSON.stringify({
-          packageZipBase64: await toBase64(pkgFile),
-          ...(zipSha ? { packageSha256: zipSha } : {}),
-          ...(signerFps.length > 0 ? { trustedSignerKeyFingerprints: signerFps } : {}),
-          ...(otsFile ? { otsProofBase64: await toBase64(otsFile), bitcoinLookup } : {}),
-          ...(ersFile ? { evidenceRecordBase64: await toBase64(ersFile) } : {}),
-          ...(pdfFile ? { pdfBase64: await toBase64(pdfFile) } : {}),
-        }),
-      });
+      // The files go as they are (multipart), so a ZIP up to the request limit fits.
+      const form = new FormData();
+      form.append("package", pkgFile);
+      if (zipSha) form.append("packageSha256", zipSha);
+      for (const fp of signerFps) form.append("trustedSignerKeyFingerprints", fp);
+      if (otsFile) {
+        form.append("ots", otsFile);
+        form.append("bitcoinLookup", String(bitcoinLookup));
+      }
+      if (ersFile) form.append("evidenceRecord", ersFile);
+      if (pdfFile) form.append("pdf", pdfFile);
+      const res = await apiFetch<Record<string, unknown>>("/verify/package", { method: "POST", body: form });
       setReport(res);
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "検証エラー");
