@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { useLoaderData, useNavigate } from "react-router";
 import { apiFetch } from "../lib/api.ts";
+import { withoutPrfResults } from "../lib/pq-consent-key.ts";
 import { initialSetupStep, type SetupStep } from "../lib/setup-step.ts";
 
 interface SystemStatusData {
@@ -82,7 +83,7 @@ export function SetupPage() {
       const attResp = await startRegistration({ optionsJSON: optsRes.options });
       await apiFetch("/auth/webauthn/register/verify", {
         method: "POST",
-        body: JSON.stringify({ challengeId: optsRes.challengeId, response: attResp }),
+        body: JSON.stringify({ challengeId: optsRes.challengeId, response: withoutPrfResults(attResp) }),
       });
       setStep("done");
       setMsg("パスキー登録が完了しました。");

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Link, useLoaderData, useRevalidator } from "react-router";
 import { startRegistration } from "@simplewebauthn/browser";
 import { apiFetch } from "../lib/api.ts";
+import { withoutPrfResults } from "../lib/pq-consent-key.ts";
 import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
 
 /** Screen 10: Electronic Bookkeeping Act Search & Export */
@@ -189,7 +190,7 @@ export function AdminSettingsPage() {
       const att = await startRegistration({ optionsJSON: opts.options });
       await apiFetch("/auth/webauthn/register/verify", {
         method: "POST",
-        body: JSON.stringify({ challengeId: opts.challengeId, response: att }),
+        body: JSON.stringify({ challengeId: opts.challengeId, response: withoutPrfResults(att) }),
       });
       setPasskeyResult("パスキーを追加しました。次からはこのパスキーでもログインできます。");
     } catch (e2) {
