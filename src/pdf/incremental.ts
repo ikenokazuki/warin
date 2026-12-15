@@ -6,14 +6,14 @@ import { zlibSync } from "fflate";
 const UPNG = ((UPNGNamespace as unknown as { default?: typeof UPNGNamespace }).default ??
   UPNGNamespace) as typeof UPNGNamespace;
 
-interface XrefState {
+export interface XrefState {
   startXrefOffset: number;
   size: number;
   rootRef: string;
   objects: Map<number, number>;
 }
 
-function findMatchingDictEnd(str: string, startIdx: number): number {
+export function findMatchingDictEnd(str: string, startIdx: number): number {
   let depth = 0;
   for (let i = startIdx; i < str.length - 1; i++) {
     if (str[i] === "<" && str[i + 1] === "<") {
@@ -28,7 +28,7 @@ function findMatchingDictEnd(str: string, startIdx: number): number {
   throw new Error("Unclosed PDF dictionary << >>");
 }
 
-function readIndirectObjectDict(text: string, offset: number): { objNum: number; dict: string } {
+export function readIndirectObjectDict(text: string, offset: number): { objNum: number; dict: string } {
   const slice = text.slice(offset);
   const hm = slice.match(/^(\d+)\s+\d+\s+obj\b/);
   if (!hm || !hm[1]) throw new Error(`Invalid object at offset ${offset}`);
@@ -120,7 +120,7 @@ export function parsePdfXrefChain(pdf: Buffer): XrefState {
   };
 }
 
-function getPageObjectNumbers(
+export function getPageObjectNumbers(
   text: string,
   objects: Map<number, number>,
   rootObjNum: number
@@ -161,13 +161,13 @@ function upsertArrayEntryInDict(dict: string, key: string, refToAdd: string): st
   return dict.slice(0, -2) + ` /${key} [ ${refToAdd} ] >>`;
 }
 
-function parseRefNum(refStr: string): number {
+export function parseRefNum(refStr: string): number {
   const m = refStr.match(/^(\d+)\s+\d+\s+R$/);
   if (!m || !m[1]) throw new Error(`Invalid ref: ${refStr}`);
   return Number(m[1]);
 }
 
-function buildIncrementalPdfAppend(
+export function buildIncrementalPdfAppend(
   existingPdf: Buffer,
   state: XrefState,
   nextSize: number,
@@ -223,6 +223,32 @@ function buildIncrementalPdfAppend(
 
   chunks.push(Buffer.from(trailer, "latin1"));
   return Buffer.concat(chunks);
+}
+
+/** Queues a rewrite of the page (or its indirect /Annots array) that adds the given annotation refs. */
+export function addAnnotRefsToPage(
+  text: string,
+  state: XrefState,
+  pageObjNum: number,
+  refs: string[],
+  objectsToWrite: Array<{ objNum: number; rawBody: Buffer }>
+): void {
+  const pageObj = readIndirectObjectDict(text, state.objects.get(pageObjNum)!);
+  const indirectAnnotsMatch = pageObj.dict.match(/\/Annots\s+(\d+)\s+\d+\s+R/);
+  if (indirectAnnotsMatch && indirectAnnotsMatch[1]) {
+    const annotsObjNum = Number(indirectAnnotsMatch[1]);
+    const annotsSlice = text.slice(state.objects.get(annotsObjNum)!);
+    const arrStart = annotsSlice.indexOf("[");
+    const arrEnd = annotsSlice.indexOf("]", arrStart);
+    const inner = annotsSlice.slice(arrStart + 1, arrEnd).trim();
+    objectsToWrite.push({
+      objNum: annotsObjNum,
+      rawBody: Buffer.from(`[ ${inner ? `${inner} ` : ""}${refs.join(" ")} ]`, "latin1"),
+    });
+  } else {
+    const updatedPageDict = upsertArrayEntryInDict(pageObj.dict, "Annots", refs.join(" "));
+    objectsToWrite.push({ objNum: pageObjNum, rawBody: Buffer.from(updatedPageDict, "latin1") });
+  }
 }
 
 export interface IncrementalVisualStamp {
@@ -377,28 +403,7 @@ export function appendVisualStampsIncremental(
   }
 
   for (const [pageObjNum, refs] of pageAnnotRefs.entries()) {
-    const pageObj = readIndirectObjectDict(text, state.objects.get(pageObjNum)!);
-    const indirectAnnotsMatch = pageObj.dict.match(/\/Annots\s+(\d+)\s+\d+\s+R/);
-    if (indirectAnnotsMatch && indirectAnnotsMatch[1]) {
-      const annotsObjNum = Number(indirectAnnotsMatch[1]);
-      const annotsSlice = text.slice(state.objects.get(annotsObjNum)!);
-      const arrStart = annotsSlice.indexOf("[");
-      const arrEnd = annotsSlice.indexOf("]", arrStart);
-      const inner = annotsSlice.slice(arrStart + 1, arrEnd).trim();
-      objectsToWrite.push({
-        objNum: annotsObjNum,
-        rawBody: Buffer.from(
-          `[ ${inner ? `${inner} ` : ""}${refs.join(" ")} ]`,
-          "latin1"
-        ),
-      });
-    } else {
-      const updatedPageDict = upsertArrayEntryInDict(pageObj.dict, "Annots", refs.join(" "));
-      objectsToWrite.push({
-        objNum: pageObjNum,
-        rawBody: Buffer.from(updatedPageDict, "latin1"),
-      });
-    }
+    addAnnotRefsToPage(text, state, pageObjNum, refs, objectsToWrite);
   }
 
   return buildIncrementalPdfAppend(existingPdf, state, nextObjNum, objectsToWrite);
