@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { sha256Hex } from "../crypto/hashing.ts";
 import { createOnlineDatabaseBackup, openDatabase } from "../db/database.ts";
-import { verifyAuditChain, type StoredAuditEvent } from "../evidence/audit-chain.ts";
+import { auditRowsOf, verifyAuditChain } from "../evidence/audit-chain.ts";
 import { registeredCustomTsaRootPems } from "../evidence/tsa-settings.ts";
 import { verifyEvidencePackageOffline } from "../evidence/verifier.ts";
 import { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
@@ -145,9 +145,7 @@ export async function validateAndRestoreBackup(opts: {
     dbIntegrityOk = check?.integrity_check === "ok";
     if (!dbIntegrityOk) errors.push("SQLITE_INTEGRITY_CHECK_FAILED");
 
-    const auditRes = verifyAuditChain(
-      db.query("SELECT * FROM audit_events ORDER BY sequence ASC").iterate() as IterableIterator<StoredAuditEvent>
-    );
+    const auditRes = verifyAuditChain(auditRowsOf(db, null));
     auditChainValid = auditRes.valid;
     if (!auditChainValid) errors.push(`AUDIT_CHAIN_INVALID: ${auditRes.error}`);
 

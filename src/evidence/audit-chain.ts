@@ -193,6 +193,20 @@ export function appendAuditEvent(db: Database, input: AppendAuditEventInput): St
   return tx();
 }
 
+/**
+ * The audit records in sequence order, one at a time: one tenant's, or every record when tenantId is null.
+ * The statement is its own and is finalized when the reader stops, even early: a cached statement left
+ * part-way through (a broken chain stops the check) makes every later read of the same SQL throw.
+ */
+export function* auditRowsOf(db: Database, tenantId: string | null): Generator<StoredAuditEvent> {
+  const st = db.prepare("SELECT * FROM audit_events WHERE ?1 IS NULL OR tenant_id = ?1 ORDER BY sequence ASC");
+  try {
+    yield* st.iterate(tenantId) as IterableIterator<StoredAuditEvent>;
+  } finally {
+    st.finalize();
+  }
+}
+
 export interface AuditChainVerifyResult {
   valid: boolean;
   checkedCount: number;

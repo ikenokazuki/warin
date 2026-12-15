@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
-import { verifyAuditChain, type StoredAuditEvent } from "../../evidence/audit-chain.ts";
+import { auditRowsOf, verifyAuditChain, type StoredAuditEvent } from "../../evidence/audit-chain.ts";
 import { bitcoinHeightsForLookup } from "../../evidence/bitcoin/anchor-check.ts";
 import { isBitcoinAnchorEnabled } from "../../evidence/bitcoin/anchor-store.ts";
 import { DEFAULT_BITCOIN_NETWORK, defaultHeaderCache, fetchHeaderAnswers } from "../../evidence/bitcoin/network.ts";
@@ -130,11 +130,7 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
         beforeSequence: z.coerce.number().int().min(1).optional(),
       })
       .parse(c.req.query());
-    const chainCheck = verifyAuditChain(
-      services.db
-        .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
-        .iterate(session.tenantId) as IterableIterator<StoredAuditEvent>
-    );
+    const chainCheck = verifyAuditChain(auditRowsOf(services.db, session.tenantId));
     const rows = services.db
       .query("SELECT * FROM audit_events WHERE tenant_id = ?1 AND sequence < ?2 ORDER BY sequence DESC LIMIT ?3")
       .all(session.tenantId, q.beforeSequence ?? Number.MAX_SAFE_INTEGER, q.limit + 1) as StoredAuditEvent[];
