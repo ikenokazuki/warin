@@ -141,8 +141,12 @@ describe("package verification runs one at a time", () => {
     try {
       const release = claimVerifySlot(); // another request is verifying
       expect(release).not.toBeNull();
-      const busy = await callApi(env.app, "/verify/package", { body });
-      release!();
+      let busy: Response;
+      try {
+        busy = await callApi(env.app, "/verify/package", { body });
+      } finally {
+        release!(); // the slot is the module's: left held, every later verify in this process would get 503
+      }
       expect(busy.status).toBe(503);
       expect(busy.headers.get("Retry-After")).toBe("5");
       const json = (await busy.json()) as { error: string; message: string };
