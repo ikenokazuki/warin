@@ -40,6 +40,27 @@ export const MAX_EVIDENCE_UNCOMPRESSED_BYTES =
   2 * APP_PROTOCOL_CONSTANTS.MAX_PDF_BYTES + APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
 /** 9 files plus 9 per signer: over 1,000 signers. */
 export const MAX_EVIDENCE_ENTRIES = 10_000;
+/**
+ * Server path: the most bytes of any other entry the verifier parses (JSON, CBOR, DER). Parsed, a crafted entry of small
+ * values costs about 30 (JSON) to 115 (CBOR) times its bytes. Genuine, 20 signers with long titles: 68 KiB at most
+ * (completion-certificate.json; evidence.cbor 47 KiB).
+ */
+export const MAX_PARSED_ENTRY_BYTES = 512 * 1024;
+/** Server path: the most bytes of one line of audit-events.jsonl (genuine, 20 signers with long titles: 2.9 KiB). */
+export const MAX_AUDIT_LINE_BYTES = 64 * 1024;
+/**
+ * Server path: the most lines of audit-events.jsonl, as each line read leaves garbage the GC lets pile up (genuine: the
+ * contract's own records and at most one range more each, plus two; 130 lines for 20 signers).
+ */
+export const MAX_AUDIT_LINES = 10_000;
+/**
+ * Server path: stamps-config.json holds every stamp's PNG (up to 50 KB of base64 each; 2.5 MiB for 20 signers with three
+ * stamps each), so it is bounded by its JSON values: at most this many `,` `:` `[` `{` bytes (genuine: 1,860), and the
+ * package limit in bytes.
+ */
+export const MAX_STAMPS_CONFIG_MARKS = 65_536;
+
+const CLI_POINTER = "verify it with the command-line verifier (cli/verify.ts), which has no such cap";
 
 export type TrustBundleVerifyStatus = "valid" | "invalid" | "indeterminate";
 
@@ -145,14 +166,36 @@ function unzipWithinCaps(zip: Uint8Array): Record<string, Uint8Array> {
     filter: (f) => {
       total += Math.max(f.size, f.originalSize);
       if (++count > MAX_EVIDENCE_ENTRIES || total > MAX_EVIDENCE_UNCOMPRESSED_BYTES) {
-        throw new Error(
-          `ARCHIVE_TOO_LARGE: over ${MAX_EVIDENCE_ENTRIES} entries or ${MAX_EVIDENCE_UNCOMPRESSED_BYTES} bytes uncompressed; verify it with the command-line verifier (cli/verify.ts), which has no such cap`
-        );
+        throw new Error(`ARCHIVE_TOO_LARGE: over ${MAX_EVIDENCE_ENTRIES} entries or ${MAX_EVIDENCE_UNCOMPRESSED_BYTES} bytes uncompressed; ${CLI_POINTER}`);
       }
       return false;
     },
   });
   return unzipSync(zip);
+}
+
+const jsonMarks = (bytes: Uint8Array) => bytes.reduce((n, b) => (b === 0x2c || b === 0x3a || b === 0x5b || b === 0x7b ? n + 1 : n), 0);
+
+/** The first entry over its parse bound (MAX_PARSED_ENTRY_BYTES and the like); null when there is none. */
+function entryOverParseBound(files: Record<string, Uint8Array>): string | null {
+  for (const [name, bytes] of Object.entries(files)) {
+    // A genuine PDF is as large as the upload limit allows, so only the inflation cap bounds the PDFs; the log is read a line at a time.
+    if (name === "document.pdf" || name === "completion-certificate.pdf" || name === "audit-events.jsonl") continue;
+    const over = name.endsWith("/stamps-config.json")
+      ? bytes.length > APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES || jsonMarks(bytes) > MAX_STAMPS_CONFIG_MARKS
+      : bytes.length > MAX_PARSED_ENTRY_BYTES;
+    if (over) return name;
+  }
+  return null;
+}
+
+/** The lines of a JSONL file, cut at "\n" one at a time without making a text of the whole file; nothing after the last "\n" is a line when empty. */
+function* jsonlLines(bytes: Uint8Array): Generator<Uint8Array> {
+  for (let start = 0; start < bytes.length; ) {
+    const end = bytes.indexOf(0x0a, start);
+    yield bytes.subarray(start, end < 0 ? bytes.length : end);
+    start = end < 0 ? bytes.length : end + 1;
+  }
 }
 
 /** The evidence record (.ers) and a later final PDF kept beside the ZIP. */
@@ -163,11 +206,12 @@ export interface LongTermVerifyInput {
 
 /** Limits for a verifier that runs on someone else's input. */
 export interface VerifyOptions {
-  /** Leave a ZIP that would inflate past MAX_EVIDENCE_* unchecked. On for the server; the CLI has no cap. */
+  /** Leave a ZIP that would inflate past MAX_EVIDENCE_*, or holds an entry or log line over its parse bound, unchecked. On for the server; the CLI has no cap. */
   capInflatedSize?: boolean;
 }
 
 const NOT_PROVIDED = "not provided";
+const UTF8 = new TextDecoder();
 
 /**
  * The bundled TSA roots and the person's own. Each of theirs is parsed here, before any check: one that is not a PEM
@@ -216,6 +260,9 @@ export async function verifyEvidencePackageOffline(
     if (msg.startsWith("ARCHIVE_TOO_LARGE")) return buildFatalReport(verifiedAt, msg, "indeterminate");
     return buildFatalReport(verifiedAt, `ARCHIVE_UNREADABLE: ${msg}`);
   }
+  // Parsing builds many times the bytes it reads: an entry over its bound is unchecked, as over the inflation cap.
+  const overBound = options.capInflatedSize ? entryOverParseBound(files) : null;
+  if (overBound) return buildFatalReport(verifiedAt, `ARCHIVE_TOO_LARGE: ${overBound} is too large to parse here; ${CLI_POINTER}`, "indeterminate");
 
   const requiredFiles = [
     "document.pdf",
@@ -293,19 +340,7 @@ export async function verifyEvidencePackageOffline(
     ? { status: "valid", detail: "Completion certificate JSON & PDF hashes match manifest" }
     : { status: "invalid", detail: "Completion certificate hash mismatch" };
 
-  // 6. Audit Chain verification
-  const auditRaw = Buffer.from(files["audit-events.jsonl"]!).toString("utf8").trim();
-  const auditLines = auditRaw ? auditRaw.split("\n").map(parseAuditLine) : [];
-  const badLine = auditLines.indexOf(null);
-  if (badLine >= 0) {
-    return buildFatalReport(verifiedAt, `PACKAGE_MALFORMED: line ${badLine + 1} of audit-events.jsonl is not a record or a range`);
-  }
-  const parsedAuditEvents = auditLines as Array<StoredAuditEvent | RedactedAuditRange>;
-  const auditRes = verifyAuditChainWithRedactions(parsedAuditEvents);
-  // The sequence at the end of each line, by its hash: a point the package names in the chain must be one of them.
-  const lineEnds = new Map(
-    parsedAuditEvents.map((l): [string, number] => ("redacted_range" in l ? [l.last_event_hash, l.last_sequence] : [l.event_hash, l.sequence]))
-  );
+  // The points the package names in the chain, read first so that only they are looked for while the log streams.
   // The certificate names the chain as it was when issued: record eventCount, whose hash must end a line.
   let certificatePoint: { rootHash?: unknown; eventCount?: unknown } | null | undefined;
   try {
@@ -314,8 +349,37 @@ export async function verifyEvidencePackageOffline(
   } catch {
     certificatePoint = undefined; // not JSON: no point to find
   }
-  const certificatePointOk =
-    typeof certificatePoint?.eventCount === "number" && lineEnds.get(certificatePoint.rootHash as string) === certificatePoint.eventCount;
+  // The TSA commitment's chain root must end a line too (checked with the token below).
+  const meta = files["tsa/response.tsr"] && files["tsa/meta.json"] ? tsaMetaOf(files["tsa/meta.json"]) : undefined;
+
+  // 6. Audit Chain verification, one line at a time: only the previous hash and the two points are kept.
+  const halt: { reason?: string; status?: "invalid" | "indeterminate" } = {};
+  let certificatePointSequence: unknown;
+  let tsaRootIsLineEnd = false;
+  const [maxLines, maxLineBytes] = options.capInflatedSize ? [MAX_AUDIT_LINES, MAX_AUDIT_LINE_BYTES] : [Infinity, Infinity];
+  function* auditLines(): Generator<StoredAuditEvent | RedactedAuditRange> {
+    let n = 0;
+    for (const bytes of jsonlLines(files["audit-events.jsonl"]!)) {
+      n += 1;
+      if (n > maxLines || bytes.length > maxLineBytes) {
+        const over = n > maxLines ? `has over ${MAX_AUDIT_LINES} lines` : `has a line over ${MAX_AUDIT_LINE_BYTES} bytes (line ${n})`;
+        Object.assign(halt, { status: "indeterminate", reason: `ARCHIVE_TOO_LARGE: audit-events.jsonl ${over}; ${CLI_POINTER}` });
+        return;
+      }
+      const line = parseAuditLine(UTF8.decode(bytes));
+      if (!line) {
+        Object.assign(halt, { status: "invalid", reason: `PACKAGE_MALFORMED: line ${n} of audit-events.jsonl is not a record or a range` });
+        return;
+      }
+      const [hash, sequence] = "redacted_range" in line ? [line.last_event_hash, line.last_sequence] : [line.event_hash, line.sequence];
+      if (hash === certificatePoint?.rootHash) certificatePointSequence = sequence;
+      if (hash === meta?.coreInput.auditChainRoot) tsaRootIsLineEnd = true;
+      yield line;
+    }
+  }
+  const auditRes = verifyAuditChainWithRedactions(auditLines());
+  if (halt.reason) return buildFatalReport(verifiedAt, halt.reason, halt.status);
+  const certificatePointOk = typeof certificatePoint?.eventCount === "number" && certificatePointSequence === certificatePoint.eventCount;
   const auditMatchesManifest =
     auditRes.valid &&
     certificatePointOk &&
@@ -341,7 +405,6 @@ export async function verifyEvidencePackageOffline(
   let tsaTimestamp: EvidenceVerificationReport["checks"]["tsaTimestamp"];
   /** Certificate expiry of the ZIP's own token, only when this verifier verified it. */
   let innerTokenNotAfter: string | undefined;
-  const meta = files["tsa/response.tsr"] && files["tsa/meta.json"] ? tsaMetaOf(files["tsa/meta.json"]) : undefined;
   if (meta === null) {
     tsaTimestamp = { status: "invalid", detail: "TSA_META_MALFORMED: tsa/meta.json is not in the shape Warin writes" };
   } else if (meta) {
@@ -360,7 +423,7 @@ export async function verifyEvidencePackageOffline(
       core.frozenPdfSha256 !== manifest.frozen_pdf.sha256 && "frozenPdfSha256",
       JSON.stringify(core.signerIntentSha256) !== JSON.stringify(manifest.signers.map((s) => s.consent?.intent_sha256)) &&
         "signerIntentSha256",
-      !lineEnds.has(core.auditChainRoot) && "auditChainRoot",
+      !tsaRootIsLineEnd && "auditChainRoot",
       t.token_sha256 !== sha256Hex(files["tsa/response.tsr"]!) && "tsa.token_sha256",
       t.message_imprint !== meta.messageImprint && "tsa.message_imprint",
       t.commitment_salt_b64 !== meta.commitmentSaltB64 && "tsa.commitment_salt_b64",
