@@ -28,6 +28,17 @@ import {
 /** Fingerprints in a trust bundle are full SHA-256 hex; a prefix would only ever match nothing. */
 export const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
 
+/**
+ * The most a package Warin makes can hold once inflated: the frozen and the final PDF, each allowed twice the upload limit
+ * (freezing writes object streams out as plain objects; the final one adds stamps and a document timestamp), plus one
+ * package limit for the rest: the completion certificate (about 3 MiB with its font), the consents and the audit log
+ * (about 200 bytes per redacted record).
+ */
+export const MAX_EVIDENCE_UNCOMPRESSED_BYTES =
+  4 * APP_PROTOCOL_CONSTANTS.MAX_PDF_BYTES + APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
+/** 10 files plus 9 per signer: over 1,000 signers. */
+export const MAX_EVIDENCE_ENTRIES = 10_000;
+
 export type TrustBundleVerifyStatus = "valid" | "invalid" | "indeterminate";
 
 /** Anchors held outside the operator's server. Without one, a package is never reported valid. */
@@ -116,6 +127,25 @@ function readPackageEntriesFromDir(dirPath: string): Record<string, Uint8Array> 
   return entries;
 }
 
+/**
+ * fflate allocates each entry at the size its central directory declares (a stored one at its stored size), so the
+ * declared sizes are added up in a first pass that inflates nothing.
+ */
+function unzipWithinCaps(zip: Uint8Array): Record<string, Uint8Array> {
+  let total = 0;
+  let count = 0;
+  unzipSync(zip, {
+    filter: (f) => {
+      total += Math.max(f.size, f.originalSize);
+      if (++count > MAX_EVIDENCE_ENTRIES || total > MAX_EVIDENCE_UNCOMPRESSED_BYTES) {
+        throw new Error(`ARCHIVE_TOO_LARGE: over ${MAX_EVIDENCE_ENTRIES} entries or ${MAX_EVIDENCE_UNCOMPRESSED_BYTES} bytes uncompressed`);
+      }
+      return false;
+    },
+  });
+  return unzipSync(zip);
+}
+
 /** The evidence record (.ers) and a later final PDF kept beside the ZIP. */
 export interface LongTermVerifyInput {
   evidenceRecord?: Uint8Array;
@@ -139,10 +169,10 @@ export async function verifyEvidencePackageOffline(
   let files: Record<string, Uint8Array>;
   try {
     files =
-      "zipBytes" in input ? unzipSync(input.zipBytes) : readPackageEntriesFromDir(input.dirPath);
+      "zipBytes" in input ? unzipWithinCaps(input.zipBytes) : readPackageEntriesFromDir(input.dirPath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : "ARCHIVE_READ_FAILED";
-    return buildFatalReport(verifiedAt, `ARCHIVE_UNREADABLE: ${msg}`);
+    return buildFatalReport(verifiedAt, msg.startsWith("ARCHIVE_TOO_LARGE") ? msg : `ARCHIVE_UNREADABLE: ${msg}`);
   }
 
   const requiredFiles = [

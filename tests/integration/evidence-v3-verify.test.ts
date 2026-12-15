@@ -8,7 +8,12 @@ import { createHash } from "node:crypto";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
 import { buildEvidenceRecord } from "../../src/evidence/ers.ts";
-import { verifyEvidencePackageOffline, type VerifierTrustBundle } from "../../src/evidence/verifier.ts";
+import {
+  MAX_EVIDENCE_ENTRIES,
+  MAX_EVIDENCE_UNCOMPRESSED_BYTES,
+  verifyEvidencePackageOffline,
+  type VerifierTrustBundle,
+} from "../../src/evidence/verifier.ts";
 import { DOC_TIMESTAMP_RESERVED_BYTES, appendDocTimestamp, appendDss, listDocTimestamps } from "../../src/pdf/doc-timestamp.ts";
 import {
   buildIncrementalPdfAppend,
@@ -376,6 +381,36 @@ describe("Evidence v3: a hostile PDF stays cheap to check", () => {
         expect(["invalid", "indeterminate"]).toContain(check.status);
         expect(extraMs).toBeLessThan(2000);
       }
+    } finally {
+      env.close();
+    }
+  });
+});
+
+describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
+  const refused = (report: { overallStatus: string; checks: { packageStructure: { status: string; detail: string } } }) => {
+    expect(report.overallStatus).toBe("invalid");
+    expect(report.checks.packageStructure.status).toBe("invalid");
+    expect(report.checks.packageStructure.detail).toStartWith("ARCHIVE_TOO_LARGE");
+  };
+
+  test("entries that inflate past the cap together, and too many entries, are refused at once by the API and the verifier", async () => {
+    // Two real deflate bombs, each under the cap alone: about 130 KiB on disk.
+    const zeros = new Uint8Array(Math.floor(MAX_EVIDENCE_UNCOMPRESSED_BYTES / 2) + 1);
+    const bomb = zipSync({ "document.pdf": zeros, "document-frozen.pdf": zeros }, { level: 1 });
+    expect(bomb.length).toBeLessThan(512 * 1024);
+    const t0 = performance.now();
+    refused(await verifyEvidencePackageOffline({ zipBytes: bomb }));
+    expect(performance.now() - t0).toBeLessThan(1000);
+
+    const many = zipSync(Object.fromEntries(Array.from({ length: MAX_EVIDENCE_ENTRIES + 1 }, (_, i) => [`f${i}`, new Uint8Array(0)])));
+    refused(await verifyEvidencePackageOffline({ zipBytes: many }));
+
+    const env = await createTestEnv("v3-zip-bomb");
+    try {
+      const res = await callApi(env.app, "/verify/package", { body: { packageZipBase64: b64(bomb) } });
+      expect(res.status).toBe(200);
+      refused((await res.json()) as Parameters<typeof refused>[0]);
     } finally {
       env.close();
     }
