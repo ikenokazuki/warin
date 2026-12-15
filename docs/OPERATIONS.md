@@ -162,6 +162,38 @@ Warin の検証（pkijs）は、自己署名でない起点をそのまま受け
 **独自の TSA**: 信頼するのは、登録した証明書だけ。ルートでなく、TSA の証明書を出す中間の証明書でもよい。中間証明書を URL から取りに行くこと（AIA）はしないので、トークンに中間の証明書が入っていなければ、その上のルートを登録しても確かめられない（そのときは中間の証明書そのものを登録する）。検証には次の影響がある。
 
 - アプリの中の検証（画面の検証・`POST /api/v1/verify/package`・受領記録の再検証・バックアップの復元の確認）は、これまでに登録した証明書を全部足す。登録は消さずに残す（表 `tsa_custom_roots`、追記だけ）ので、ほかの種類に変えても、証明書を入れ替えても、前の証明書のときに付けたタイムスタンプはアプリの中では確かめられる。新しいトークンを確かめるのは、いまの設定の起点だけ（接続の試験も同じ）。
+- 登録した証明書を外せる画面は無い（誤って登録した・鍵が漏れたときも、アプリの中では信頼し続ける）。外すときは、運営者が次の手順で DB から消す。
+  1. 管理画面の TSA の設定で、その証明書を使うのをやめる（ほかの種類にするか、別の証明書を登録する）。いまの設定に残っていると、設定を保存するたびに表に戻る。
+  2. アプリを止める（例: `podman stop warin`、Quadlet なら `systemctl --user stop japanese-contract`）。
+  3. 同じイメージに同じデータディレクトリを付けて登録の一覧を出し、外す行の番号（先頭の数）を確かめる。番号・登録の時刻・証明書の名前・SHA-256 の指紋が出る。
+
+     ```sh
+     podman run --rm --network none -v <データ>:/data:Z \
+       --entrypoint /usr/local/bin/bun <同じイメージ> \
+       -e 'import { Database } from "bun:sqlite"; import { X509Certificate } from "node:crypto"; for (const r of new Database("/data/db/app.sqlite").query("SELECT id, registered_at, pem FROM tsa_custom_roots ORDER BY id").all()) { const c = new X509Certificate(r.pem); console.log(r.id, r.registered_at, c.subject, c.fingerprint256); }'
+     ```
+
+  4. 次の SQL をファイル（例: `retire-tsa-root.sql`）に書き、`<番号>` を 3. の番号に置き換えて流す。表は追記だけに守ってあるので、消すあいだだけその守り（トリガー）を外し、同じ形で戻す。
+
+     ```sql
+     BEGIN;
+     DROP TRIGGER trg_tsa_custom_roots_no_delete;
+     DELETE FROM tsa_custom_roots WHERE id = <番号>;
+     CREATE TRIGGER trg_tsa_custom_roots_no_delete BEFORE DELETE ON tsa_custom_roots
+     BEGIN SELECT RAISE(ABORT, 'tsa_custom_roots is append-only: DELETE forbidden'); END;
+     COMMIT;
+     ```
+
+     ```sh
+     podman run --rm -i --network none -v <データ>:/data:Z \
+       --entrypoint /usr/local/bin/bun <同じイメージ> \
+       -e 'import { Database } from "bun:sqlite"; new Database("/data/db/app.sqlite").exec(await Bun.stdin.text())' < retire-tsa-root.sql
+     ```
+
+     `DB_PATH` を変えているときは、`/data/db/app.sqlite` をそのパスにする。
+  5. アプリを起動する（例: `podman start warin`）。
+
+  外したあと、その証明書の下で付けたタイムスタンプは、アプリの中の検証（画面の検証・`POST /api/v1/verify/package`・受領記録の再検証）で `TSA_CHAIN_INVALID` になり、その証拠パッケージは全体が `invalid` になる。バックアップの復元の確認も、そうした証拠パッケージを `EVIDENCE_PACKAGE_INVALID` として通さなくなる。外す前に取ったバックアップを復元すると、証明書は戻る。この操作は監査記録に残らないので、外した日・証明書の指紋・理由を運営の記録に残す。検証プログラム（CLI）は `--trust-bundle` で渡されたものだけを信頼するので、この操作の影響を受けない。
 - 検証プログラム（CLI）が信頼するのは、同梱の起点と `--trust-bundle` で渡された 1 つだけ。登録した証明書を検証する人に渡し、次の形で渡してもらう（README の 4 章）。渡さないと、ZIP の中の TSA のトークンが `TSA_CHAIN_INVALID` になって証拠パッケージは全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になる。
 
   ```sh
