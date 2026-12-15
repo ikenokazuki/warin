@@ -143,7 +143,9 @@ function unzipWithinCaps(zip: Uint8Array): Record<string, Uint8Array> {
     filter: (f) => {
       total += Math.max(f.size, f.originalSize);
       if (++count > MAX_EVIDENCE_ENTRIES || total > MAX_EVIDENCE_UNCOMPRESSED_BYTES) {
-        throw new Error(`ARCHIVE_TOO_LARGE: over ${MAX_EVIDENCE_ENTRIES} entries or ${MAX_EVIDENCE_UNCOMPRESSED_BYTES} bytes uncompressed`);
+        throw new Error(
+          `ARCHIVE_TOO_LARGE: over ${MAX_EVIDENCE_ENTRIES} entries or ${MAX_EVIDENCE_UNCOMPRESSED_BYTES} bytes uncompressed; verify it with the command-line verifier (cli/verify.ts), which has no such cap`
+        );
       }
       return false;
     },
@@ -157,6 +159,12 @@ export interface LongTermVerifyInput {
   pdf?: Uint8Array;
 }
 
+/** Limits for a verifier that runs on someone else's input. */
+export interface VerifyOptions {
+  /** Leave a ZIP that would inflate past MAX_EVIDENCE_* unchecked. On for the server; the CLI has no cap. */
+  capInflatedSize?: boolean;
+}
+
 const NOT_PROVIDED = "not provided";
 
 /**
@@ -166,7 +174,8 @@ export async function verifyEvidencePackageOffline(
   input: { zipBytes: Uint8Array } | { dirPath: string },
   trustBundle: VerifierTrustBundle = {},
   bitcoin: BitcoinVerifyInput = {},
-  longTerm: LongTermVerifyInput = {}
+  longTerm: LongTermVerifyInput = {},
+  options: VerifyOptions = {}
 ): Promise<EvidenceVerificationReport> {
   const verifiedAt = new Date().toISOString();
   const unverifiedItems: string[] = [];
@@ -174,7 +183,11 @@ export async function verifyEvidencePackageOffline(
   let files: Record<string, Uint8Array>;
   try {
     files =
-      "zipBytes" in input ? unzipWithinCaps(input.zipBytes) : readPackageEntriesFromDir(input.dirPath);
+      "zipBytes" in input
+        ? options.capInflatedSize
+          ? unzipWithinCaps(input.zipBytes)
+          : unzipSync(input.zipBytes)
+        : readPackageEntriesFromDir(input.dirPath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : "ARCHIVE_READ_FAILED";
     // Over the cap is unchecked, not proven bad.

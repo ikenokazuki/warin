@@ -3,9 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { zipSync } from "fflate";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
-import { MAX_EVIDENCE_ENTRIES } from "../../src/evidence/verifier.ts";
 import { renewedContracts } from "../helpers/renewal-fixture.ts";
 
 function runCli(args: string[]) {
@@ -46,22 +44,6 @@ describe("verifier CLI fingerprint arguments", () => {
     const run = runCli(["--ots", "/nonexistent/evidence.zip.ots", "--bitcoin-esplora", "ftp://x"]);
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("ftp://x");
-  });
-});
-
-describe("verifier CLI package over the size cap", () => {
-  test("a ZIP with too many entries is reported unchecked, not invalid", () => {
-    const dir = mkdtempSync(join(tmpdir(), "verify-cli-cap-"));
-    try {
-      const zip = join(dir, "evidence.zip");
-      writeFileSync(zip, zipSync(Object.fromEntries(Array.from({ length: MAX_EVIDENCE_ENTRIES + 1 }, (_, i) => [`f${i}`, new Uint8Array(0)]))));
-      const run = spawnSync("bun", ["run", "cli/verify.ts", "--package", zip], { cwd: process.cwd(), encoding: "utf8" });
-      expect(run.stdout).toContain("Overall Status: INDETERMINATE");
-      expect(run.stdout).toContain("- Package:      indeterminate (ARCHIVE_TOO_LARGE");
-      expect(run.status).toBe(0);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });
 
