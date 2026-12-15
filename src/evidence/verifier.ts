@@ -62,8 +62,11 @@ export interface EvidenceVerificationReport {
   packageSha256: string | null;
   checks: {
     packageStructure: VerificationItemResult;
-    /** docTimestamp: the manifest's record of the final PDF's document timestamp, given only when the hashes match. */
-    documentHash: VerificationItemResult & { docTimestamp?: EvidenceManifest["final_pdf"]["doc_timestamp"] };
+    /**
+     * docTimestamp: the manifest's record of the final PDF's document timestamp. Given only for a valid result anchored by
+     * the ZIP SHA-256 from outside, with a well-formed claim: the embedded token is not verified here.
+     */
+    documentHash: VerificationItemResult & { docTimestamp?: NonNullable<EvidenceManifest["final_pdf"]["doc_timestamp"]> };
     finalPdfRendering: VerificationItemResult;
     completionCertificate: VerificationItemResult;
     auditChain: VerificationItemResult & { eventCount: number; rootHash: string; disclosedCount: number; redactedCount: number };
@@ -172,12 +175,8 @@ export async function verifyEvidencePackageOffline(
     timingSafeEqualHex(frozenPdfSha256, manifest.frozen_pdf.sha256) &&
     frozenPdfBytes.length === manifest.frozen_pdf.size_bytes;
 
-  const documentHash: EvidenceVerificationReport["checks"]["documentHash"] = docHashOk
-    ? {
-        status: "valid",
-        detail: `Final and frozen PDF hashes match (${pdfBytes.length} bytes final)`,
-        docTimestamp: manifest.final_pdf.doc_timestamp ?? null,
-      }
+  const documentHash: VerificationItemResult = docHashOk
+    ? { status: "valid", detail: `Final and frozen PDF hashes match (${pdfBytes.length} bytes final)` }
     : { status: "invalid", detail: "Final or frozen PDF hash/size mismatch against Evidence Manifest" };
 
   // 2. The final PDF must be exactly the frozen PDF plus the stamps each signer consented to
@@ -250,11 +249,10 @@ export async function verifyEvidencePackageOffline(
       // An unverified token never carries an accreditation claim.
       tsaTimestamp = { status: tsaVerify.status, detail: tsaVerify.reason };
     } else {
-      const claim = manifest.tsa.accredited as Partial<Record<"service_id" | "service_name" | "list_date", unknown>> | null | undefined;
-      const wellFormed =
-        !!claim && [claim.service_id, claim.service_name, claim.list_date].every((v) => typeof v === "string" && v !== "");
+      const claim = manifest.tsa.accredited as ClaimFields | null | undefined;
       // A claim that is present but malformed is reported as a mismatch and never shown.
-      const malformed = !!claim && !wellFormed;
+      const malformed = isMalformedClaim(claim);
+      const wellFormed = !!claim && !malformed;
       const accreditedAtSeal: AccreditationResult | null = wellFormed
         ? { serviceId: claim.service_id as string, serviceName: claim.service_name as string, listDate: claim.list_date as string }
         : null;
@@ -352,6 +350,12 @@ export async function verifyEvidencePackageOffline(
     overallStatus = "indeterminate";
   }
 
+  // Nothing checked here covers the manifest's doc_timestamp but the ZIP SHA-256 given from outside (one that differs
+  // makes the result invalid); signer key fingerprints do not cover it, and the embedded token is not verified yet.
+  const docTs = manifest.final_pdf.doc_timestamp;
+  const showDocTs =
+    overallStatus === "valid" && !!trustBundle.packageSha256 && packageSha256 !== null && !!docTs && !isMalformedClaim(docTs.accredited);
+
   return {
     overallStatus,
     verifiedAt,
@@ -359,7 +363,7 @@ export async function verifyEvidencePackageOffline(
     packageSha256,
     checks: {
       packageStructure,
-      documentHash,
+      documentHash: showDocTs ? { ...documentHash, docTimestamp: docTs } : documentHash,
       finalPdfRendering,
       completionCertificate,
       auditChain,
@@ -370,6 +374,13 @@ export async function verifyEvidencePackageOffline(
     },
     unverifiedItems,
   };
+}
+
+type ClaimFields = Partial<Record<"service_id" | "service_name" | "list_date", unknown>>;
+
+/** A claim that is present without all three fields as non-empty strings. */
+function isMalformedClaim(claim: ClaimFields | null | undefined): boolean {
+  return !!claim && ![claim.service_id, claim.service_name, claim.list_date].every((v) => typeof v === "string" && v !== "");
 }
 
 async function checkFinalPdfRendering(

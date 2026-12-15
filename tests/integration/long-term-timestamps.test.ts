@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { zipSync } from "fflate";
 import { latestFinalPdf } from "../../src/contracts/downloads.ts";
-import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
+import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
+import { signerKeyFingerprint } from "../../src/crypto/pqc/mldsa.ts";
 import type { RevocationFetcher } from "../../src/evidence/revocation.ts";
-import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
+import type { TimestampProvider } from "../../src/evidence/tsa.ts";
+import { verifyEvidencePackageOffline, type VerifierTrustBundle } from "../../src/evidence/verifier.ts";
 import { listDocTimestamps } from "../../src/pdf/doc-timestamp.ts";
 import {
   callApi,
@@ -24,14 +27,18 @@ interface FinalPdfManifest {
   doc_timestamp: {
     gen_time: string;
     accredited: { service_id: string; service_name: string; list_date: string } | null;
-    revocation_status: string;
+    revocation_status: "included" | "missing";
   } | null;
 }
 
-/** Completes a one-signer contract with the test TSA (enabled or not) and the given revocation fetcher. */
-async function complete(tsa: TestTsa, opts: { enabled: boolean; revocation?: RevocationFetcher }) {
+/** Completes a one-signer contract with the test TSA (enabled or not), the given revocation fetcher and optionally a provider wrapping it. */
+async function complete(tsa: TestTsa, opts: { enabled: boolean; revocation?: RevocationFetcher; provider?: TimestampProvider }) {
   const env = await createTestEnv("long-term", {
-    tsa: { provider: tsa.provider, trustedRootPems: [tsa.rootPem], ...(opts.revocation ? { revocation: opts.revocation } : {}) },
+    tsa: {
+      provider: opts.provider ?? tsa.provider,
+      trustedRootPems: [tsa.rootPem],
+      ...(opts.revocation ? { revocation: opts.revocation } : {}),
+    },
   });
   if (opts.enabled) {
     env.db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1 WHERE id = 1").run(new Date().toISOString());
@@ -132,6 +139,64 @@ describe("document timestamp at completion", () => {
         detail: "document.pdf equals the frozen PDF with the consented stamps drawn and its document timestamp",
       });
       expect(report.overallStatus).toBe("valid");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the verify report gives the manifest's doc timestamp only for a valid result anchored by the ZIP SHA-256", async () => {
+    const tsa = await createTestTsa();
+    const { env, fc, zipBytes, files, manifest } = await complete(tsa, { enabled: true });
+    try {
+      const verify = (zip: Uint8Array, bundle: VerifierTrustBundle) =>
+        verifyEvidencePackageOffline({ zipBytes: zip }, { trustedTsaRootPem: tsa.rootPem, ...bundle });
+
+      const anchored = await verify(zipBytes, { packageSha256: sha256Hex(zipBytes) });
+      expect(anchored.overallStatus).toBe("valid");
+      expect(anchored.checks.documentHash.docTimestamp).toEqual(manifest.final_pdf.doc_timestamp!);
+
+      const unanchored = await verify(zipBytes, {});
+      expect(unanchored.overallStatus).toBe("indeterminate");
+      expect(unanchored.checks.documentHash.docTimestamp).toBeUndefined();
+
+      // Signer key fingerprints make the result valid but do not cover the manifest's doc_timestamp.
+      const dir = `signer-consents/000001-${fc.signers[0]!.contractSignerId}/`;
+      const fingerprint = signerKeyFingerprint(files[dir + "webauthn-credential-public-key.cose"]!, files[dir + "mldsa65-public-key.bin"]!);
+      const byKeys = await verify(zipBytes, { trustedSignerKeyFingerprints: [fingerprint] });
+      expect(byKeys.overallStatus).toBe("valid");
+      expect(byKeys.checks.documentHash.docTimestamp).toBeUndefined();
+
+      // A malformed accreditation claim is never shown, even in an anchored ZIP.
+      const m = decodeStrictCbor<{ final_pdf: FinalPdfManifest }>(files["evidence.cbor"]!);
+      m.final_pdf.doc_timestamp!.accredited = { service_id: "svc-x", service_name: "", list_date: "2026-12-01" };
+      const forged = zipSync({ ...files, "evidence.cbor": encodeCanonicalCbor(m) });
+      const forgedReport = await verify(forged, { packageSha256: sha256Hex(forged) });
+      expect(forgedReport.overallStatus).toBe("valid");
+      expect(forgedReport.checks.documentHash.docTimestamp).toBeUndefined();
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a stamp that throws an error without a message still records the failure", async () => {
+    const tsa = await createTestTsa();
+    let first = true;
+    const provider: TimestampProvider = {
+      providerId: tsa.provider.providerId,
+      async submit(tsq) {
+        if (first) {
+          first = false;
+          throw new Error();
+        }
+        return tsa.provider.submit(tsq);
+      },
+    };
+    const { env, manifest, finalPdf, auditTypes } = await complete(tsa, { enabled: true, provider });
+    try {
+      expect(listDocTimestamps(finalPdf.bytes)).toHaveLength(0);
+      expect(auditTypes).toContain("TSA_DOC_TIMESTAMP_FAILED");
+      expect(manifest.final_pdf.doc_timestamp_status).toBe("failed");
+      expect(manifest.final_pdf.doc_timestamp_failure_code).toBe("TSA_DOC_TIMESTAMP_FAILED");
     } finally {
       env.close();
     }

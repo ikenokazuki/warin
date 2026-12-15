@@ -1518,7 +1518,8 @@ async function finalizeOnce(deps: WorkflowDeps, contractId: string): Promise<Fin
         finalPdf = stamped.pdf;
         docTimestamp = stamped.record;
       } catch (err) {
-        docTimestampFailure = err instanceof Error ? err.message : "TSA_DOC_TIMESTAMP_FAILED";
+        // An attempted stamp always records a code, even for an error without a message.
+        docTimestampFailure = (err instanceof Error && err.message) || "TSA_DOC_TIMESTAMP_FAILED";
       }
     }
     const finalBlob = deps.blobStore.putBlob(finalPdf, {
