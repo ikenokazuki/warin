@@ -37,8 +37,17 @@ function setValue(dict: string, key: string, value: string): string {
   return dict.slice(0, start) + value + dict.slice(start + old.length);
 }
 
+// Bounded quantifiers throughout: these read untrusted PDFs, and an unbounded run would make the scan quadratic.
 function refsIn(s: string): string[] {
-  return s.match(/\d+\s+\d+\s+R/g)?.map((r) => r.replace(/\s+/g, " ")) ?? [];
+  return s.match(/\b\d{1,10}\s{1,32}\d{1,5}\s{1,32}R/g)?.map((r) => r.replace(/\s+/g, " ")) ?? [];
+}
+
+/** The text between the first "[" at or after `at` and the next "]", found with indexOf (linear on any input). */
+function arrayBodyAt(text: string, at: number): string {
+  const open = text.indexOf("[", at);
+  const close = open === -1 ? -1 : text.indexOf("]", open);
+  if (close === -1) throw new Error(`ARRAY_UNREADABLE at ${at}`);
+  return text.slice(open + 1, close);
 }
 
 /** The catalog (with its object number) and the loaded xref state of the latest revision. */
@@ -91,7 +100,7 @@ export async function appendDocTimestamp(
     let f = form;
     if (fields && /^\d+\s+\d+\s+R$/.test(fields)) {
       const n = parseRefNum(fields);
-      const inner = text.slice(state.objects.get(n)!).match(/\[([^\]]*)\]/)![1]!.trim();
+      const inner = arrayBodyAt(text, state.objects.get(n)!).trim();
       toWrite.push({ objNum: n, rawBody: latin1(`[ ${inner} ${fieldRef} ]`) });
     } else {
       const inner = fields ? fields.slice(1, -1).trim() : "";
@@ -137,7 +146,7 @@ function dssRefs(opened: ReturnType<typeof open>): (key: DssKey) => string[] {
   return (key) => {
     const v = readValue(dss, key);
     if (!v) return [];
-    if (/^\d+\s+\d+\s+R$/.test(v)) return refsIn(text.slice(state.objects.get(parseRefNum(v))!).match(/\[([^\]]*)\]/)![1]!);
+    if (/^\d+\s+\d+\s+R$/.test(v)) return refsIn(arrayBodyAt(text, state.objects.get(parseRefNum(v))!));
     return refsIn(v);
   };
 }
@@ -174,22 +183,32 @@ export function appendDss(pdf: Uint8Array, vd: Pick<ValidationData, "certs" | "o
   return new Uint8Array(buildIncrementalPdfAppend(buf, state, next, toWrite, state.trailerExtra));
 }
 
-/** The bytes of the streams the latest /DSS lists, as appendDss wrote them (direct /Length). */
-function readDss(pdf: Uint8Array): Pick<ValidationData, "certs" | "ocsps" | "crls"> {
+/**
+ * The streams the latest /DSS of `pdf` lists beyond those of `stamped`'s, read exactly as appendDss writes them. Only
+ * these are read (earlier ones may come from another writer), and never more bytes in all than `pdf` holds.
+ */
+function readAddedDss(pdf: Uint8Array, stamped: Uint8Array): Pick<ValidationData, "certs" | "ocsps" | "crls"> {
   const opened = open(pdf);
   const { buf, text, state } = opened;
-  const refs = dssRefs(opened);
+  const after = dssRefs(opened);
+  const before = dssRefs(open(stamped));
+  const header = /(\d{1,10}) 0 obj\n<< \/Length (\d{1,10}) >>\nstream\n/y;
+  let total = 0;
   const streamOf = (ref: string): Uint8Array => {
     const at = state.objects.get(parseRefNum(ref));
     if (at === undefined) throw new Error(`DSS_STREAM_MISSING: ${ref}`);
-    const { dict } = readIndirectObjectDict(text, at);
-    const length = Number(readValue(dict, "Length"));
-    const kw = text.indexOf("stream", text.indexOf(dict, at) + dict.length);
-    const start = kw + "stream".length + (text.startsWith("\r\n", kw + 6) ? 2 : 1);
-    if (kw === -1 || !Number.isInteger(length) || start + length > buf.length) throw new Error(`DSS_STREAM_UNREADABLE: ${ref}`);
+    header.lastIndex = at;
+    const m = header.exec(text);
+    if (!m || Number(m[1]) !== parseRefNum(ref)) throw new Error(`DSS_STREAM_UNREADABLE: ${ref}`);
+    const start = at + m[0].length;
+    const length = Number(m[2]);
+    total += length;
+    if (start + length > buf.length) throw new Error(`DSS_STREAM_UNREADABLE: ${ref}`);
+    if (total > buf.length) throw new Error("DSS_STREAMS_EXCEED_PDF");
     return new Uint8Array(buf.subarray(start, start + length));
   };
-  return { certs: refs("Certs").map(streamOf), ocsps: refs("OCSPs").map(streamOf), crls: refs("CRLs").map(streamOf) };
+  const added = (key: DssKey) => after(key).slice(before(key).length).map(streamOf);
+  return { certs: added("Certs"), ocsps: added("OCSPs"), crls: added("CRLs") };
 }
 
 /**
@@ -220,13 +239,7 @@ export async function rebuildTimestampSteps(base: Uint8Array, pdf: Uint8Array): 
     if (!pdfStartsWith(stamped)) return stamped;
     // This step's DSS is the one the next document timestamp's revision still points to (or the last one).
     const next = added[i + 1];
-    const after = readDss(next ? pdf.subarray(0, next.byteRange[2] + next.byteRange[3]) : pdf);
-    const before = readDss(stamped);
-    cur = appendDss(stamped, {
-      certs: after.certs.slice(before.certs.length),
-      ocsps: after.ocsps.slice(before.ocsps.length),
-      crls: after.crls.slice(before.crls.length),
-    });
+    cur = appendDss(stamped, readAddedDss(next ? pdf.subarray(0, next.byteRange[2] + next.byteRange[3]) : pdf, stamped));
     if (!pdfStartsWith(cur)) return cur;
   }
   return cur;
@@ -237,16 +250,24 @@ export interface DocTimestampEntry {
   tokenDer: Uint8Array;
 }
 
-/** Document timestamps in the order they were written. */
+/**
+ * Document timestamps in the order they were written. Linear on any input: the pattern's gaps are bounded (appendDocTimestamp
+ * writes about 50 characters between /DocTimeStamp and /ByteRange), a /Contents larger than the reservation is skipped, and
+ * each /Contents must lie after the previous one's, so no byte is decoded twice.
+ */
 export function listDocTimestamps(pdf: Uint8Array): DocTimestampEntry[] {
   const buf = Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength);
   const text = buf.toString("latin1");
-  const re = /\/Type\s*\/DocTimeStamp[^>]*?\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g;
+  const re =
+    /\/Type\s{0,32}\/DocTimeStamp[^>]{0,128}?\/ByteRange\s{0,32}\[\s{0,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{0,32}\]/g;
   const out: DocTimestampEntry[] = [];
+  let lastEnd = 0;
   for (const m of text.matchAll(re)) {
     const br = [m[1], m[2], m[3], m[4]].map(Number) as [number, number, number, number];
     const [a, b, c, d] = br;
     if (a !== 0 || b < 1 || c <= b + 1 || c + d > buf.length || buf[b] !== 0x3c || buf[c - 1] !== 0x3e) continue;
+    if (c - b - 2 > 2 * DOC_TIMESTAMP_RESERVED_BYTES || b < lastEnd) continue;
+    lastEnd = c;
     const der = Buffer.from(buf.toString("latin1", b + 1, c - 1), "hex");
     // The token is padded with zeros: cut at the end of the first DER element.
     let len = der[1] ?? 0;

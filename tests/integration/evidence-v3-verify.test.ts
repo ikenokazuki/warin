@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { unzipSync, zipSync } from "fflate";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
 import { buildEvidenceRecord } from "../../src/evidence/ers.ts";
 import { verifyEvidencePackageOffline, type VerifierTrustBundle } from "../../src/evidence/verifier.ts";
-import { appendDocTimestamp, appendDss, listDocTimestamps } from "../../src/pdf/doc-timestamp.ts";
+import { DOC_TIMESTAMP_RESERVED_BYTES, appendDocTimestamp, appendDss, listDocTimestamps } from "../../src/pdf/doc-timestamp.ts";
 import {
   buildIncrementalPdfAppend,
   getPageObjectNumbers,
@@ -258,17 +259,24 @@ describe("Evidence v3: the evidence record and the renewed PDF", () => {
     const r = await renewedContracts("v3-ers-inner");
     try {
       const { a } = r;
-      const zipSha = new Uint8Array(createHash("sha256").update(a.zipBytes).digest());
+      const sha = (zip: Uint8Array) => new Uint8Array(createHash("sha256").update(zip).digest());
+      const trust: VerifierTrustBundle = { trustedTsaRootPem: r.tsaRootPem };
       // A first archive timestamp made at the very moment the ZIP's token certificate expires.
-      const late = await buildEvidenceRecord(zipSha, r.stampAt(r.certNotAfter));
-      const trust: VerifierTrustBundle = { trustedTsaRootPem: r.tsaRootPem, packageSha256: sha256Hex(a.zipBytes) };
+      const late = await buildEvidenceRecord(sha(a.zipBytes), r.stampAt(r.certNotAfter));
       const report = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, trust, {}, { evidenceRecord: late });
       expect(report.checks.tsaTimestamp.status).toBe("valid");
       expect(report.checks.evidenceRecord).toMatchObject({ status: "invalid", detail: "RENEWAL_AFTER_EXPIRY at 0" });
-      // Without the ZIP's token verified (its root not trusted) there is no inner expiry to apply.
-      const untrusted = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, { packageSha256: sha256Hex(a.zipBytes) }, {}, { evidenceRecord: late });
-      expect(untrusted.checks.tsaTimestamp.status).not.toBe("valid");
-      expect(untrusted.checks.evidenceRecord.detail).not.toBe("RENEWAL_AFTER_EXPIRY at 0");
+
+      // The same ZIP with only its own token broken; the record's tokens still verify. Its manifest still states the
+      // certificate expiry, but an unverified token gives none, so the same late record is valid.
+      const files = unzipSync(a.zipBytes);
+      const tsr = files["tsa/response.tsr"]!.slice();
+      tsr[tsr.length - 1] = tsr[tsr.length - 1]! ^ 0xff;
+      const broken = zipSync({ ...files, "tsa/response.tsr": tsr });
+      const lateOverBroken = await buildEvidenceRecord(sha(broken), r.stampAt(r.certNotAfter));
+      const brokenReport = await verifyEvidencePackageOffline({ zipBytes: broken }, trust, {}, { evidenceRecord: lateOverBroken });
+      expect(brokenReport.checks.tsaTimestamp.status).toBe("invalid");
+      expect(brokenReport.checks.evidenceRecord).toMatchObject({ status: "valid", chain: [{ genTime: new Date(r.certNotAfter).toISOString() }] });
     } finally {
       r.env.close();
     }
@@ -316,13 +324,60 @@ describe("Evidence v3: the evidence record and the renewed PDF", () => {
       expect(report.checks.pdfPrefix.status).toBe("valid");
       expect(report.overallStatus).toBe("valid");
 
-      const big = await callApi(r.env.app, "/verify/package", {
-        body: { packageZipBase64: b64(a.zipBytes), evidenceRecordBase64: b64(new Uint8Array(1024 * 1024 + 1)) },
-      });
-      expect(big.status).toBe(413);
-      expect(((await big.json()) as { error: string }).error).toBe("EVIDENCE_RECORD_TOO_LARGE");
+      // The base64 of 1 MiB + 3 bytes is longer than any 1 MiB record's; and a string one character over that length
+      // that would decode to nothing shows the refusal comes before decoding.
+      const cap = Math.ceil((1024 * 1024) / 3) * 4;
+      for (const evidenceRecordBase64 of [b64(new Uint8Array(1024 * 1024 + 3)), "!".repeat(cap + 1)]) {
+        expect(evidenceRecordBase64.length).toBeGreaterThan(cap);
+        const big = await callApi(r.env.app, "/verify/package", { body: { packageZipBase64: b64(a.zipBytes), evidenceRecordBase64 } });
+        expect(big.status).toBe(413);
+        expect(((await big.json()) as { error: string }).error).toBe("EVIDENCE_RECORD_TOO_LARGE");
+      }
     } finally {
       r.env.close();
+    }
+  });
+});
+
+/** How much longer the verifier takes with this PDF than without it, and its pdfPrefix check. */
+async function timedPdfCheck(zipBytes: Uint8Array, pdf: Uint8Array) {
+  const t0 = performance.now();
+  await verifyEvidencePackageOffline({ zipBytes });
+  const t1 = performance.now();
+  const report = await verifyEvidencePackageOffline({ zipBytes }, {}, {}, { pdf });
+  return { check: report.checks.pdfPrefix, extraMs: performance.now() - t1 - (t1 - t0) };
+}
+
+describe("Evidence v3: a hostile PDF stays cheap to check", () => {
+  test("a few MiB of DocTimeStamp markers with no '>' after document.pdf are judged quickly", async () => {
+    const env = await createTestEnv("v3-pdf-junk");
+    try {
+      const { zipBytes, files } = await sealedTwoPartyZip(env);
+      const junk = Buffer.from("/Type/DocTimeStamp".repeat(Math.ceil((3 * 1024 * 1024) / 18)), "latin1");
+      const { check, extraMs } = await timedPdfCheck(zipBytes, new Uint8Array(Buffer.concat([files["document.pdf"]!, junk])));
+      expect(["invalid", "indeterminate"]).toContain(check.status);
+      expect(extraMs).toBeLessThan(2000);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("many DocTimeStamp entries pointing at one range are judged quickly", async () => {
+    const env = await createTestEnv("v3-pdf-one-range");
+    try {
+      const { zipBytes, files } = await sealedTwoPartyZip(env);
+      const doc = files["document.pdf"]!;
+      // A range far over the reserved size, and one of exactly the reserved size that every entry shares.
+      for (const [hexChars, entries] of [[4 * 1024 * 1024, 2_000], [2 * DOC_TIMESTAMP_RESERVED_BYTES, 100_000]] as const) {
+        const range = ` <${"0".repeat(hexChars)}>`;
+        const entry = `/Type/DocTimeStamp/ByteRange[0 ${doc.length + 1} ${doc.length + range.length} 0]`;
+        const pdf = new Uint8Array(Buffer.concat([doc, Buffer.from(range + entry.repeat(entries), "latin1")]));
+        const { check, extraMs } = await timedPdfCheck(zipBytes, pdf);
+        expect(["invalid", "indeterminate"]).toContain(check.status);
+        expect(extraMs).toBeLessThan(2000);
+      }
+    } finally {
+      env.close();
     }
   });
 });
