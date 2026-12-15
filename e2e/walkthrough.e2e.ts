@@ -478,6 +478,29 @@ test.describe.serial("通し試験", () => {
         );
       });
 
+      await test.step("監査ログ", async () => {
+        // Pages of 5 records, so the second one is read with 「さらに読み込む」.
+        const pattern = "**/api/v1/audit/events*";
+        await owner.route(pattern, (route) => {
+          const url = new URL(route.request().url());
+          url.searchParams.set("limit", "5");
+          return route.continue({ url: url.toString() });
+        });
+        await owner.goto("/audit", { waitUntil: "networkidle" });
+        await waitText(owner, "VALID");
+        const rows = owner.locator("table tbody tr");
+        await expect(rows).toHaveCount(5);
+        await click(owner, "さらに読み込む");
+        await expect(rows).toHaveCount(10);
+        await owner.unroute(pattern);
+        const seqs = (await owner.locator("table tbody tr td:first-child").allInnerTexts()).map(Number);
+        await check(
+          "監査ログ: 新しい順に 1 ページずつ出て、「さらに読み込む」で続きが番号の抜けなく出る",
+          seqs.every((s, i) => i === 0 || s === seqs[i - 1]! - 1),
+          seqs.join(",")
+        );
+      });
+
       await test.step("12. favicon とログアウト", async () => {
         const icon = await owner.evaluate(async () => {
           const href = document.querySelector('link[rel="icon"]')?.getAttribute("href");

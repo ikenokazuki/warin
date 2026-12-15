@@ -94,12 +94,33 @@ export function SearchPage() {
   );
 }
 
-/** Screen 11: Audit Log */
+interface AuditEventsPage {
+  chainStatus: { valid: boolean; checkedCount: number; rootHash: string };
+  events: Array<Record<string, unknown>>;
+  hasMore: boolean;
+}
+
+/** Screen 11: Audit Log (newest first, one page at a time) */
 export function AuditLogPage() {
-  const initial = useLoaderData() as {
-    chainStatus: { valid: boolean; checkedCount: number; rootHash: string };
-    events: Array<Record<string, unknown>>;
-  };
+  const initial = useLoaderData() as AuditEventsPage;
+  const [events, setEvents] = useState(initial.events);
+  const [hasMore, setHasMore] = useState(initial.hasMore);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function loadMore() {
+    setBusy(true);
+    setError("");
+    try {
+      const page = await apiFetch<AuditEventsPage>(`/audit/events?beforeSequence=${String(events.at(-1)?.["sequence"])}`);
+      setEvents([...events, ...page.events]);
+      setHasMore(page.hasMore);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div>
@@ -120,7 +141,7 @@ export function AuditLogPage() {
             <tr><th>Seq</th><th>イベント</th><th>対象</th><th>時刻 (Server UTC)</th><th>Hash</th></tr>
           </thead>
           <tbody>
-            {initial.events.map((ev) => (
+            {events.map((ev) => (
               <tr key={String(ev["sequence"])}>
                 <td>{String(ev["sequence"])}</td>
                 <td>{String(ev["eventType"])}</td>
@@ -131,6 +152,12 @@ export function AuditLogPage() {
             ))}
           </tbody>
         </table>
+        {hasMore && (
+          <button type="button" className="btn" disabled={busy} onClick={() => void loadMore()} style={{ marginTop: 12 }}>
+            さらに読み込む
+          </button>
+        )}
+        <div role="status">{error && <p>{error}</p>}</div>
       </div>
     </div>
   );

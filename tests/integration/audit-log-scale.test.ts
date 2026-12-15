@@ -4,12 +4,14 @@ import { appendAuditEvent } from "../../src/evidence/audit-chain.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import {
   addFrozenContract,
+  callApi,
   confirmIntentWithPasskey,
   createFrozenContract,
   createTestEnv,
   loadEvidenceZip,
   registerSignerPasskey,
   sealedPackageId,
+  sessionFor,
   type FrozenContract,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
@@ -84,4 +86,38 @@ describe("Audit log at scale", () => {
       env.close();
     }
   }, 120_000);
+
+  test("GET /audit/events returns pages newest first and continues with beforeSequence", async () => {
+    const env = await createTestEnv("audit-log-pages");
+    try {
+      const fc = await createFrozenContract(env, {
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      const session = sessionFor(env, fc.tenantId, fc.ownerUserId);
+      appendLogins(env, fc.tenantId, 450);
+      const total = (env.db.query("SELECT COUNT(*) AS n FROM audit_events").get() as { n: number }).n;
+      type Page = { chainStatus: { valid: boolean; checkedCount: number }; events: Array<{ sequence: number }>; hasMore: boolean };
+      const get = (q: string) => callApi(env.app, `/audit/events${q}`, { session });
+      const down = (from: number, to: number) => Array.from({ length: from - to + 1 }, (_, i) => from - i);
+
+      const first = (await (await get("")).json()) as Page;
+      expect(first.chainStatus).toMatchObject({ valid: true, checkedCount: total });
+      expect(first.events.map((e) => e.sequence)).toEqual(down(total, total - 199));
+      expect(first.hasMore).toBe(true);
+
+      const next = (await (await get(`?beforeSequence=${total - 199}&limit=100`)).json()) as Page;
+      expect(next.events.map((e) => e.sequence)).toEqual(down(total - 200, total - 299));
+      expect(next.hasMore).toBe(true);
+
+      const rest = (await (await get(`?beforeSequence=${total - 299}&limit=1000`)).json()) as Page;
+      expect(rest.events.map((e) => e.sequence)).toEqual(down(total - 300, 1));
+      expect(rest.hasMore).toBe(false);
+
+      expect((await get("?limit=1001")).status).toBe(400);
+      expect((await get("?limit=0")).status).toBe(400);
+      expect((await get("?beforeSequence=abc")).status).toBe(400);
+    } finally {
+      env.close();
+    }
+  });
 });
