@@ -121,17 +121,28 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
     return c.json(report);
   });
 
+  // The whole chain is checked one record at a time; only one page of records, newest first, is returned.
   r.get("/audit/events", (c) => {
     const session = requireSession(c, ["owner", "admin", "operator", "auditor"]);
+    const q = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(1000).default(200),
+        beforeSequence: z.coerce.number().int().min(1).optional(),
+      })
+      .parse(c.req.query());
+    const chainCheck = verifyAuditChain(
+      services.db
+        .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
+        .iterate(session.tenantId) as IterableIterator<StoredAuditEvent>
+    );
     const rows = services.db
-      .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
-      .all(session.tenantId) as StoredAuditEvent[];
-
-    const chainCheck = verifyAuditChain(rows);
+      .query("SELECT * FROM audit_events WHERE tenant_id = ?1 AND sequence < ?2 ORDER BY sequence DESC LIMIT ?3")
+      .all(session.tenantId, q.beforeSequence ?? Number.MAX_SAFE_INTEGER, q.limit + 1) as StoredAuditEvent[];
 
     return c.json({
       chainStatus: chainCheck,
-      events: rows.map((ev) => ({
+      hasMore: rows.length > q.limit,
+      events: rows.slice(0, q.limit).map((ev) => ({
         sequence: ev.sequence,
         id: ev.id,
         eventType: ev.event_type,
