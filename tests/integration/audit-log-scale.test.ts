@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { heapStats } from "bun:jsc";
 import { appendAuditEvent } from "../../src/evidence/audit-chain.ts";
+import { sealEvidencePackage } from "../../src/evidence/package.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import {
   addFrozenContract,
@@ -19,6 +20,15 @@ import {
 const EVENTS = 50_000;
 /** One redacted line of the old package format (one per record); a loaded record weighs more. */
 const REDACTED_LINE_BYTES = 198;
+
+/** What a host root could do: lift the append-only triggers and change one record's hash. */
+function breakChainAt(env: TestEnv, sequence: number): void {
+  const triggers = env.db
+    .query("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_events'")
+    .all() as Array<{ name: string }>;
+  for (const { name } of triggers) env.db.run(`DROP TRIGGER ${name}`);
+  env.db.query("UPDATE audit_events SET event_hash = ?1 WHERE sequence = ?2").run("f".repeat(64), sequence);
+}
 
 /** Appends n organization-wide records (logins) in one transaction, chained like any other record. */
 function appendLogins(env: TestEnv, tenantId: string, n: number): void {
@@ -121,6 +131,49 @@ describe("Audit log at scale", () => {
       expect((await get("?limit=1001")).status).toBe(400);
       expect((await get("?limit=0")).status).toBe(400);
       expect((await get("?beforeSequence=abc")).status).toBe(400);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a broken chain is reported on every read, and does not jam the next one", async () => {
+    const env = await createTestEnv("audit-log-broken");
+    try {
+      const fc = await createFrozenContract(env, {
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      // The first seal fails when it writes the ZIP, so the contract waits for a retried seal.
+      const store = env.deps.blobStore;
+      const put = store.putBlob.bind(store);
+      store.putBlob = (...args: Parameters<typeof put>) => {
+        if (args[1].contentType === "application/zip") throw new Error("DISK_FULL");
+        return put(...args);
+      };
+      const auth = await registerSignerPasskey(env, fc.signers[0]!.inviteToken);
+      expect((await confirmIntentWithPasskey(env, fc.signers[0]!.inviteToken, auth)).confirmed.finalizeError).toBe("FINALIZE_FAILED");
+      store.putBlob = put;
+
+      breakChainAt(env, 3);
+      const session = sessionFor(env, fc.tenantId, fc.ownerUserId);
+      // A long-running server keeps the log's statement in Bun's query cache; the test's cache is full, so empty it.
+      env.db.clearQueryCache();
+      for (const _ of [1, 2]) {
+        const res = await callApi(env.app, "/audit/events", { session });
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as { chainStatus: { valid: boolean; error: string } }).chainStatus).toMatchObject({
+          valid: false,
+          error: "EVENT_HASH_MISMATCH at sequence=3",
+        });
+      }
+      const seal = () =>
+        sealEvidencePackage(env.db, env.deps.blobStore, { contractId: fc.contractId, actorUserId: fc.ownerUserId, actorRole: "owner", tsa: env.deps.tsa }).then(
+          () => "sealed",
+          (err: unknown) => (err instanceof Error ? err.message : String(err))
+        );
+      env.db.clearQueryCache();
+      expect(await seal()).toStartWith("AUDIT_CHAIN_BROKEN_BEFORE_SEAL");
+      expect(await seal()).toStartWith("AUDIT_CHAIN_BROKEN_BEFORE_SEAL");
+      expect((await callApi(env.app, "/audit/events", { session })).status).toBe(200);
     } finally {
       env.close();
     }

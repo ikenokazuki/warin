@@ -6,7 +6,7 @@ import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
 import { enqueueBitcoinAnchor } from "./bitcoin/anchor-store.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
-import { appendAuditEvent, verifyAuditChain, type RedactedAuditRange, type StoredAuditEvent } from "./audit-chain.ts";
+import { appendAuditEvent, auditRowsOf, verifyAuditChain, type RedactedAuditRange, type StoredAuditEvent } from "./audit-chain.ts";
 import { contractAuditEventIds } from "./contract-audit-scope.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
 import { getPdfTimestamp } from "./long-term.ts";
@@ -447,11 +447,7 @@ export async function sealEvidencePackage(
   const consentBySigner = new Map(signerIdsInOrder.map((id) => [id, loadSignerConsentEvidence(db, id)]));
 
   // Read the organization's log one record at a time: it grows with every contract.
-  const auditRows = () =>
-    db
-      .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
-      .iterate(contract.tenant_id) as IterableIterator<StoredAuditEvent>;
-  const auditPreCheck = verifyAuditChain(auditRows());
+  const auditPreCheck = verifyAuditChain(auditRowsOf(db, contract.tenant_id));
   if (!auditPreCheck.valid) {
     throw new Error(`AUDIT_CHAIN_BROKEN_BEFORE_SEAL: ${auditPreCheck.error}`);
   }
@@ -522,7 +518,7 @@ export async function sealEvidencePackage(
   const ownAuditIds = contractAuditEventIds(db, contract.tenant_id, opts.contractId);
   const auditLines: string[] = [];
   const auditVerified = verifyAuditChain(
-    exportAuditLines(auditRows(), ownAuditIds, new Set([auditPreCheck.rootHash, cert.canonicalPayload.auditChain.rootHash]), auditLines)
+    exportAuditLines(auditRowsOf(db, contract.tenant_id), ownAuditIds, new Set([auditPreCheck.rootHash, cert.canonicalPayload.auditChain.rootHash]), auditLines)
   );
   if (!auditVerified.valid) {
     throw new Error(`AUDIT_CHAIN_INVALID: ${auditVerified.error}`);
