@@ -199,8 +199,11 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         "SELECT id, provider_id, status, gen_time, validation_result, failure_code, attempt_count, created_at, tsa_kind, tsa_display_name, accredited_service_name FROM timestamp_receipts WHERE contract_id = ?1 ORDER BY created_at DESC"
       )
       .all(id);
-    // The document timestamp put into the final PDF at completion (version 0).
+    // The document timestamp put into the final PDF at completion (version 0), and that of its latest version.
     const docTs = getPdfTimestamp(services.db, id, contract["current_version"] as number, 0);
+    const latestTs = services.db
+      .query("SELECT version_no, gen_time FROM pdf_timestamps WHERE contract_id = ?1 AND document_version = ?2 ORDER BY version_no DESC LIMIT 1")
+      .get(id, contract["current_version"] as number) as { version_no: number; gen_time: string } | null;
 
     return c.json({
       contract,
@@ -225,6 +228,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
             revocationStatus: docTs.revocation_status,
           }
         : null,
+      latestDocTimestamp: latestTs ? { versionNo: latestTs.version_no, genTime: latestTs.gen_time } : null,
       bitcoinAnchor: getBitcoinAnchorSummary(services.db, id, contract["current_version"] as number),
     });
   });

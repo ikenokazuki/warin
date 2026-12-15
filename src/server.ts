@@ -4,6 +4,7 @@ import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { openDatabase } from "./db/database.ts";
 import { startBitcoinAnchorJob } from "./evidence/bitcoin/job.ts";
 import { DEFAULT_BITCOIN_NETWORK } from "./evidence/bitcoin/network.ts";
+import { startTimestampRenewalJob } from "./evidence/renewal-job.ts";
 import { issueSetupToken, setupStage } from "./auth/setup-token.ts";
 import { EncryptedBlobStore } from "./storage/encrypted-blob-store.ts";
 
@@ -24,6 +25,8 @@ async function main(): Promise<void> {
 
   // Does nothing (no traffic) until an administrator turns Bitcoin anchoring on.
   const bitcoinJob = startBitcoinAnchorJob({ db, network: DEFAULT_BITCOIN_NETWORK });
+  // Does nothing (no traffic) while no TSA is enabled or nothing is due.
+  const renewalJob = startTimestampRenewalJob({ db, blobStore, tsa: { dataDir: config.dataDir, secretsDir: config.tsaSecretsDir } });
 
   const server = Bun.serve({
     hostname: config.host,
@@ -48,6 +51,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     server.stop(true);
     bitcoinJob.stop();
+    renewalJob.stop();
     db.close();
     dataMwk32.fill(0);
     process.exit(0);

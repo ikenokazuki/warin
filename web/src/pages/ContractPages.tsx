@@ -53,7 +53,15 @@ function WorkflowStepBar({ active }: { active: 1 | 2 | 3 | 4 }) {
 
 /** Screen 3: Dashboard */
 export function DashboardPage() {
-  const data = useLoaderData() as { items: ContractSummary[]; total: number };
+  const data = useLoaderData() as {
+    items: ContractSummary[];
+    total: number;
+    renewal: {
+      failing: Array<{ contractId: string; title: string; failureCount: number; lastFailureCode: string | null; stopped: boolean }>;
+      dueWithoutTsa: Array<{ contractId: string; title: string; dueAt: string }>;
+    };
+  };
+  const { failing, dueWithoutTsa } = data.renewal;
   const drafts = data.items.filter((c) => c.status === "DRAFT").length;
   const waiting = data.items.filter((c) =>
     ["READY_FOR_SIGNATURE", "SIGNER_REVIEWED"].includes(c.status)
@@ -75,6 +83,32 @@ export function DashboardPage() {
         <div className="card"><div>締結済み</div><strong style={{ fontSize: 24 }}>{signed}</strong></div>
         <div className="card"><div>総件数</div><strong style={{ fontSize: 24 }}>{data.total}</strong></div>
       </div>
+
+      {failing.length > 0 && (
+        <div className="notice notice-warn">
+          <strong>取り直しに失敗している契約</strong>
+          <ul>
+            {failing.map((w) => (
+              <li key={w.contractId}>
+                <Link to={`/contracts/${w.contractId}`}>{w.title}</Link>: {w.failureCount} 回失敗（{w.lastFailureCode ?? "-"}）
+                {w.stopped && "。自動の取り直しは止まっています。TSA の設定を直して保存すると再開します"}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {dueWithoutTsa.length > 0 && (
+        <div className="notice notice-warn">
+          <strong>120 日以内に取り直しが要るのに TSA が無効な契約</strong>
+          <ul>
+            {dueWithoutTsa.map((w) => (
+              <li key={w.contractId}>
+                <Link to={`/contracts/${w.contractId}`}>{w.title}</Link>: 期日 {formatJapanTime(w.dueAt)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="card">
         <h3>最近の契約</h3>
@@ -889,6 +923,7 @@ export function ContractDetailPage() {
         accredited_service_name: string | null;
       }>;
       docTimestamp?: { genTime: string; label: string; revocationStatus: "included" | "missing" } | null;
+      latestDocTimestamp?: { versionNo: number; genTime: string } | null;
       bitcoinAnchor?: BitcoinAnchorSummaryView | null;
     };
     stages: {
@@ -912,10 +947,9 @@ export function ContractDetailPage() {
   const [completionNotice, setCompletionNotice] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busySignerId, setBusySignerId] = useState<string | null>(null);
-  const [retryingTsaId, setRetryingTsaId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState(false);
   const [err, setErr] = useState("");
-  const { contract, signers, certificates, evidence, timestamps, docTimestamp, bitcoinAnchor } = data.detail;
+  const { contract, signers, certificates, evidence, timestamps, docTimestamp, latestDocTimestamp, bitcoinAnchor } = data.detail;
 
   // Fetched ahead of the click so the copy button writes inside the user gesture.
   useEffect(() => {
@@ -1168,15 +1202,25 @@ export function ContractDetailPage() {
         </table>
       </div>
 
-      {(timestamps?.length ?? 0) > 0 && (
+      {latestDocTimestamp && (
         <div className="card">
-          <h3>第三者タイムスタンプ (TSA) 記録</h3>
+          <h3>完成 PDF の時刻証明</h3>
+          <p>完成 PDF は締結時の PDF の後ろに時刻証明を足したものです。</p>
           {docTimestamp && (
             <p>
-              完成 PDF の文書タイムスタンプ: {formatJapanTime(docTimestamp.genTime)}・{docTimestamp.label}・
+              締結時の文書タイムスタンプ: {formatJapanTime(docTimestamp.genTime)}・{docTimestamp.label}・
               {docTimestamp.revocationStatus === "missing" ? "失効の情報なし" : "失効の情報を含めた"}
             </p>
           )}
+          <p>
+            最新の版（版 {latestDocTimestamp.versionNo}）の時刻: {formatJapanTime(latestDocTimestamp.genTime)}
+          </p>
+        </div>
+      )}
+
+      {(timestamps?.length ?? 0) > 0 && (
+        <div className="card">
+          <h3>第三者タイムスタンプ (TSA) 記録</h3>
           <table>
             <thead>
               <tr>
@@ -1186,7 +1230,6 @@ export function ContractDetailPage() {
                 <th>締結時の判定</th>
                 <th>検証 / エラー詳細</th>
                 <th>試行回数</th>
-                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -1219,31 +1262,6 @@ export function ContractDetailPage() {
                     {ts.failure_code ? ` (${ts.failure_code})` : ""}
                   </td>
                   <td>{ts.attempt_count}</td>
-                  <td>
-                    {ts.status !== "attached" ? (
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={retryingTsaId === ts.id}
-                        onClick={async () => {
-                          setErr("");
-                          setRetryingTsaId(ts.id);
-                          try {
-                            await apiFetch(`/timestamps/${ts.id}/retry`, { method: "POST" });
-                          } catch (e2) {
-                            setErr(e2 instanceof Error ? e2.message : "TSA再取得に失敗しました");
-                          } finally {
-                            setRetryingTsaId(null);
-                            await revalidator.revalidate();
-                          }
-                        }}
-                      >
-                        {retryingTsaId === ts.id ? "再試行中..." : "TSA再取得を試行"}
-                      </button>
-                    ) : (
-                      "付与済み"
-                    )}
-                  </td>
                 </tr>
               ))}
             </tbody>

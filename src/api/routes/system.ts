@@ -13,6 +13,7 @@ import { revocationUrlsOf } from "../../evidence/revocation.ts";
 import { setupStage, setupTokenMatches } from "../../auth/setup-token.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import { accreditationLabel, classifyAccreditation, loadAccreditedTsaList } from "../../evidence/accredited-tsa.ts";
+import { listRenewalWarnings } from "../../evidence/renewal-job.ts";
 import {
   buildRfc3161TimeStampReq,
   buildSaltedCoreCommitment,
@@ -22,7 +23,6 @@ import {
   dnString,
   timeStampTokenFromResponse,
   verifyTimeStampToken,
-  tsaSealColumns,
   verifyTimestampResponseOffline,
   type CoreCommitmentInput,
 } from "../../evidence/tsa.ts";
@@ -349,6 +349,10 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
         body.consented ? TSA_CONSENT_VERSION : null,
         nowIso
       );
+    // Saving a working TSA lets renewals that stopped after repeated failures start again.
+    if (body.enabled) {
+      services.db.query("UPDATE timestamp_renewals SET failure_count = 0, stopped_at = NULL WHERE stopped_at IS NOT NULL").run();
+    }
 
     appendAuditEvent(services.db, {
       tenantId: session.tenantId,
@@ -472,101 +476,17 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     return c.json({ ok: true, enabled: body.enabled });
   });
 
-  r.post("/timestamps/:receiptId/retry", async (c) => {
-    const session = requireSession(c, ["owner", "admin", "operator"]);
-    const receiptId = c.req.param("receiptId");
-    const receipt = services.db
-      .query(
-        `SELECT tr.* FROM timestamp_receipts tr
-         JOIN contracts ct ON ct.id = tr.contract_id
-         WHERE tr.id = ?1 AND ct.tenant_id = ?2`
-      )
-      .get(receiptId, session.tenantId) as {
-      id: string;
-      provider_endpoint: string;
-      commitment_salt: Uint8Array;
-      commitment_preimage_blob: Uint8Array | null;
-      message_imprint: string;
-      nonce: string | null;
-      request_blob: Uint8Array;
-      attempt_count: number;
-      contract_id: string;
-    } | null;
-
-    if (!receipt) throw new HttpError(404, "RECEIPT_NOT_FOUND", "Timestamp receipt not found");
-
-    const active = resolveActiveTsa(services.db, tsaContextOf(services));
-    if (!active) {
-      throw new HttpError(409, "TSA_NOT_ENABLED", "TSA が有効になっていません。");
-    }
-    const { provider, trustedRootPems } = active;
-    const targetEndpoint = active.settings.endpoint;
-    try {
-      const tsrDer = await provider.submit(new Uint8Array(receipt.request_blob));
-      const nowIso = new Date().toISOString();
-      if (receipt.commitment_preimage_blob && receipt.commitment_preimage_blob.length > 0) {
-        const verified = await verifyTimestampResponseOffline({
-          tsrDer,
-          commitmentPreimage: new Uint8Array(receipt.commitment_preimage_blob),
-          expectedMessageImprint: new Uint8Array(Buffer.from(receipt.message_imprint, "hex")),
-          expectedNonceHex: receipt.nonce,
-          trustedRootPems,
-        });
-        if (verified.status === "valid") {
-          services.db
-            .query(
-              `UPDATE timestamp_receipts
-               SET token_blob = ?1, tsa_certificate_chain_pem = ?2, tsa_policy_oid = ?3,
-                   tsa_serial_number = ?4, gen_time = ?5, status = 'attached',
-                   validation_result = 'valid', failure_code = NULL, attempt_count = attempt_count + 1,
-                   provider_id = ?8, provider_endpoint = ?9, updated_at = ?6,
-                   tsa_kind = ?10, tsa_display_name = ?11, tsa_cert_not_after = ?12,
-                   accredited_service_id = ?13, accredited_service_name = ?14, accredited_list_date = ?15
-               WHERE id = ?7`
-            )
-            .run(
-              tsrDer,
-              verified.certificateChainPem ?? null,
-              verified.policyOid ?? null,
-              verified.serialNumberHex ?? null,
-              verified.genTimeIso ?? null,
-              nowIso,
-              receipt.id,
-              provider.providerId,
-              targetEndpoint,
-              ...tsaSealColumns(active, verified)
-            );
-          return c.json({ ok: true, status: "attached" });
-        }
-        services.db
-          .query(
-            `UPDATE timestamp_receipts
-             SET token_blob = ?1, status = 'verification_failed',
-                 validation_result = ?2, failure_code = ?3, attempt_count = attempt_count + 1, updated_at = ?4
-             WHERE id = ?5`
-          )
-          .run(tsrDer, verified.status, verified.reason, nowIso, receipt.id);
-        return c.json(
-          { ok: false, status: "verification_failed", failureCode: verified.reason },
-          502
-        );
-      }
-
-      services.db
-        .query(
-          "UPDATE timestamp_receipts SET token_blob = ?1, status = 'attached', failure_code = NULL, attempt_count = attempt_count + 1, updated_at = ?2 WHERE id = ?3"
-        )
-        .run(tsrDer, nowIso, receipt.id);
-      return c.json({ ok: true, status: "attached" });
-    } catch (err) {
-      const code = err instanceof Error ? err.message : "TSA_RETRY_FAILED";
-      services.db
-        .query(
-          "UPDATE timestamp_receipts SET status = 'failed', failure_code = ?1, attempt_count = attempt_count + 1, updated_at = ?2 WHERE id = ?3"
-        )
-        .run(code, new Date().toISOString(), receipt.id);
-      return c.json({ ok: false, status: "failed", failureCode: code }, 502);
-    }
+  r.get("/timestamps/renewal-status", (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator", "auditor"]);
+    const tsa = getTsaSettings(services.db);
+    const warnings = listRenewalWarnings(services.db, new Date(), tsa.enabled && tsa.adminConsentedAt !== null);
+    const own = new Set(
+      (services.db.query("SELECT id FROM contracts WHERE tenant_id = ?1").all(session.tenantId) as Array<{ id: string }>).map((r) => r.id)
+    );
+    return c.json({
+      failing: warnings.failing.filter((w) => own.has(w.contractId)),
+      dueWithoutTsa: warnings.dueWithoutTsa.filter((w) => own.has(w.contractId)),
+    });
   });
 
   r.get("/timestamps/:receiptId/verify", async (c) => {

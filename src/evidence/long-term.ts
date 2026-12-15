@@ -23,6 +23,27 @@ export interface PdfTimestampRecord {
   displayName: string;
 }
 
+/** A stamp function for the active TSA that throws (the verify reason, or the TSA's error) unless the token verifies; `last` holds the last token and its result. */
+export function verifiedStamper(active: ActiveTsa) {
+  const last: { tokenDer: Uint8Array; verified: TimestampTokenVerifyResult } = {
+    tokenDer: new Uint8Array(),
+    verified: { status: "indeterminate", reason: "NOT_STAMPED" },
+  };
+  const stamp = async (imprint: Uint8Array): Promise<Uint8Array> => {
+    const { tsqDer, nonceHex } = buildRfc3161TimeStampReq(imprint);
+    last.tokenDer = timeStampTokenFromResponse(await active.provider.submit(tsqDer));
+    last.verified = await verifyTimeStampToken({
+      tokenDer: last.tokenDer,
+      expectedMessageImprint: imprint,
+      expectedNonceHex: nonceHex,
+      trustedRootPems: active.trustedRootPems,
+    });
+    if (last.verified.status !== "valid") throw new Error(last.verified.reason);
+    return last.tokenDer;
+  };
+  return { stamp, last };
+}
+
 /**
  * Appends a document timestamp from the active TSA, then a DSS with its chain and the revocation data found.
  * Throws (the verify reason, or the TSA's error) if no token that verifies comes back: a PDF never carries an unverified token.
@@ -32,20 +53,9 @@ export async function stampPdf(
   pdf: Uint8Array,
   revocation: RevocationFetcher
 ): Promise<{ pdf: Uint8Array; record: PdfTimestampRecord }> {
-  let tokenDer: Uint8Array = new Uint8Array();
-  let verified: TimestampTokenVerifyResult = { status: "indeterminate", reason: "NOT_STAMPED" };
-  const stamped = await appendDocTimestamp(pdf, async (imprint) => {
-    const { tsqDer, nonceHex } = buildRfc3161TimeStampReq(imprint);
-    tokenDer = timeStampTokenFromResponse(await active.provider.submit(tsqDer));
-    verified = await verifyTimeStampToken({
-      tokenDer,
-      expectedMessageImprint: imprint,
-      expectedNonceHex: nonceHex,
-      trustedRootPems: active.trustedRootPems,
-    });
-    if (verified.status !== "valid") throw new Error(verified.reason);
-    return tokenDer;
-  });
+  const { stamp, last } = verifiedStamper(active);
+  const stamped = await appendDocTimestamp(pdf, stamp);
+  const { tokenDer, verified } = last;
   const facts = tsaSealFacts(active, verified);
   const vd = await collectValidationData(verified.chainDer ?? [], revocation);
   return {
