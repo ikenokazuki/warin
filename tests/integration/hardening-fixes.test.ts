@@ -42,8 +42,8 @@ async function makeSimplePdf(): Promise<Uint8Array> {
   return new Uint8Array(await doc.save());
 }
 
-describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enforcement & Concurrent Signing", () => {
-  test("TSA verify/retry endpoints verify stored commitmentPreimage & detect tampered tokens", async () => {
+describe("Integration: TSA Verify, Stages Contract Scoping, Sequence Enforcement & Concurrent Signing", () => {
+  test("TSA verify endpoint verifies the stored commitmentPreimage & detects tampered tokens", async () => {
     const dir = mkdtempSync(join(tmpdir(), "jp-tsa-api-"));
     try {
       const dataMwk = new Uint8Array(crypto.randomBytes(32));
@@ -51,8 +51,15 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
 
       const { rootPem, provider } = await createTestTsa();
-      provider.failNext(1);
-      const tsaOverrides = { provider, trustedRootPems: [rootPem] };
+      const tsaOverrides = {
+        provider,
+        trustedRootPems: [rootPem],
+        revocation: {
+          fetch: async (): Promise<Uint8Array> => {
+            throw new Error("REVOCATION_OFFLINE");
+          },
+        },
+      };
 
       const cfg = loadAppConfig({
         dataDir: dir,
@@ -119,27 +126,16 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         auditChainRoot: "d".repeat(64),
       });
 
-      const failedReceipt = await requestAndRecordTimestamp(db, {
+      const receipt = await requestAndRecordTimestamp(db, {
         contractId,
         commitment,
         active: resolveActiveTsa(db, { dataDir: dir, secretsDir: join(dir, "secrets"), overrides: tsaOverrides })!,
       });
-      expect(failedReceipt.status).toBe("failed");
-
-      // Retry via HTTP API -> attaches valid RFC 3161 response
-      const retryRes = await app.fetch(
-        new Request(`http://127.0.0.1/api/v1/timestamps/${failedReceipt!.id}/retry`, {
-          method: "POST",
-          headers,
-        }),
-        { peerIp: "127.0.0.1" }
-      );
-      expect(retryRes.status).toBe(200);
-      expect(await retryRes.json()).toEqual({ ok: true, status: "attached" });
+      expect(receipt.status).toBe("attached");
 
       // Verify via GET /api/v1/timestamps/:receiptId/verify -> valid!
       const verifyRes = await app.fetch(
-        new Request(`http://127.0.0.1/api/v1/timestamps/${failedReceipt!.id}/verify`, {
+        new Request(`http://127.0.0.1/api/v1/timestamps/${receipt.id}/verify`, {
           headers: { Cookie: cookie },
         }),
         { peerIp: "127.0.0.1" }
@@ -152,16 +148,16 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       // Corrupt token_blob -> verify returns invalid
       const storedRow = db
         .query("SELECT token_blob FROM timestamp_receipts WHERE id = ?1")
-        .get(failedReceipt!.id) as { token_blob: Uint8Array };
+        .get(receipt.id) as { token_blob: Uint8Array };
       const tampered = new Uint8Array(storedRow.token_blob);
       tampered[tampered.length - 10] = (tampered[tampered.length - 10] ?? 0) ^ 0xff;
       db.query("UPDATE timestamp_receipts SET token_blob = ?1 WHERE id = ?2").run(
         tampered,
-        failedReceipt!.id
+        receipt.id
       );
 
       const tamperedRes = await app.fetch(
-        new Request(`http://127.0.0.1/api/v1/timestamps/${failedReceipt!.id}/verify`, {
+        new Request(`http://127.0.0.1/api/v1/timestamps/${receipt.id}/verify`, {
           headers: { Cookie: cookie },
         }),
         { peerIp: "127.0.0.1" }

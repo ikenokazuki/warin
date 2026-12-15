@@ -86,7 +86,8 @@ export const router = createBrowserRouter([
         index: true,
         loader: async () => {
           await requireSessionOrRedirect();
-          return apiFetch("/contracts");
+          const [contracts, renewal] = await Promise.all([apiFetch<object>("/contracts"), apiFetch("/timestamps/renewal-status")]);
+          return { ...contracts, renewal };
         },
         Component: DashboardPage,
       },
