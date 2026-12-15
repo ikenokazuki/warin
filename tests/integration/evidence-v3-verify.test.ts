@@ -591,6 +591,8 @@ describe("Evidence v4: the TSA files and the disclosed records are the package's
         "no frozen_pdf": zipSync({ ...files, "evidence.cbor": without("frozen_pdf") }),
         "no final_pdf": zipSync({ ...files, "evidence.cbor": without("final_pdf") }),
         "a record whose CBOR does not decode": zipSync({ ...files, "audit-events.jsonl": Buffer.from(audit.replace(/"event_cbor_b64":"[^"]*"/, '"event_cbor_b64":"AAAA"')) }),
+        "a record whose CBOR is null": zipSync({ ...files, "audit-events.jsonl": Buffer.from(audit.replace(/"event_cbor_b64":"[^"]*"/, '"event_cbor_b64":"9g=="')) }),
+        "a record with a null hash": zipSync({ ...files, "audit-events.jsonl": Buffer.from(audit.replace(/"event_hash":"[0-9a-f]*"/, '"event_hash":null')) }),
       };
       const path = join(dir, "evidence.zip");
       for (const [name, zip] of Object.entries(cases)) {
@@ -600,6 +602,34 @@ describe("Evidence v4: the TSA files and the disclosed records are the package's
         const run = spawnSync("bun", ["run", "cli/verify.ts", "--package", path], { cwd: process.cwd(), encoding: "utf8" });
         expect({ name, http: res.status, overall, cliExit: run.status }).toEqual({ name, http: 200, overall: "invalid", cliExit: 1 });
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      env.close();
+    }
+  });
+
+  test("an error that does not come from the package fails the verifier instead of making the package invalid", async () => {
+    const tsa = await createTestTsa();
+    const env = await createTestEnv("v4-not-the-package", { tsa: { provider: tsa.provider, trustedRootPems: [tsa.rootPem] } });
+    const dir = mkdtempSync(join(tmpdir(), "v4-not-the-package-"));
+    try {
+      env.db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1 WHERE id = 1").run(new Date().toISOString());
+      const { zipBytes } = loadEvidenceZip(env, await signAllParties(env, await createFrozenContract(env, { parties: [sato] })));
+      // A genuine package; the verifier's own input is malformed (an accredited list without its services).
+      const bundle = { trustedTsaRootPem: tsa.rootPem, accreditedList: {} as AccreditedTsaList };
+      const outcome = await verifyEvidencePackageOffline({ zipBytes }, bundle).then(
+        (r) => r.overallStatus,
+        () => "threw"
+      );
+      expect(outcome).toBe("threw");
+
+      writeFileSync(join(dir, "evidence.zip"), zipBytes);
+      writeFileSync(join(dir, "trust.json"), JSON.stringify(bundle));
+      const run = spawnSync("bun", ["run", "cli/verify.ts", "--package", join(dir, "evidence.zip"), "--trust-bundle", join(dir, "trust.json")], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      expect({ exit: run.status, fatal: run.stderr.includes("Verifier fatal error") }).toEqual({ exit: 2, fatal: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
       env.close();

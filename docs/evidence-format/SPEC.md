@@ -127,7 +127,7 @@ Each check is reported as `valid`, `invalid` or `indeterminate`. The overall sta
 - **External anchor `invalid`**: the given ZIP SHA-256 differs from the ZIP.
 - **External anchor `indeterminate`**: neither was given (or the input is a directory, which has no ZIP hash). The other checks are still reported item by item.
 
-A package whose files or manifest are not in the shape Warin writes (a line of `audit-events.jsonl` that is not an object, a manifest without a map the checks read) is `invalid` (`PACKAGE_MALFORMED`), as an unreadable ZIP is.
+A line of `audit-events.jsonl` that is not a JSON object (or a full record whose `event_cbor_b64`, `previous_hash` or `event_hash` is not a string), or a manifest without the maps `final_pdf`, `frozen_pdf`, `completion_certificate`, `audit_chain` and `tsa` or without `signers` as a list of maps, makes the package `invalid` (`PACKAGE_MALFORMED`), as an unreadable ZIP does; a record whose CBOR does not decode makes the audit chain `invalid` (`EVENT_CBOR_UNDECODABLE`). Any other error while verifying is the verifier's own and gives no verdict: the CLI exits with status 2 and the API answers 500.
 
 Any `invalid` item makes the overall status `invalid`; otherwise an `indeterminate` external anchor makes it `indeterminate`. A TSA timestamp and a Bitcoin record (section 8) count only when they are `invalid`. The in-app verification never trusts values stored in the operator's database.
 

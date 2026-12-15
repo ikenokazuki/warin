@@ -242,8 +242,13 @@ function checkFullEvent(ev: StoredAuditEvent, expectedSeq: number, expectedPrevH
   if (!timingSafeEqualHex(ev.previous_hash, expectedPrevHash)) return `PREVIOUS_HASH_MISMATCH at sequence=${ev.sequence}`;
   const cborBytes = ev.event_cbor instanceof Uint8Array ? ev.event_cbor : new Uint8Array(ev.event_cbor);
   // Re-encode decoded canonical payload to verify deterministic encoding integrity
-  const decoded = decodeStrictCbor<Record<string, unknown>>(cborBytes);
-  if (EVENT_COLUMNS.some((k) => decoded[k] !== ev[k])) {
+  let decoded: Record<string, unknown> | null;
+  try {
+    decoded = decodeStrictCbor<Record<string, unknown> | null>(cborBytes);
+  } catch {
+    return `EVENT_CBOR_UNDECODABLE at sequence=${ev.sequence}`;
+  }
+  if (typeof decoded !== "object" || decoded === null || EVENT_COLUMNS.some((k) => decoded[k] !== ev[k])) {
     return `EVENT_COLUMN_CBOR_MISMATCH at sequence=${ev.sequence}`;
   }
   if (!timingSafeEqualHex(computeEventHash(expectedPrevHash, cborBytes), ev.event_hash)) {
