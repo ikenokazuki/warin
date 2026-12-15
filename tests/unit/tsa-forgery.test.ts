@@ -160,4 +160,24 @@ describe("verifyTimeStampToken refuses tokens not signed by a certificate that c
       expect(v.reason).toBe(reason);
     });
   }
+  // RFC 3161 2.3: the signer certificate's extended key usage is critical and holds id-kp-timeStamping alone.
+  for (const [name, eku, reason] of [
+    ["a non-critical EKU", { critical: false, purposes: ["1.3.6.1.5.5.7.3.8"] }, "TSA_CERT_EKU_NOT_CRITICAL"],
+    ["timeStamping plus another purpose", { critical: true, purposes: ["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.4"] }, "TSA_CERT_EKU_NOT_TIMESTAMPING_ONLY"],
+    ["no EKU", null, "MISSING_TIME_STAMPING_EKU"],
+  ] as const) {
+    test(`a token whose signer certificate has ${name} is invalid`, async () => {
+      const tsa = await createTestTsa({ eku: eku && { critical: eku.critical, purposes: [...eku.purposes] } });
+      const imprint = sha256("document");
+      const { tsqDer, nonceHex } = buildRfc3161TimeStampReq(imprint);
+      const v = await verifyTimeStampToken({
+        tokenDer: timeStampTokenFromResponse(await tsa.provider.submit(tsqDer)),
+        expectedMessageImprint: imprint,
+        expectedNonceHex: nonceHex,
+        trustedRootPems: [tsa.rootPem],
+      });
+      expect(v.status).toBe("invalid");
+      expect(v.reason).toBe(reason);
+    });
+  }
 });

@@ -298,10 +298,17 @@ export async function verifyTimeStampToken(opts: {
       return { status: "invalid", reason: "ESS_SIGNING_CERTIFICATE_MISMATCH" };
     }
 
-    const ekuExt = signerCert.extensions?.find((e) => e.extnID === "2.5.29.37");
-    const ekuParsed = ekuExt?.parsedValue as pkijs.ExtKeyUsage | undefined;
+    // RFC 3161 2.3: one critical extended key usage holding id-kp-timeStamping alone, so a CA's other certificates cannot sign tokens.
+    const ekuExts = signerCert.extensions?.filter((e) => e.extnID === "2.5.29.37") ?? [];
+    const ekuParsed = ekuExts.length === 1 ? (ekuExts[0]!.parsedValue as pkijs.ExtKeyUsage | undefined) : undefined;
     if (!ekuParsed?.keyPurposes.includes("1.3.6.1.5.5.7.3.8")) {
       return { status: "invalid", reason: "MISSING_TIME_STAMPING_EKU" };
+    }
+    if (ekuParsed.keyPurposes.length !== 1) {
+      return { status: "invalid", reason: "TSA_CERT_EKU_NOT_TIMESTAMPING_ONLY" };
+    }
+    if (!ekuExts[0]!.critical) {
+      return { status: "invalid", reason: "TSA_CERT_EKU_NOT_CRITICAL" };
     }
 
     const genTime = tstInfo.genTime;
