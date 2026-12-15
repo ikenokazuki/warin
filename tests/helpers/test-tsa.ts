@@ -7,6 +7,9 @@ export interface TestTsa {
   rootPem: string;
   rootDer: Uint8Array;
   signerCertDer: Uint8Array;
+  /** The root's key and certificate, which sign the test OCSP responses and CRLs. */
+  caKey: CryptoKey;
+  caCert: pkijs.Certificate;
   /** calls counts every submit; failNext(n) makes the next n submits throw TSA_HTTP_503. */
   provider: TimestampProvider & { calls: number; failNext(n: number): void };
 }
@@ -29,7 +32,7 @@ function derToPem(der: Uint8Array, label: string): string {
 
 /** tamper: sign tokens whose content-type attribute or ESS signing-certificate-v2 hash is wrong (verification must refuse them). */
 export async function createTestTsa(
-  opts: { notAfter?: Date; subjectCn?: string; tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean } } = {}
+  opts: { notAfter?: Date; subjectCn?: string; ocspUrl?: string; crlUrl?: string; tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean } } = {}
 ): Promise<TestTsa> {
   const alg = {
     name: "RSASSA-PKCS1-v1_5",
@@ -94,6 +97,31 @@ export async function createTestTsa(
       extnValue: new pkijs.ExtKeyUsage({ keyPurposes: ["1.3.6.1.5.5.7.3.8"] }).toSchema().toBER(false),
     }),
   ];
+  const uri = (value: string) => new pkijs.GeneralName({ type: 6, value });
+  if (opts.ocspUrl) {
+    tsaCert.extensions.push(
+      new pkijs.Extension({
+        extnID: "1.3.6.1.5.5.7.1.1",
+        extnValue: new pkijs.InfoAccess({
+          accessDescriptions: [new pkijs.AccessDescription({ accessMethod: "1.3.6.1.5.5.7.48.1", accessLocation: uri(opts.ocspUrl) })],
+        })
+          .toSchema()
+          .toBER(false),
+      })
+    );
+  }
+  if (opts.crlUrl) {
+    tsaCert.extensions.push(
+      new pkijs.Extension({
+        extnID: "2.5.29.31",
+        extnValue: new pkijs.CRLDistributionPoints({
+          distributionPoints: [new pkijs.DistributionPoint({ distributionPoint: [uri(opts.crlUrl)] })],
+        })
+          .toSchema()
+          .toBER(false),
+      })
+    );
+  }
   await tsaCert.subjectPublicKeyInfo.importKey(tsaKeys.publicKey);
   await tsaCert.sign(caKeys.privateKey, "SHA-256");
 
@@ -191,8 +219,53 @@ export async function createTestTsa(
     rootPem,
     rootDer: new Uint8Array(caCert.toSchema().toBER(false)),
     signerCertDer: tsaCertDer,
+    caKey: caKeys.privateKey,
+    caCert,
     provider,
   };
+}
+
+/** A successful OCSP response saying certDer (issued by the test root) is good, signed by the root. */
+export async function createTestOcspResponse(tsa: TestTsa, certDer: Uint8Array): Promise<Uint8Array> {
+  const cert = new pkijs.Certificate({ schema: asn1js.fromBER(certDer.slice().buffer).result });
+  const req = new pkijs.OCSPRequest();
+  await req.createForCertificate(cert, { hashAlgorithm: "SHA-256", issuerCertificate: tsa.caCert });
+  const basic = new pkijs.BasicOCSPResponse({
+    tbsResponseData: new pkijs.ResponseData({
+      responderID: tsa.caCert.subject,
+      producedAt: new Date(),
+      responses: [
+        new pkijs.SingleResponse({
+          certID: req.tbsRequest.requestList[0]!.reqCert,
+          certStatus: new asn1js.Primitive({ idBlock: { tagClass: 3, tagNumber: 0 }, isHexOnly: true, valueHex: new ArrayBuffer(0) }),
+          thisUpdate: new Date(),
+        }),
+      ],
+    }),
+  });
+  await basic.sign(tsa.caKey, "SHA-256");
+  return new Uint8Array(
+    new pkijs.OCSPResponse({
+      responseStatus: new asn1js.Enumerated({ value: 0 }),
+      responseBytes: new pkijs.ResponseBytes({
+        responseType: "1.3.6.1.5.5.7.48.1.1",
+        response: new asn1js.OctetString({ valueHex: basic.toSchema().toBER(false) }),
+      }),
+    })
+      .toSchema()
+      .toBER(false)
+  );
+}
+
+/** An empty CRL issued by the test root. */
+export async function createTestCrl(tsa: TestTsa): Promise<Uint8Array> {
+  const crl = new pkijs.CertificateRevocationList({
+    issuer: tsa.caCert.subject,
+    thisUpdate: new pkijs.Time({ type: 0, value: new Date() }),
+    nextUpdate: new pkijs.Time({ type: 0, value: new Date(Date.now() + 86_400_000) }),
+  });
+  await crl.sign(tsa.caKey, "SHA-256");
+  return new Uint8Array(crl.toSchema(true).toBER(false));
 }
 
 /** Serves the test TSA over HTTP on 127.0.0.1 (random port), optionally behind Basic auth, a redirect or an oversized reply. */

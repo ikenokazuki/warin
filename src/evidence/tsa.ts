@@ -329,7 +329,8 @@ export async function verifyTimeStampToken(opts: {
       return { status: "invalid", reason: `TSA_CHAIN_INVALID: ${chainResult.resultMessage}` };
     }
 
-    const chainDer = certs.map((c) => new Uint8Array(c.toSchema().toBER(false)));
+    // The validated path only: signer first, trusted root last (revocation checks need each certificate's issuer).
+    const chainDer = (chainResult.certificatePath ?? []).map((c) => new Uint8Array(c.toSchema().toBER(false)));
     const chainPem = chainDer
       .map((der) => {
         const lines = Buffer.from(der).toString("base64").match(/.{1,64}/g) ?? [];
