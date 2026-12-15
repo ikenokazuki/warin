@@ -25,7 +25,7 @@ function readValue(dict: string, key: string): string | null {
   const rest = dict.slice(start);
   if (rest.startsWith("<<")) return rest.slice(0, findMatchingDictEnd(rest, 0) + 2);
   if (rest.startsWith("[")) return rest.slice(0, rest.indexOf("]") + 1);
-  return rest.match(/^\d+\s+\d+\s+R/)?.[0] ?? null;
+  return rest.match(/^\d+\s+\d+\s+R/)?.[0] ?? rest.match(/^[^\s\/<>\[\]()]+/)?.[0] ?? null;
 }
 
 /** Replaces /Key's value (a ref, direct dict or array) or appends the key. */
@@ -108,7 +108,7 @@ export async function appendDocTimestamp(
   }
   toWrite.push({ objNum: rootNum, rawBody: latin1(newCatalog) });
 
-  const out = buildIncrementalPdfAppend(buf, state, next, toWrite);
+  const out = buildIncrementalPdfAppend(buf, state, next, toWrite, state.trailerExtra);
 
   // Locate the placeholder in the appended part and patch ByteRange.
   const outText = out.toString("latin1");
@@ -162,7 +162,7 @@ export function appendDss(pdf: Uint8Array, vd: Pick<ValidationData, "certs" | "o
     rawBody: latin1(`<< /Type /DSS${arr("Certs", certs)}${arr("OCSPs", ocsps)}${arr("CRLs", crls)} >>`),
   });
   toWrite.push({ objNum: rootNum, rawBody: latin1(setValue(catalog, "DSS", `${dssNum} 0 R`)) });
-  return new Uint8Array(buildIncrementalPdfAppend(buf, state, next, toWrite));
+  return new Uint8Array(buildIncrementalPdfAppend(buf, state, next, toWrite, state.trailerExtra));
 }
 
 export interface DocTimestampEntry {

@@ -10,6 +10,8 @@ export interface XrefState {
   startXrefOffset: number;
   size: number;
   rootRef: string;
+  /** /Info and /ID of the latest trailer, for updates that must repeat them. */
+  trailerExtra: string;
   objects: Map<number, number>;
 }
 
@@ -56,6 +58,7 @@ export function parsePdfXrefChain(pdf: Buffer): XrefState {
   const objects = new Map<number, number>();
   let latestSize = 0;
   let latestRootRef = "";
+  let trailerExtra = "";
   let cursor: number | null = latestStartXref;
   const visited = new Set<number>();
 
@@ -102,6 +105,11 @@ export function parsePdfXrefChain(pdf: Buffer): XrefState {
       if (!sm || !sm[1]) throw new Error("trailer /Size missing");
       latestSize = Number(sm[1]);
     }
+    if (cursor === latestStartXref) {
+      const info = trailerDict.match(/\/Info\s+\d+\s+\d+\s+R/)?.[0];
+      const id = trailerDict.match(/\/ID\s*\[[^\]]*\]/)?.[0];
+      trailerExtra = [info, id].filter(Boolean).join(" ");
+    }
     if (!latestRootRef) {
       const rm = trailerDict.match(/\/Root\s+(\d+\s+\d+\s+R)/);
       if (!rm || !rm[1]) throw new Error("trailer /Root missing");
@@ -116,6 +124,7 @@ export function parsePdfXrefChain(pdf: Buffer): XrefState {
     startXrefOffset: latestStartXref,
     size: latestSize,
     rootRef: latestRootRef,
+    trailerExtra,
     objects,
   };
 }
@@ -171,7 +180,8 @@ export function buildIncrementalPdfAppend(
   existingPdf: Buffer,
   state: XrefState,
   nextSize: number,
-  objectsToWrite: Array<{ objNum: number; rawBody: Buffer }>
+  objectsToWrite: Array<{ objNum: number; rawBody: Buffer }>,
+  extraTrailer = ""
 ): Buffer {
   const sortedObjects = [...objectsToWrite].sort((a, b) => a.objNum - b.objNum);
   const chunks: Buffer[] = [existingPdf];
@@ -216,7 +226,7 @@ export function buildIncrementalPdfAppend(
   const trailer =
     `${xrefLines.join("\n")}\n` +
     `trailer\n` +
-    `<< /Size ${nextSize} /Root ${state.rootRef} /Prev ${state.startXrefOffset} >>\n` +
+    `<< /Size ${nextSize} /Root ${state.rootRef}${extraTrailer ? ` ${extraTrailer}` : ""} /Prev ${state.startXrefOffset} >>\n` +
     `startxref\n` +
     `${xrefOffset}\n` +
     `%%EOF\n`;

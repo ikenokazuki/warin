@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, PDFName, PDFNumber, PDFDict } from "pdf-lib";
 import {
   DOC_TIMESTAMP_RESERVED_BYTES,
   appendDocTimestamp,
@@ -83,6 +83,34 @@ describe("document timestamp", () => {
     const last = merged.slice(merged.lastIndexOf("/Certs"));
     expect(last.match(/\/Certs \[([^\]]*)\]/)![1]!.match(/\d+ 0 R/g)!.length).toBe(3);
     expect((await PDFDocument.load(two)).getPageCount()).toBe(1);
+    const lastForm = text.slice(text.lastIndexOf("/AcroForm"));
+    expect(lastForm.slice(0, lastForm.indexOf(">>")).match(/\/SigFlags/g)!.length).toBe(1);
+  });
+
+  test("replaces an existing SigFlags instead of repeating it", async () => {
+    const { stamp } = await tsaStamp();
+    const doc = await PDFDocument.create();
+    doc.addPage([200, 200]);
+    doc.getForm().createTextField("name").addToPage(doc.getPage(0), { x: 10, y: 10 });
+    doc.catalog.lookup(PDFName.of("AcroForm"), PDFDict).set(PDFName.of("SigFlags"), PDFNumber.of(1));
+    const out = await appendDocTimestamp(await doc.save({ useObjectStreams: false }), stamp);
+    const text = Buffer.from(out).toString("latin1");
+    const tail = text.slice(text.lastIndexOf("/Fields"));
+    expect(tail.slice(0, tail.indexOf(">>")).match(/\/SigFlags 3/g)!.length).toBe(1);
+    expect(tail.slice(0, tail.indexOf(">>"))).not.toContain("/SigFlags 1");
+  });
+
+  test("keeps the trailer's Info on timestamp and DSS updates", async () => {
+    const { stamp } = await tsaStamp();
+    const pdf = await makePdf();
+    const info = (u: Uint8Array) => {
+      const t = Buffer.from(u).toString("latin1");
+      return t.slice(t.lastIndexOf("trailer")).match(/\/Info\s+\d+\s+\d+\s+R/)?.[0];
+    };
+    expect(info(pdf)).toBeDefined();
+    const one = await appendDocTimestamp(pdf, stamp);
+    expect(info(one)).toBe(info(pdf));
+    expect(info(appendDss(one, { certs: [], ocsps: [], crls: [] }))).toBe(info(pdf));
   });
 
   test("keeps the fields of an existing AcroForm", async () => {
