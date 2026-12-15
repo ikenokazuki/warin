@@ -142,7 +142,7 @@ async function main(): Promise<void> {
     );
     console.log(`- TSA Token:    ${report.checks.tsaTimestamp.status} (${report.checks.tsaTimestamp.detail})`);
     const tsaCheck = report.checks.tsaTimestamp;
-    if (tsaCheck.status !== "indeterminate") {
+    if (tsaCheck.status === "valid") {
       console.log(`  TSA at seal:  ${accreditationLabel(tsaCheck.accreditedAtSeal ?? null)}`);
       if (tsaCheck.accreditationMismatch) {
         console.log(`  TSA now:      ${accreditationLabel(tsaCheck.accreditedNow ?? null)} (differs from the judgement at seal time)`);

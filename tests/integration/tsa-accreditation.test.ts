@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
+import { zipSync } from "fflate";
+import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { formatJapanTime } from "../../src/contracts/messages.ts";
 import { listSignerPortalContracts } from "../../src/contracts/signer-portal.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
-import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
+import { verifyEvidencePackageOffline, type VerifierTrustBundle } from "../../src/evidence/verifier.ts";
 import { createFrozenContract, createTestEnv, loadEvidenceZip, signAllParties, type TestEnv } from "../helpers/app-fixture.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
 
@@ -85,6 +86,10 @@ describe("TSA accreditation at seal time", () => {
       expect(cert.tsa.genTime).toBe(row.gen_time);
       expect(pdfText).toContain(formatJapanTime(row.gen_time));
 
+      const run = (list: AccreditedTsaList) =>
+        verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPem: tsa.rootPem, accreditedList: list }, {});
+      const overallSame = (await run(listFor(tsa.signerCertDer))).overallStatus;
+      expect((await run(listFor(null))).overallStatus).toBe(overallSame);
       const same = await verifyTsa(env, zipBytes, tsa.rootPem, listFor(tsa.signerCertDer));
       expect(same.status).toBe("valid");
       expect(same.accreditedAtSeal?.serviceId).toBe("svc-test");
@@ -116,6 +121,50 @@ describe("TSA accreditation at seal time", () => {
       const identityId = (env.db.query("SELECT signer_identity_id AS id FROM contract_signers WHERE contract_id = ?1").get(fc.contractId) as { id: string }).id;
       const listed = listSignerPortalContracts(env.deps, identityId).find((c) => c.contractId === fc.contractId)!;
       expect(listed.downloads?.tsa.label).toBe("認定でない TSA");
+    } finally {
+      env.close();
+    }
+  });
+
+  const tampered = (zipBytes: Uint8Array, files: Record<string, Uint8Array>, accredited: unknown) => {
+    const m = decodeStrictCbor<{ tsa: Record<string, unknown> }>(files["evidence.cbor"]!);
+    m.tsa.accredited = accredited;
+    return zipSync({ ...files, "evidence.cbor": encodeCanonicalCbor(m) });
+  };
+  type Tsa = { status: string; accreditedAtSeal?: unknown; accreditedNow?: unknown; accreditationMismatch?: boolean };
+  const tsaOf = async (zip: Uint8Array, root: string, list: AccreditedTsaList) =>
+    (await verifyEvidencePackageOffline({ zipBytes: zip }, { trustedTsaRootPem: root, accreditedList: list }, {})).checks.tsaTimestamp as unknown as Tsa;
+
+  test("a forged accredited claim is flagged, and no claim is shown for a token that is not valid", async () => {
+    const { env, tsa, zipBytes } = await sealed(false);
+    try {
+      const { files } = { files: (await import("fflate")).unzipSync(zipBytes) };
+      const list = listFor(null);
+      for (const forged of [
+        { service_name: "X", list_date: "2026-12-01" },
+        { service_id: null, service_name: "X", list_date: "2026-12-01" },
+        { service_id: "svc-test", service_name: "", list_date: "2026-12-01" },
+        { service_id: "svc-test", service_name: "X", list_date: "2026-12-01" },
+      ]) {
+        const r = await tsaOf(tampered(zipBytes, files, forged), tsa.rootPem, list);
+        expect(r.status).toBe("valid");
+        expect(r.accreditationMismatch).toBe(true);
+      }
+      // A well-formed claim the list does not confirm is a mismatch too.
+      const claim = { service_id: "svc-test", service_name: "試験サービス", list_date: "2026-12-01" };
+      expect((await tsaOf(tampered(zipBytes, files, claim), tsa.rootPem, list)).accreditationMismatch).toBe(true);
+      // Same id, different name: flagged even though the list knows the id.
+      const listed = listFor(tsa.signerCertDer);
+      expect((await tsaOf(tampered(zipBytes, files, { ...claim, service_name: "X" }), tsa.rootPem, listed)).accreditationMismatch).toBe(true);
+      expect((await tsaOf(tampered(zipBytes, files, claim), tsa.rootPem, listed)).accreditationMismatch).toBe(false);
+
+      // Invalid token (wrong root): no accreditation fields at all.
+      const other = await createTestTsa();
+      const bad = await tsaOf(tampered(zipBytes, files, claim), other.rootPem, listed);
+      expect(bad.status).toBe("invalid");
+      expect("accreditedAtSeal" in bad).toBe(false);
+      expect("accreditedNow" in bad).toBe(false);
+      expect(bad.accreditationMismatch).toBeUndefined();
     } finally {
       env.close();
     }
