@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { EvidenceManifest } from "../../src/evidence/package.ts";
-import { createFrozenContract, createTestEnv, loadEvidenceZip, signAllParties } from "../helpers/app-fixture.ts";
+import { contractAuditEventIds } from "../../src/evidence/contract-audit-scope.ts";
+import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
+import { zipSync } from "fflate";
+import { addFrozenContract, callApi, sessionFor, createFrozenContract, createTestEnv, loadEvidenceZip, registerSignerPasskey, signAllParties } from "../helpers/app-fixture.ts";
 
 const CONSENT_FILES = [
   "intent.json",
@@ -34,7 +37,7 @@ describe("Evidence package v3", () => {
       expect(sha256Hex(files["document-frozen.pdf"]!)).toBe(frozen.frozen_pdf_sha256);
 
       const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
-      expect(manifest.protocol_version).toBe("jp-contract-evidence-v3");
+      expect(manifest.protocol_version).toBe("jp-contract-evidence-v4");
       expect(manifest.frozen_pdf).toEqual({
         size_bytes: files["document-frozen.pdf"]!.length,
         sha256: frozen.frozen_pdf_sha256,
@@ -53,6 +56,77 @@ describe("Evidence package v3", () => {
         expect(consent.origin).toBe("http://127.0.0.1");
       }
       expect("webauthn_summary" in manifest.signers[0]!).toBe(false);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the ZIP of one contract carries no content of another, and still verifies", async () => {
+    const env = await createTestEnv("evidence-v4-redact");
+    try {
+      const a = await createFrozenContract(env, {
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      const b = await addFrozenContract(env, {
+        tenantId: a.tenantId,
+        ownerUserId: a.ownerUserId,
+        parties: [{ displayName: "別件 太郎", organizationName: "別件商事", email: "other@example.jp" }],
+      });
+      env.db.query("UPDATE contracts SET title = '別件の契約' WHERE id = ?1").run(b.contractId);
+      await registerSignerPasskey(env, b.signers[0]!.inviteToken);
+      const { files, zipBytes } = loadEvidenceZip(env, await signAllParties(env, a));
+      const raw = Buffer.from(files["audit-events.jsonl"]!).toString("utf8");
+      for (const s of ["別件の契約", "別件商事", "別件 太郎", "other@example.jp", b.contractId]) {
+        expect(raw.includes(s)).toBe(false);
+      }
+      const own = contractAuditEventIds(env.db, a.tenantId, a.contractId);
+      const lines = raw.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(lines.some((l) => l["redacted"] === true)).toBe(true);
+      for (const l of lines) {
+        if (l["redacted"] === true) expect(Object.keys(l).sort()).toEqual(["event_hash", "previous_hash", "redacted", "sequence"]);
+        else expect(own.has(String(l["id"]))).toBe(true);
+      }
+
+      const report = await verifyEvidencePackageOffline({ zipBytes }, {});
+      const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
+      expect(report.checks.auditChain.status).toBe("valid");
+      expect(report.checks.auditChain.eventCount).toBe(manifest.audit_chain.event_count);
+      expect(report.checks.auditChain.rootHash).toBe(manifest.audit_chain.root_hash);
+      expect(report.checks.auditChain.disclosedCount).toBe(manifest.audit_chain.disclosed_event_count);
+      expect(report.checks.auditChain.detail).toContain("disclosed");
+
+      const rewrite = (fn: (l: Record<string, unknown>[]) => void) => {
+        const ls = lines.map((l) => ({ ...l }));
+        fn(ls);
+        return zipSync({ ...files, "audit-events.jsonl": Buffer.from(ls.map((l) => JSON.stringify(l)).join("\n") + "\n") });
+      };
+      const flip = (h: unknown) => (String(h)[0] === "a" ? "b" : "a") + String(h).slice(1);
+      const t1 = rewrite((ls) => { const r = ls.find((l) => l["redacted"])!; r["event_hash"] = flip(r["event_hash"]); });
+      expect((await verifyEvidencePackageOffline({ zipBytes: t1 }, {})).checks.auditChain.status).toBe("invalid");
+      const t2 = rewrite((ls) => { ls.find((l) => !l["redacted"])!["event_type"] = "CONTRACT_CANCELLED"; });
+      expect((await verifyEvidencePackageOffline({ zipBytes: t2 }, {})).checks.auditChain.status).toBe("invalid");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("stages show the invitation audit of the contract", async () => {
+    const env = await createTestEnv("evidence-v4-stages-invite");
+    try {
+      const a = await createFrozenContract(env, {
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      const session = sessionFor(env, a.tenantId, a.ownerUserId);
+      const inv = await callApi(env.app, `/contracts/${a.contractId}/invites`, {
+        method: "POST",
+        session,
+        body: { contractSignerId: a.signers[0]!.contractSignerId },
+      });
+      expect(inv.status).toBeLessThan(300);
+      const body = (await (await callApi(env.app, `/contracts/${a.contractId}/stages`, { session })).json()) as {
+        events: Array<{ event_type: string }>;
+      };
+      expect(body.events.map((e) => e.event_type)).toContain("INVITATION_ISSUED");
     } finally {
       env.close();
     }

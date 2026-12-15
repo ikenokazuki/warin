@@ -82,6 +82,8 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
 
 `Evidence Core Commitment`（最終 PDF・確定 PDF・各署名者の署名意思の SHA-256・監査チェーンの値）→（任意の TSA）→ `合意締結証明書 (PDF/JCS JSON)` → `Evidence Manifest (CBOR、封印なし)` → `Evidence Package ZIP` の順にハッシュを確定する。形式は [evidence-format/SPEC.md](evidence-format/SPEC.md) を参照。
 
+ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と同じ範囲）だけを全文で入れ、同じ組織の他の契約の記録は番号とハッシュだけの伏せ字にする。鎖の根と件数は全件で計算するので、伏せ字のままでも鎖を確かめられる。
+
 ## 6. 検証と外部の信頼起点
 
 - 検証器（CLI・`/verify` の画面・`POST /api/v1/verify/package`）は、署名者ごとにパスキーと ML-DSA-65 の両方の署名、鍵の指紋、署名意思と確定 PDF・押印設定の一致を確かめ、最終 PDF を描き直して一致を見る。

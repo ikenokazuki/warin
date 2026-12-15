@@ -5,7 +5,7 @@
 
 export const APP_PROTOCOL_CONSTANTS = {
   AUDIT_SCHEMA_VERSION: 1,
-  EVIDENCE_MANIFEST_PROTOCOL_VERSION: "jp-contract-evidence-v3",
+  EVIDENCE_MANIFEST_PROTOCOL_VERSION: "jp-contract-evidence-v4",
   COMPLETION_CERT_SCHEMA_VERSION: 2,
   DEFAULT_TSA_PROVIDER_ID: "digicert",
   DEFAULT_TSA_ENDPOINT: "http://timestamp.digicert.com",

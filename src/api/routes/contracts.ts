@@ -22,6 +22,7 @@ import { buildCompletionNoticeMessage, buildInviteMessage } from "../../contract
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
+import { CONTRACT_AUDIT_SCOPE_WHERE } from "../../evidence/contract-audit-scope.ts";
 import type { EvidenceManifest } from "../../evidence/package.ts";
 import { issueCompletionCertificate } from "../../evidence/completion-certificate.ts";
 import { sanitizeSvg } from "../../pdf/stamps.ts";
@@ -665,21 +666,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         `SELECT sequence, id, event_type, actor_id, actor_role, auth_method, object_type, object_id,
                 document_version, document_sha256, intent_event_id, time_source, event_hash, created_at
          FROM audit_events
-         WHERE tenant_id = ?1
-           AND (
-             (object_type = 'contract' AND object_id = ?2)
-             OR (object_type = 'contract_document' AND object_id IN (SELECT id FROM contract_documents WHERE contract_id = ?2))
-             OR (object_type = 'contract_signer' AND object_id IN (SELECT id FROM contract_signers WHERE contract_id = ?2))
-             OR (object_type = 'signature_intent' AND object_id IN (
-               SELECT si.id FROM signature_intents si
-               JOIN contract_signers cs ON cs.id = si.contract_signer_id
-               WHERE cs.contract_id = ?2
-             ))
-             OR (object_type = 'completion_certificate' AND object_id IN (SELECT id FROM agreement_completion_certificates WHERE contract_id = ?2))
-             OR (object_type = 'evidence_package' AND object_id IN (SELECT id FROM evidence_packages WHERE contract_id = ?2))
-             OR (object_type = 'timestamp_receipt' AND object_id IN (SELECT id FROM timestamp_receipts WHERE contract_id = ?2))
-             OR (object_type = 'bitcoin_anchor' AND object_id IN (SELECT id FROM bitcoin_anchors WHERE contract_id = ?2))
-           )
+         WHERE ${CONTRACT_AUDIT_SCOPE_WHERE}
          ORDER BY sequence ASC`
       )
       .all(session.tenantId, id);

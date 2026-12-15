@@ -198,67 +198,76 @@ export interface AuditChainVerifyResult {
  * Pure verifier for an ordered or exported list of audit events.
  * Detects missing sequence numbers, reordering, payload tampering, and hash breaks.
  */
+function checkFullEvent(ev: StoredAuditEvent, expectedSeq: number, expectedPrevHash: string): string | null {
+  if (ev.sequence !== expectedSeq) return `SEQUENCE_GAP_OR_REORDER at expected=${expectedSeq}, got=${ev.sequence}`;
+  if (!timingSafeEqualHex(ev.previous_hash, expectedPrevHash)) return `PREVIOUS_HASH_MISMATCH at sequence=${ev.sequence}`;
+  const cborBytes = ev.event_cbor instanceof Uint8Array ? ev.event_cbor : new Uint8Array(ev.event_cbor);
+  // Re-encode decoded canonical payload to verify deterministic encoding integrity
+  const decoded = decodeStrictCbor<Record<string, unknown>>(cborBytes);
+  if (
+    decoded["id"] !== ev.id ||
+    decoded["sequence"] !== ev.sequence ||
+    decoded["event_type"] !== ev.event_type ||
+    decoded["object_id"] !== ev.object_id ||
+    decoded["created_at"] !== ev.created_at
+  ) {
+    return `EVENT_COLUMN_CBOR_MISMATCH at sequence=${ev.sequence}`;
+  }
+  if (!timingSafeEqualHex(computeEventHash(expectedPrevHash, cborBytes), ev.event_hash)) {
+    return `EVENT_HASH_MISMATCH at sequence=${ev.sequence}`;
+  }
+  return null;
+}
+
+/**
+ * Pure verifier for an ordered or exported list of audit events.
+ * Detects missing sequence numbers, reordering, payload tampering, and hash breaks.
+ */
 export function verifyAuditChain(events: readonly StoredAuditEvent[]): AuditChainVerifyResult {
-  if (events.length === 0) {
-    return { valid: true, checkedCount: 0, rootHash: GENESIS_AUDIT_HASH };
+  const r = verifyAuditChainWithRedactions(events);
+  return r.error === undefined
+    ? { valid: true, checkedCount: r.checkedCount, rootHash: r.rootHash }
+    : { valid: false, checkedCount: r.checkedCount, rootHash: r.rootHash, error: r.error };
+}
+
+/** An audit record whose content is withheld; only its place in the hash chain is kept. */
+export interface RedactedAuditEvent {
+  sequence: number;
+  previous_hash: string;
+  event_hash: string;
+  redacted: true;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * Like verifyAuditChain, but redacted records are checked only for sequence, previous_hash linkage
+ * and a well-formed event_hash (a wrong hash then breaks the next record's link).
+ */
+export function verifyAuditChainWithRedactions(
+  events: ReadonlyArray<StoredAuditEvent | RedactedAuditEvent>
+): AuditChainVerifyResult & { disclosedCount: number; redactedCount: number } {
+  let prev = GENESIS_AUDIT_HASH;
+  let disclosedCount = 0;
+  let redactedCount = 0;
+  for (const [i, ev] of events.entries()) {
+    let error: string | null;
+    if ("redacted" in ev) {
+      error =
+        ev.sequence !== i + 1
+          ? `SEQUENCE_GAP_OR_REORDER at expected=${i + 1}, got=${ev.sequence}`
+          : !timingSafeEqualHex(ev.previous_hash, prev)
+            ? `PREVIOUS_HASH_MISMATCH at sequence=${ev.sequence}`
+            : !HEX64.test(ev.event_hash)
+              ? `REDACTED_EVENT_HASH_MALFORMED at sequence=${ev.sequence}`
+              : null;
+    } else {
+      error = checkFullEvent(ev, i + 1, prev);
+    }
+    if (error) return { valid: false, checkedCount: i, rootHash: prev, error, disclosedCount, redactedCount };
+    prev = ev.event_hash;
+    if ("redacted" in ev) redactedCount += 1;
+    else disclosedCount += 1;
   }
-
-  let expectedSeq = 1;
-  let expectedPrevHash = GENESIS_AUDIT_HASH;
-
-  for (const ev of events) {
-    if (ev.sequence !== expectedSeq) {
-      return {
-        valid: false,
-        checkedCount: expectedSeq - 1,
-        rootHash: expectedPrevHash,
-        error: `SEQUENCE_GAP_OR_REORDER at expected=${expectedSeq}, got=${ev.sequence}`,
-      };
-    }
-    if (!timingSafeEqualHex(ev.previous_hash, expectedPrevHash)) {
-      return {
-        valid: false,
-        checkedCount: expectedSeq - 1,
-        rootHash: expectedPrevHash,
-        error: `PREVIOUS_HASH_MISMATCH at sequence=${ev.sequence}`,
-      };
-    }
-
-    const cborBytes = ev.event_cbor instanceof Uint8Array ? ev.event_cbor : new Uint8Array(ev.event_cbor);
-    // Re-encode decoded canonical payload to verify deterministic encoding integrity
-    const decoded = decodeStrictCbor<Record<string, unknown>>(cborBytes);
-    if (
-      decoded["id"] !== ev.id ||
-      decoded["sequence"] !== ev.sequence ||
-      decoded["event_type"] !== ev.event_type ||
-      decoded["object_id"] !== ev.object_id ||
-      decoded["created_at"] !== ev.created_at
-    ) {
-      return {
-        valid: false,
-        checkedCount: expectedSeq - 1,
-        rootHash: expectedPrevHash,
-        error: `EVENT_COLUMN_CBOR_MISMATCH at sequence=${ev.sequence}`,
-      };
-    }
-
-    const recomputedHash = computeEventHash(expectedPrevHash, cborBytes);
-    if (!timingSafeEqualHex(recomputedHash, ev.event_hash)) {
-      return {
-        valid: false,
-        checkedCount: expectedSeq - 1,
-        rootHash: expectedPrevHash,
-        error: `EVENT_HASH_MISMATCH at sequence=${ev.sequence}`,
-      };
-    }
-
-    expectedPrevHash = ev.event_hash;
-    expectedSeq += 1;
-  }
-
-  return {
-    valid: true,
-    checkedCount: events.length,
-    rootHash: expectedPrevHash,
-  };
+  return { valid: true, checkedCount: events.length, rootHash: prev, disclosedCount, redactedCount };
 }

@@ -6,7 +6,8 @@ import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
 import { enqueueBitcoinAnchor } from "./bitcoin/anchor-store.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
-import { appendAuditEvent, verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
+import { appendAuditEvent, verifyAuditChain, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
+import { contractAuditEventIds } from "./contract-audit-scope.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
 import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "./tsa.ts";
 
@@ -79,6 +80,7 @@ export interface EvidenceManifest {
   audit_chain: {
     root_hash: string;
     event_count: number;
+    disclosed_event_count: number;
   };
   tsa: {
     attached: boolean;
@@ -442,6 +444,9 @@ export async function sealEvidencePackage(
     throw new Error(`AUDIT_CHAIN_INVALID: ${auditVerified.error}`);
   }
 
+  // Root hash and commitment cover the full chain; only the exported lines of other contracts' records are redacted.
+  const ownAuditIds = contractAuditEventIds(db, contract.tenant_id, opts.contractId);
+
   // Step 4 (27.9): Build the Evidence Manifest
   const manifest: EvidenceManifest = {
     protocol_version: APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION,
@@ -499,6 +504,7 @@ export async function sealEvidencePackage(
     audit_chain: {
       root_hash: auditVerified.rootHash,
       event_count: auditVerified.checkedCount,
+      disclosed_event_count: allAuditEvents.filter((ev) => ownAuditIds.has(ev.id)).length,
     },
     tsa: {
       attached: tsaReceipt?.status === "attached" && tsaReceipt.token_blob !== null,
@@ -536,26 +542,30 @@ export async function sealEvidencePackage(
     "audit-events.jsonl": Buffer.from(
       allAuditEvents
         .map((ev) =>
-          JSON.stringify({
-            sequence: ev.sequence,
-            id: ev.id,
-            tenant_id: ev.tenant_id,
-            schema_version: ev.schema_version,
-            actor_id: ev.actor_id,
-            actor_role: ev.actor_role,
-            auth_method: ev.auth_method,
-            event_type: ev.event_type,
-            object_type: ev.object_type,
-            object_id: ev.object_id,
-            document_version: ev.document_version,
-            document_sha256: ev.document_sha256,
-            intent_event_id: ev.intent_event_id,
-            time_source: ev.time_source,
-            event_cbor_b64: Buffer.from(ev.event_cbor).toString("base64"),
-            previous_hash: ev.previous_hash,
-            event_hash: ev.event_hash,
-            created_at: ev.created_at,
-          })
+          JSON.stringify(
+            !ownAuditIds.has(ev.id)
+              ? ({ sequence: ev.sequence, previous_hash: ev.previous_hash, event_hash: ev.event_hash, redacted: true } satisfies RedactedAuditEvent)
+              : {
+                sequence: ev.sequence,
+                id: ev.id,
+                tenant_id: ev.tenant_id,
+                schema_version: ev.schema_version,
+                actor_id: ev.actor_id,
+                actor_role: ev.actor_role,
+                auth_method: ev.auth_method,
+                event_type: ev.event_type,
+                object_type: ev.object_type,
+                object_id: ev.object_id,
+                document_version: ev.document_version,
+                document_sha256: ev.document_sha256,
+                intent_event_id: ev.intent_event_id,
+                time_source: ev.time_source,
+                event_cbor_b64: Buffer.from(ev.event_cbor).toString("base64"),
+                previous_hash: ev.previous_hash,
+                event_hash: ev.event_hash,
+                created_at: ev.created_at,
+              }
+          )
         )
         .join("\n") + "\n",
       "utf8"
