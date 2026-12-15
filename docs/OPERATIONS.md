@@ -111,13 +111,13 @@ ots upgrade evidence-contract-<id>.zip.ots
 1. owner か admin で管理画面（設定）の「タイムスタンプ（TSA）」を開く。
 2. 種類を選ぶ。
    - **認定 TSA**: 総務省の一覧のサービスから選ぶ。表示名はサービス名になる。信頼するルートは同梱のものだけ（8.3）。
-   - **独自の TSA**: 表示名とルート証明書（PEM）を入れる。信頼するのは入れたルートだけ。
+   - **独自の TSA**: 表示名とルート証明書（PEM）を入れる。信頼するのは入れた証明書だけ（中間の証明書でもよい。8.3）。
    - **DigiCert**: 接続先は `http://timestamp.digicert.com`。信頼するルートは同梱のもの。
 3. 接続先の URL と認証方式（なし・Basic 認証・クライアント証明書）を入れる。認定 TSA の接続先と認証方式は事業者との契約で決まる（公開されていない）。Warin が対応するのは RFC 3161 over HTTP(S) と、この 3 つの認証方式だけ。認証を使うときは https の URL にする。
 4. 同意（送るのはハッシュだけ・送る先は TSA と、その証明書が示す失効の情報のサーバー）にチェックし、「有効にする」にチェックして保存する（直前の再認証が要る）。監査記録に `TSA_CONSENT_UPDATED` が残る。
 5. 「接続を試す」で、ダミーのハッシュのタイムスタンプを 1 回取る。検証の結果、TSA の証明書の主体と期限、「総務大臣の認定を受けた時刻認証業務（サービス名）によるタイムスタンプ」か「認定でない TSA」かが出る。種類が認定 TSA なのに一覧に無い証明書が返ったときは「一覧が古い可能性があります」と出る（8.4 で一覧を取り込む）。
 
-「認定」の表示は、トークンの署名者の証明書の SHA-256 が総務省の一覧にあり、ルートまでの検証も通ったときだけ付く。設定の種類・名前・URL では決めない。そのため、独自の TSA として認定のサービスにつないだときも、証明書が一覧にあれば「認定」と出る。表示の意味と限りは [LEGAL_SCOPE.md](LEGAL_SCOPE.md) の 2.2 にある。
+「認定」の表示は、トークンの署名者の証明書の SHA-256 が総務省の一覧にあり、起点までの検証も通ったときだけ付く。設定の種類・名前・URL では決めない。そのため、独自の TSA として認定のサービスにつないだときも、証明書が一覧にあれば「認定」と出る。表示の意味と限りは [LEGAL_SCOPE.md](LEGAL_SCOPE.md) の 2.2 にある。
 
 ### 8.2 シークレット（Basic 認証・クライアント証明書）
 
@@ -143,28 +143,33 @@ podman secret create tsa-client-key ./tsa-client-key.pem
 
 ファイルは要求のたびに読むので、差し替えたあとの起動し直しは要らない（Podman secret を作り直したときは、コンテナを作り直して付け直す）。
 
-### 8.3 同梱のルートと、認定 TSA で使えるサービス
+### 8.3 同梱の起点と、TSA の証明書の条件
 
-種類が認定 TSA と DigiCert のとき、TSA のトークンを確かめるのに使うのは、イメージに同梱したルート（`src/evidence/trust-anchors/` の `*.pem` の全部）だけ。今の同梱のルートは次の 2 つ。
+種類が認定 TSA と DigiCert のとき、TSA のトークンを確かめる起点は、イメージに同梱した証明書（`src/evidence/trust-anchors/` の `*.pem` の全部）だけ。認定のサービスについては、自己署名のルートではなく、TSA の証明書を出す CA（中間 CA）そのものを起点にしている。起点を必要な分より広げないためで、トークンにその CA の証明書が入っていなくても確かめられる。今の同梱の起点は次の 5 つ。
 
-- `DigiCert Trusted Root G4`（DigiCert）
-- `GlobalSign R45 AATL TimeStamping Root CA 2021`（GlobalSign の公開の配布元 `secure.globalsign.com/cacert/` から。認定のサービスの TSA の証明書の発行元）。この証明書は自己署名ではなく `GlobalSign Timestamping Root R45` が署名したもの。Warin の検証（pkijs）はこれをそのまま起点にするが、pyHanko や Acrobat などほかの道具では、自己署名の `GlobalSign Timestamping Root R45` が要ることがある。
+- `DigiCert Trusted Root G4`（自己署名のルート）: DigiCert の TSA。
+- `GlobalSign R45 AATL TimeStamping Root CA 2021`（GlobalSign の公開の配布元 `secure.globalsign.com/cacert/` から）: セイコータイムスタンプサービス・タイムスタンプサービス DiaStamp・認定タイムスタンプ byGMO・タイムスタンプサービス iScign・ウイングアークタイムスタンプサービスの、2023 年 9 月以降に出た証明書（62 枚）。上の自己署名のルートは `GlobalSign Timestamping Root R45`。
+- `GlobalSign CA for AATL - SHA384 - G4`（同じ配布元から）: セイコー（15 枚）と DiaStamp（6 枚）の、2022 年 4 月〜2024 年 7 月に出た証明書。上の自己署名のルートは `GlobalSign Root CA - R6`。この CA は時刻認証の専用ではなく、AATL の文書署名などの証明書も出す。そうした証明書で署名したトークンは、下の EKU の条件で断る。
+- `GlobalSign Partners Timestamping CA - SHA384 - G4`（同じ配布元から）: セイコーの、2022 年 9 月〜2024 年 6 月に出た証明書（15 枚）。上の自己署名のルートは `GlobalSign Root CA - R6`。
+- `SECOM TimeStamping CA3`（セコムトラストシステムズの公開の配布元 `repo1.secomtrust.net/spcpp/ts/` から）: アマノタイムスタンプサービス3161 の証明書（33 枚）。上の自己署名のルートは `Security Communication RootCA3`。
 
-2026-12-15 に取り込んだ総務省の一覧（6 サービス・証明書 131 枚）で確かめると、次のとおり。
+2026-12-15 に取り込んだ総務省の一覧（6 サービス・証明書 131 枚）は、全部この 5 つのどれかで確かめられる（発行者の名前・鍵の識別子・署名を 1 枚ずつ確かめた。8.4 のコマンドも `issuer not verifiable` を出さない）。
 
-- セイコータイムスタンプサービス・タイムスタンプサービス DiaStamp・認定タイムスタンプ byGMO・タイムスタンプサービス iScign・ウイングアークタイムスタンプサービスの、今の（2024 年 7 月より後に出た）証明書は、GlobalSign R45 AATL TimeStamping Root CA 2021 で確かめられる。
-- アマノタイムスタンプサービス3161 の証明書は SECOM TimeStamping CA3 の下で出ていて、同梱のルートでは確かめられない。そのため種類「認定 TSA」では、今はこのサービスを使えない（タイムスタンプは `TSA_CHAIN_INVALID` になる）。使うときは、種類「独自の TSA」を選び、運営者が自分で入手した証明書を登録する。「認定」の表示は署名者の証明書の SHA-256 で決まるので、この形でも一覧にある証明書なら付く。ただし、検証には次の影響がある。
-  - 中間証明書を URL から取りに行くこと（AIA）はしない。トークンに SECOM TimeStamping CA3 の証明書が入っていなければ、SECOM のルートを登録しても確かめられない。そのときは SECOM TimeStamping CA3 そのものを登録する（自己署名でない証明書も起点にできる）。
-  - アプリの中の検証（画面の検証と `POST /api/v1/verify/package`）が登録した証明書を足すのは、種類が「独自の TSA」の間だけ。ほかの種類に変えると登録は消え、そのタイムスタンプは `TSA_CHAIN_INVALID` になる。
-  - 検証プログラム（CLI）が信頼するのは、同梱のルートと `--trust-bundle` で渡された 1 つだけ。登録した証明書を検証する人に渡し、次の形で渡してもらう（README の 4 章）。渡さないと、ZIP の中の TSA のトークンが `TSA_CHAIN_INVALID` になって証拠パッケージは全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になる。
+Warin の検証（pkijs）は、自己署名でない起点をそのまま受け入れる。pyHanko や Acrobat などほかの道具では、上に書いたそれぞれの自己署名のルートが要ることがある。これらのルートは、起点を広げないために同梱しない。
 
-    ```sh
-    # trust.json: {"trustedTsaRootPem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n"}
-    bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁> --trust-bundle ./trust.json --ers ./evidence-contract.zip.ers
-    ```
-- セイコーと DiaStamp の古い証明書（2022〜2024 年に出たもの）は、GlobalSign Root CA - R6 の下の中間 CA で出ていて、このルートは同梱していない。サービスがまだその証明書で署名していれば、種類「認定 TSA」ではそのサービスのタイムスタンプも確かめられない。
+**TSA の証明書の条件**: どの種類でも（独自の TSA も）、トークンに署名した TSA の証明書は、RFC 3161 のとおり、critical な拡張鍵用途（EKU）を 1 つ持ち、その中身が id-kp-timeStamping だけでなければならない。そうでない証明書のトークンは断る（`MISSING_TIME_STAMPING_EKU`・`TSA_CERT_EKU_NOT_TIMESTAMPING_ONLY`・`TSA_CERT_EKU_NOT_CRITICAL`）。一覧の 131 枚と、2026-12-15 に確かめた DigiCert の TSA の証明書は、この形になっている。起点の CA が時刻認証のほかの証明書を出していても、それらでトークンを作れないのはこの条件による。
 
-同梱のルートを足すのは、開発・ビルドの作業になる。配布のイメージは rootfs が読み取り専用で `src` を焼き込んであるので、動いているコンテナには置けない。ソースの `src/evidence/trust-anchors/` に PEM を置き、この節の一覧に 1 行足して、新しいイメージを作る（コードの変更は要らない。アプリ・検証プログラム・8.4 のコマンドは、そのフォルダの `*.pem` を全部読む）。イメージを作り直さずに 1 つの TSA を使うときは、種類「独自の TSA」で証明書を登録する（上の影響がある）。
+**独自の TSA**: 信頼するのは、登録した証明書だけ。ルートでなく、TSA の証明書を出す中間の証明書でもよい。中間証明書を URL から取りに行くこと（AIA）はしないので、トークンに中間の証明書が入っていなければ、その上のルートを登録しても確かめられない（そのときは中間の証明書そのものを登録する）。検証には次の影響がある。
+
+- アプリの中の検証（画面の検証と `POST /api/v1/verify/package`）が登録した証明書を足すのは、種類が「独自の TSA」の間だけ。ほかの種類に変えると登録は消え、そのタイムスタンプは `TSA_CHAIN_INVALID` になる。
+- 検証プログラム（CLI）が信頼するのは、同梱の起点と `--trust-bundle` で渡された 1 つだけ。登録した証明書を検証する人に渡し、次の形で渡してもらう（README の 4 章）。渡さないと、ZIP の中の TSA のトークンが `TSA_CHAIN_INVALID` になって証拠パッケージは全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になる。
+
+  ```sh
+  # trust.json: {"trustedTsaRootPem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n"}
+  bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁> --trust-bundle ./trust.json --ers ./evidence-contract.zip.ers
+  ```
+
+同梱の起点を足すのは、開発・ビルドの作業になる。配布のイメージは rootfs が読み取り専用で `src` を焼き込んであるので、動いているコンテナには置けない。ソースの `src/evidence/trust-anchors/` に PEM を置き、この節の一覧に 1 行足して、新しいイメージを作る（コードの変更は要らない。アプリ・検証プログラム・8.4 のコマンドは、そのフォルダの `*.pem` を全部読む）。イメージを作り直さずに 1 つの TSA を使うときは、種類「独自の TSA」で証明書を登録する（上の影響がある）。
 
 ### 8.4 総務省の一覧を取り込む
 
@@ -179,7 +184,7 @@ podman run --rm -v <データ>:/data:Z \
 - `/data/accredited-tsa.json` に書く。アプリは同梱の一覧と `/data` の一覧のうち、日付の新しい方を使う。起動し直しは要らない。管理画面の TSA の設定に、使っている一覧の日付が出る。
 - 一覧は消さずに積み上げる。各証明書に「一覧に最初に載った日」と「最後に載っていた日」を持たせ、一覧から消えた証明書でも、載っていた間の時刻のタイムスタンプは「認定」のまま。
 - 「一覧に最初に載った日」は、その証明書を初めて取り込んだ日になる。同梱の一覧は 2026-12-15 に初めて取り込んだので、全部の証明書がこの日から載っていた扱いになる。それより前に第三者が取ったタイムスタンプは、一覧にある証明書のものでも「認定」と出ない。Warin がこれから取るタイムスタンプには関係ない。
-- 出力の最後に `issuer not verifiable with the bundled roots: …` が出た発行元は、同梱のルートで確かめられない（8.3）。
+- 出力の最後に `issuer not verifiable with the bundled roots: …` が出たら、その発行元の CA は同梱の起点（8.3）に無い。認定のサービスが、TSA の証明書を新しい CA から出し始めたということ。その CA を同梱したリリースが出るまで、そのサービスのタイムスタンプは `TSA_CHAIN_INVALID` になり、監査記録（`TSA_TIMESTAMP_FAILED`・`TSA_DOC_TIMESTAMP_FAILED`・`TIMESTAMP_RENEWAL_FAILED`）とダッシュボードの「取り直しに失敗している契約」に出る。それまでのつなぎは、種類「独自の TSA」でそのサービスにつなぎ、運営者が入手した新しい CA の証明書を登録すること（8.3 の独自の TSA の影響がそのまま当てはまる）。
 
 ### 8.5 文書タイムスタンプと取り直しの見方
 

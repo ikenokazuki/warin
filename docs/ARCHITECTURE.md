@@ -111,7 +111,7 @@ ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と�
 ## 8. TSA の設定と「認定」
 
 - 接続先は 1 つ（表 `tsa_settings`）: 種類（`accredited`・`custom`・`digicert`）、認定のサービスの ID、表示名、接続先 URL、認証方式（`none`・`basic`・`client_cert`）、独自の TSA のルート証明書（PEM）、有効か、管理者の同意の時刻。秘密は DB に置かず、`TSA_SECRETS_DIR`（既定は `/run/secrets`）の `tsa-basic-auth`・`tsa-client-cert`・`tsa-client-key` を要求のたびに読む。認証を使う接続先は https に限る。
-- 信頼するルート: `custom` は登録したルートだけ。`accredited` と `digicert` は `src/evidence/trust-anchors/` の `*.pem` の全部（`bundledTsaRootPems`）。ルートを足すのはビルドの作業で、ソースのそこに PEM を置いて新しいイメージを作る（コードの変更は要らない。配布のイメージは `src` を焼き込んだ読み取り専用の rootfs）。登録したルートは、アプリの中の検証では `custom` の間だけ `trustedTsaRootPem` として足し、CLI では `--trust-bundle` で渡されたときだけ足す。トークンの検証は、署名者の証明書を CMS の照合で特定し、ESS の signing-certificate・message imprint（SHA-256）・時刻スタンプの EKU・`genTime` での有効期間・ルートまでの鎖（`genTime` の時点）を確かめる。
+- 信頼する起点: `custom` は登録した証明書だけ。`accredited` と `digicert` は `src/evidence/trust-anchors/` の `*.pem` の全部（`bundledTsaRootPems`。DigiCert のルートと、一覧の全サービスの TSA の証明書を出す CA。自己署名でなくてよい）。ルートを足すのはビルドの作業で、ソースのそこに PEM を置いて新しいイメージを作る（コードの変更は要らない。配布のイメージは `src` を焼き込んだ読み取り専用の rootfs）。登録したルートは、アプリの中の検証では `custom` の間だけ `trustedTsaRootPem` として足し、CLI では `--trust-bundle` で渡されたときだけ足す。トークンの検証は、署名者の証明書を CMS の照合で特定し、ESS の signing-certificate・message imprint（SHA-256）・時刻スタンプの EKU（critical で id-kp-timeStamping だけ。RFC 3161 2.3）・`genTime` での有効期間・ルートまでの鎖（`genTime` の時点）を確かめる。
 - 「認定」の判定（`classifyAccreditation`）: 署名者の証明書の DER の SHA-256 が、一覧（`trust-anchors/accredited-tsa.json` と `/data/accredited-tsa.json` のうち日付の新しい方）の証明書にあり、`genTime` がその証明書の載っていた期間に入れば、そのサービスの名前を返す。トークンが有効なときだけ判定し、設定の種類は見ない。締結時の判定（サービスの ID・名前・一覧の日付）を受領の記録・マニフェスト・合意締結証明書に封印し、検証のときは検証する側の一覧で判定し直す。
 - 一覧は `src/update-accredited-tsa.ts` で作り直す（総務省のページの表と証明書の zip を読み、消さずに積み上げる）。CI と試験では動かさない。
 
