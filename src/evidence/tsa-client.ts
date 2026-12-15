@@ -7,6 +7,23 @@ const MIN_GAP_MS = 500;
 
 // One TSA per server: every request to it, from any instance, keeps the gap.
 let lastRequestAtMs = 0;
+let queue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Starts a request MIN_GAP_MS or more after the previous one started. Callers wait in turn, so calls that come together
+ * are spaced too, and the wait is checked again after each sleep (one can end a little early or late).
+ */
+function startInTurn<T>(start: () => Promise<T>): Promise<T> {
+  const started = queue.then(async () => {
+    while (Date.now() < lastRequestAtMs + MIN_GAP_MS) await Bun.sleep(lastRequestAtMs + MIN_GAP_MS - Date.now());
+    const request = start();
+    lastRequestAtMs = Date.now();
+    // Wrapped, so the next caller waits for this request to start, not to finish.
+    return { request };
+  });
+  queue = started.catch(() => undefined);
+  return started.then(({ request }) => request);
+}
 
 /**
  * RFC 3161 over HTTP(S) to the configured TSA. Error messages are bare codes: they are stored and shown,
@@ -35,20 +52,18 @@ export class HttpTsaProvider implements TimestampProvider {
       tls = { cert: this.secrets.clientCertPem, key: this.secrets.clientKeyPem };
     }
 
-    const wait = lastRequestAtMs + MIN_GAP_MS - Date.now();
-    if (wait > 0) await Bun.sleep(wait);
-    lastRequestAtMs = Date.now();
-
     let resp: Response;
     try {
-      resp = await this.fetchImpl(this.settings.endpoint, {
-        method: "POST",
-        headers,
-        body: tsqDer.slice().buffer,
-        redirect: "manual",
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        ...(tls ? { tls } : {}),
-      });
+      resp = await startInTurn(() =>
+        this.fetchImpl(this.settings.endpoint, {
+          method: "POST",
+          headers,
+          body: tsqDer.slice().buffer,
+          redirect: "manual",
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+          ...(tls ? { tls } : {}),
+        })
+      );
     } catch (err) {
       throw new Error(transportCode(err));
     }

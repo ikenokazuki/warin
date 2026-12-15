@@ -155,6 +155,20 @@ describe("HttpTsaProvider", () => {
     }
   });
 
+  test("requests to the TSA are at least 500 ms apart, also when they start together", async () => {
+    const sentAt: number[] = [];
+    const fetchImpl = (async () => {
+      sentAt.push(Date.now());
+      return new Response(new Uint8Array([0x30, 0x00]));
+    }) as unknown as typeof fetch;
+    const provider = new HttpTsaProvider(settings("http://tsa.test.invalid/tsr", "none"), {}, fetchImpl);
+    const { tsqDer } = request();
+    await provider.submit(tsqDer);
+    await Promise.all([provider.submit(tsqDer), provider.submit(tsqDer)]);
+    expect(sentAt).toHaveLength(3);
+    for (let i = 1; i < sentAt.length; i++) expect(sentAt[i]! - sentAt[i - 1]!).toBeGreaterThanOrEqual(500);
+  });
+
   test("secrets are read from the files only", () => {
     const dir = mkdtempSync(join(tmpdir(), "jp-tsa-secrets-"));
     try {
