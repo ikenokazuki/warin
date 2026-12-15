@@ -94,7 +94,7 @@ export async function verifyEvidenceRecord(
       if (v.status !== "valid" && v.reason === "MESSAGE_IMPRINT_MISMATCH") return fail(i === 0 ? "ZIP_HASH_MISMATCH" : `CHAIN_HASH_MISMATCH at ${i}`);
       if (v.status !== "valid" || !v.genTimeIso || !v.signerNotAfterIso || !v.signerCertificateDer) return fail(`TOKEN_INVALID at ${i}`);
       const gen = Date.parse(v.genTimeIso);
-      if (gen <= prevGen) return fail(`TOKEN_INVALID at ${i}`);
+      if (gen <= prevGen) return fail(`GEN_TIME_NOT_INCREASING at ${i}`);
       if (gen >= expiry) return fail(`RENEWAL_AFTER_EXPIRY at ${i}`);
       chain.push({
         genTime: v.genTimeIso,

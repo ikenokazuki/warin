@@ -51,6 +51,30 @@ describe("RFC 4998 evidence record", () => {
     expect(v).toMatchObject({ status: "invalid", detail: "RENEWAL_AFTER_EXPIRY at 1" });
   });
 
+  test("refuses a genTime that does not increase", async () => {
+    const a = await createTestTsa({ genTime: () => new Date("2027-03-01T00:00:00Z") });
+    const b = await createTestTsa({ genTime: () => new Date("2027-02-01T00:00:00Z") });
+    const rec = await renewEvidenceRecord(await buildEvidenceRecord(zip, stampWith(a)), stampWith(b));
+    expect(await verifyEvidenceRecord(rec, zip, { trustedRootPems: [a.rootPem, b.rootPem] })).toMatchObject({
+      status: "invalid",
+      detail: "GEN_TIME_NOT_INCREASING at 1",
+    });
+  });
+
+  test("refuses a first timestamp made after the inner token's certificate expired", async () => {
+    const tsa = await createTestTsa();
+    const rec = await buildEvidenceRecord(zip, stampWith(tsa));
+    const v = await verifyEvidenceRecord(rec, zip, { trustedRootPems: [tsa.rootPem], innerTokenNotAfter: "2026-01-01T00:00:00Z" });
+    expect(v).toMatchObject({ status: "invalid", detail: "RENEWAL_AFTER_EXPIRY at 0" });
+  });
+
+  test("a token that does not verify is invalid", async () => {
+    const tsa = await createTestTsa();
+    const other = await createTestTsa();
+    const rec = await buildEvidenceRecord(zip, stampWith(tsa));
+    expect(await verifyEvidenceRecord(rec, zip, { trustedRootPems: [other.rootPem] })).toMatchObject({ detail: "TOKEN_INVALID at 0" });
+  });
+
   test("breaking the chain link or the structure is refused, never thrown", async () => {
     const a = await createTestTsa();
     const b = await createTestTsa();
