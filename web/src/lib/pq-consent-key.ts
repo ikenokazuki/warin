@@ -41,8 +41,14 @@ export function bytesToBase64(bytes: Uint8Array): string {
 export async function derivePqConsentKey(
   prfOutput: Uint8Array
 ): Promise<{ publicKey: Uint8Array; secretKey: Uint8Array }> {
-  const ikm = await crypto.subtle.importKey("raw", new Uint8Array(prfOutput), "HKDF", false, ["deriveBits"]);
+  const raw = new Uint8Array(prfOutput);
   prfOutput.fill(0);
+  let ikm: CryptoKey;
+  try {
+    ikm = await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveBits"]);
+  } finally {
+    raw.fill(0);
+  }
   const seed = new Uint8Array(
     await crypto.subtle.deriveBits(
       { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: SEED_INFO },
@@ -106,9 +112,16 @@ export function takePrfOutput(response: AuthenticationResponseJSON): {
   };
   const first = prf?.results?.first;
   let prfOutput: Uint8Array | null = null;
-  if (first instanceof ArrayBuffer) prfOutput = new Uint8Array(first.slice(0));
-  else if (first && ArrayBuffer.isView(first)) {
-    prfOutput = new Uint8Array(first.buffer.slice(first.byteOffset, first.byteOffset + first.byteLength));
+  // Copy the PRF bytes, then wipe the browser's buffer so only the returned copy (wiped by derivePqConsentKey) holds them.
+  const source =
+    first instanceof ArrayBuffer
+      ? new Uint8Array(first)
+      : first && ArrayBuffer.isView(first)
+        ? new Uint8Array(first.buffer, first.byteOffset, first.byteLength)
+        : null;
+  if (source) {
+    prfOutput = new Uint8Array(source);
+    source.fill(0);
   }
   return { response: { ...response, clientExtensionResults: rest }, prfOutput };
 }

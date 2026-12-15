@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { AuthenticationResponseJSON } from "@simplewebauthn/browser";
 import { canonicalizeJcs } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
@@ -35,6 +35,43 @@ describe("PQ consent key derived from the passkey PRF", () => {
     expect(publicKey.length).toBe(1952);
     expect(secretKey.length).toBe(4032);
     expect(sha256Hex(publicKey)).toBe(KNOWN_PK_SHA256);
+  });
+
+  test("derivePqConsentKey zeroes the copy it hands to importKey", async () => {
+    const handed: Uint8Array[] = [];
+    const original = crypto.subtle.importKey.bind(crypto.subtle);
+    const spy = spyOn(crypto.subtle, "importKey").mockImplementation(((format: string, data: BufferSource, ...rest: unknown[]) => {
+      if (data instanceof Uint8Array) handed.push(data);
+      return (original as (...a: unknown[]) => Promise<CryptoKey>)(format, data, ...rest);
+    }) as typeof crypto.subtle.importKey);
+    try {
+      await derivePqConsentKey(new Uint8Array(32).fill(5));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(handed.length).toBe(1);
+    expect(handed[0]!.every((b) => b === 0)).toBe(true);
+  });
+
+  test("takePrfOutput zeroes the browser's PRF result after copying it", () => {
+    const buffer = new Uint8Array(32).fill(9).buffer;
+    const big = new Uint8Array(48).fill(8);
+    const view = new Uint8Array(big.buffer, 8, 32);
+    for (const first of [buffer, view]) {
+      const { prfOutput } = takePrfOutput({
+        id: "x",
+        rawId: "x",
+        type: "public-key",
+        response: { clientDataJSON: "", authenticatorData: "", signature: "" },
+        clientExtensionResults: { prf: { results: { first } } } as never,
+      });
+      expect(prfOutput?.length).toBe(32);
+      expect(prfOutput!.every((b) => b !== 0)).toBe(true);
+    }
+    expect(new Uint8Array(buffer).every((b) => b === 0)).toBe(true);
+    expect(view.every((b) => b === 0)).toBe(true);
+    // Only the PRF bytes are wiped, not the rest of a larger buffer.
+    expect(big.subarray(0, 8).every((b) => b === 8) && big.subarray(40).every((b) => b === 8)).toBe(true);
   });
 
   test("derivePqConsentKey zeroes the prf output it was given", async () => {
@@ -93,7 +130,7 @@ describe("PQ consent key derived from the passkey PRF", () => {
     expect("prf" in ext).toBe(false);
     expect(ext.credProps).toEqual({ rk: true });
     expect(out.prfOutput).not.toBeNull();
-    expect(Buffer.from(out.prfOutput!).equals(Buffer.from(buf))).toBe(true);
+    expect(Buffer.from(out.prfOutput!).equals(Buffer.alloc(32, 9))).toBe(true);
   });
 
   test("takePrfOutput returns null when the authenticator gave no prf", () => {
