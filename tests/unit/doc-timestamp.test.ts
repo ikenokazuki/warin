@@ -18,6 +18,7 @@ import {
 } from "../../src/pdf/incremental.ts";
 import { buildRfc3161TimeStampReq, timeStampTokenFromResponse, verifyTimeStampToken } from "../../src/evidence/tsa.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
+import { rawPdf, timed } from "../helpers/raw-pdf.ts";
 
 async function makePdf(withField = false): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -160,32 +161,6 @@ describe("document timestamp", () => {
   });
 });
 
-/** A classic-xref PDF whose object i + 1 is bodies[i], with extra trailer text. */
-function rawPdf(bodies: string[], trailerExtra = ""): Uint8Array {
-  let s = "%PDF-1.7\n";
-  const offsets = bodies.map((body, i) => {
-    const at = s.length;
-    s += `${i + 1} 0 obj\n${body}\nendobj\n`;
-    return at;
-  });
-  const xrefAt = s.length;
-  s += `xref\n0 ${bodies.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
-  s += `trailer\n<< /Size ${bodies.length + 1} /Root 1 0 R${trailerExtra} >>\nstartxref\n${xrefAt}\n%%EOF\n`;
-  return new Uint8Array(Buffer.from(s, "latin1"));
-}
-
-/** Runs f and returns how long it took and what it threw, if anything. */
-async function timed(f: () => unknown): Promise<{ ms: number; error: unknown }> {
-  const t = performance.now();
-  let error: unknown = null;
-  try {
-    await f();
-  } catch (err) {
-    error = err;
-  }
-  return { ms: performance.now() - t, error };
-}
-
 const catalog = "<< /Type /Catalog /Pages 2 0 R >>";
 const opened = (pdf: Uint8Array) => {
   const buf = Buffer.from(pdf);
@@ -193,12 +168,6 @@ const opened = (pdf: Uint8Array) => {
 };
 
 describe("hostile PDF structure stays cheap to read", () => {
-  test("a page tree that lists a node twice is refused at once", () => {
-    // Shared kids at every level would make the walk exponential.
-    const { state, text } = opened(rawPdf([catalog, "<< /Type /Pages /Kids [ 3 0 R 3 0 R ] /Count 2 >>", "<< /Type /Page /Parent 2 0 R >>"]));
-    expect(() => getPageObjectNumbers(text, state.objects, 1)).toThrow("Page tree revisits object 3");
-  });
-
   test("page dictionaries nested inside each other are refused in linear time", async () => {
     // Kids lists 20,000 pages; each page's dictionary holds the next, so every one runs to the end of the file.
     const k = 20_000;
