@@ -9,6 +9,7 @@ import {
   createSession,
   requireRecentReauth,
   revokeSessionById,
+  type SessionRecord,
 } from "../../auth/sessions.ts";
 import {
   createWebAuthnAuthenticationChallenge,
@@ -23,6 +24,15 @@ import type { ApiServices, HonoAppEnv } from "../types.ts";
 
 export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
   const r = new Hono<HonoAppEnv>();
+
+  // A stolen session must not add a lasting passkey: adding to an account that already has one needs a recent login,
+  // checked at both steps so the challenge's own lifetime does not stretch the window.
+  const requireReauthToAddPasskey = (session: SessionRecord) => {
+    const hasPasskey = services.db
+      .query("SELECT 1 FROM webauthn_credentials WHERE user_id = ?1 AND revoked_at IS NULL LIMIT 1")
+      .get(session.userId);
+    if (hasPasskey) requireRecentReauth(session);
+  };
 
   r.get("/me", (c) => {
     const session = c.get("session");
@@ -52,11 +62,7 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.post("/webauthn/register/options", async (c) => {
     const session = requireSession(c);
-    // A stolen session must not add a lasting passkey: adding to an account that already has one needs a fresh login.
-    const hasPasskey = services.db
-      .query("SELECT 1 FROM webauthn_credentials WHERE user_id = ?1 AND revoked_at IS NULL LIMIT 1")
-      .get(session.userId);
-    if (hasPasskey) requireRecentReauth(session);
+    requireReauthToAddPasskey(session);
     const user = services.db
       .query("SELECT id, display_name, email_normalized FROM users WHERE id = ?1")
       .get(session.userId) as {
@@ -79,6 +85,7 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.post("/webauthn/register/verify", async (c) => {
     const session = requireSession(c);
+    requireReauthToAddPasskey(session);
     const body = z
       .object({
         challengeId: z.string().min(1),

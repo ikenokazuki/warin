@@ -122,6 +122,29 @@ describe("adding an administrator passkey", () => {
     }
   });
 
+  test("the re-login must still be recent when the new passkey is verified", async () => {
+    const env = await createTestEnv("add-passkey-reauth-verify");
+    try {
+      const owner = await initHttpSession(env.app);
+      await registerUserPasskey(env, owner);
+      const opts = (await (await callApi(env.app, "/auth/webauthn/register/options", { session: owner, body: {} })).json()) as {
+        challengeId: string;
+        options: { challenge: string };
+      };
+      makeStale(env, owner);
+      const second = new TestVirtualAuthenticator();
+      await second.init();
+      const res = await callApi(env.app, "/auth/webauthn/register/verify", {
+        session: owner,
+        body: { challengeId: opts.challengeId, response: await second.register(opts.options.challenge, TEST_ORIGIN, TEST_RP_ID) },
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("REAUTH_REQUIRED");
+    } finally {
+      env.close();
+    }
+  });
+
   test("the first passkey needs no re-login", async () => {
     const env = await createTestEnv("add-passkey-first");
     try {
