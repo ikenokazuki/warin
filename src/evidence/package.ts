@@ -517,9 +517,9 @@ export async function sealEvidencePackage(
   // Root hash and commitment cover the full chain; other contracts' records are exported as ranges.
   const ownAuditIds = contractAuditEventIds(db, contract.tenant_id, opts.contractId);
   const auditLines: string[] = [];
-  const auditVerified = verifyAuditChain(
-    exportAuditLines(auditRowsOf(db, contract.tenant_id), ownAuditIds, new Set([auditPreCheck.rootHash, cert.canonicalPayload.auditChain.rootHash]), auditLines)
-  );
+  // The chain points the package names: the certificate's, and the TSA commitment's when tsa/meta.json is written.
+  const chainPoints = new Set([cert.canonicalPayload.auditChain.rootHash, ...(tsaReceipt ? [auditPreCheck.rootHash] : [])]);
+  const auditVerified = verifyAuditChain(exportAuditLines(auditRowsOf(db, contract.tenant_id), ownAuditIds, chainPoints, auditLines));
   if (!auditVerified.valid) {
     throw new Error(`AUDIT_CHAIN_INVALID: ${auditVerified.error}`);
   }

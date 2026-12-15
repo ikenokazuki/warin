@@ -327,4 +327,48 @@ describe("Evidence package v3", () => {
       env.close();
     }
   });
+
+  test("without a TSA, a range does not end at the seal's chain root", async () => {
+    const env = await createTestEnv("evidence-v4-ranges-no-tsa");
+    try {
+      const fc = await createFrozenContract(env, {
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      // The first seal fails when it writes the ZIP; the contract is signed, its certificate issued.
+      const store = env.deps.blobStore;
+      const put = store.putBlob.bind(store);
+      store.putBlob = (...args: Parameters<typeof put>) => {
+        if (args[1].contentType === "application/zip") throw new Error("DISK_FULL");
+        return put(...args);
+      };
+      const auth = await registerSignerPasskey(env, fc.signers[0]!.inviteToken);
+      expect((await confirmIntentWithPasskey(env, fc.signers[0]!.inviteToken, auth)).confirmed.finalizeError).toBe("FINALIZE_FAILED");
+      store.putBlob = put;
+      // Retried later: two logins before it, and one more after its chain check (while it reads the certificate back).
+      appendLogin(env, fc.tenantId);
+      appendLogin(env, fc.tenantId);
+      const get = store.getBlob.bind(store);
+      let once = true;
+      store.getBlob = (...args: Parameters<typeof get>) => {
+        if (once && args[2].contentType === "application/json") {
+          once = false;
+          appendLogin(env, fc.tenantId);
+        }
+        return get(...args);
+      };
+      expect((await finalizeContractIfAllSigned(env.deps, fc.contractId)).completed).toBe(true);
+      store.getBlob = get;
+      expect(once).toBe(false);
+      const logins = (env.db.query("SELECT sequence FROM audit_events WHERE event_type = 'USER_LOGIN' ORDER BY sequence").all() as Array<{ sequence: number }>).map((r) => r.sequence);
+      expect(logins).toHaveLength(3);
+      const { files, zipBytes } = loadEvidenceZip(env, sealedPackageId(env, fc.contractId));
+      expect(files["tsa/meta.json"]).toBeUndefined();
+      // No package names the seal's chain root without a TSA, so the three logins stay one range.
+      const ranges = auditLines(files).filter(isRange);
+      expect(ranges.map((r) => [r["first_sequence"], r["last_sequence"]])).toContainEqual([logins[0], logins[2]]);
+      expect((await verifyEvidencePackageOffline({ zipBytes }, {})).checks.auditChain.status).toBe("valid");
+    } finally {
+      env.close();
+    }
+  });
 });
