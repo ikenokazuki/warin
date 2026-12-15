@@ -9,9 +9,19 @@ import { DEFAULT_BITCOIN_NETWORK, defaultHeaderCache, fetchHeaderAnswers } from 
 import { MAX_OTS_PROOF_BYTES } from "../../evidence/bitcoin/ots.ts";
 import { loadAccreditedTsaList } from "../../evidence/accredited-tsa.ts";
 import { getTsaSettings } from "../../evidence/tsa-settings.ts";
-import { SHA256_HEX, verifyEvidencePackageOffline, type BitcoinVerifyInput } from "../../evidence/verifier.ts";
+import { SHA256_HEX, verifyEvidencePackageOffline, type BitcoinVerifyInput, type LongTermVerifyInput } from "../../evidence/verifier.ts";
 import { HttpError, requireSession } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
+
+const MAX_EVIDENCE_RECORD_BYTES = 1024 * 1024;
+
+/** Decodes base64 within a byte limit; a string too long for the limit is refused before it is decoded. */
+function decodeCapped(b64: string, maxBytes: number, code: string, message: string): Uint8Array {
+  if (b64.length > Math.ceil(maxBytes / 3) * 4) throw new HttpError(413, code, message);
+  const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+  if (bytes.length > maxBytes) throw new HttpError(413, code, message);
+  return bytes;
+}
 
 export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppEnv> {
   const r = new Hono<HonoAppEnv>();
@@ -24,20 +34,23 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
         trustedSignerKeyFingerprints: z.array(z.string().regex(SHA256_HEX)).optional(),
         otsProofBase64: z.string().min(1).optional(),
         bitcoinLookup: z.boolean().optional(),
+        evidenceRecordBase64: z.string().min(1).optional(),
+        pdfBase64: z.string().min(1).optional(),
       })
       .parse(await c.req.json());
 
-    const zipBytes = new Uint8Array(Buffer.from(body.packageZipBase64, "base64"));
-    if (zipBytes.length > APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES) {
-      throw new HttpError(413, "PACKAGE_TOO_LARGE", "Evidence package exceeds size limit");
-    }
+    const maxPackage = APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
+    const zipBytes = decodeCapped(body.packageZipBase64, maxPackage, "PACKAGE_TOO_LARGE", "Evidence package exceeds size limit");
+    const longTerm: LongTermVerifyInput = {
+      ...(body.evidenceRecordBase64
+        ? { evidenceRecord: decodeCapped(body.evidenceRecordBase64, MAX_EVIDENCE_RECORD_BYTES, "EVIDENCE_RECORD_TOO_LARGE", "Evidence record exceeds size limit") }
+        : {}),
+      ...(body.pdfBase64 ? { pdf: decodeCapped(body.pdfBase64, maxPackage, "PDF_TOO_LARGE", "PDF exceeds size limit") } : {}),
+    };
 
     const bitcoin: BitcoinVerifyInput = {};
     if (body.otsProofBase64) {
-      const otsProof = new Uint8Array(Buffer.from(body.otsProofBase64, "base64"));
-      if (otsProof.length > MAX_OTS_PROOF_BYTES) {
-        throw new HttpError(413, "OTS_PROOF_TOO_LARGE", "OpenTimestamps proof exceeds size limit");
-      }
+      const otsProof = decodeCapped(body.otsProofBase64, MAX_OTS_PROOF_BYTES, "OTS_PROOF_TOO_LARGE", "OpenTimestamps proof exceeds size limit");
       bitcoin.otsProof = otsProof;
       if (body.bitcoinLookup) {
         if (isBitcoinAnchorEnabled(services.db)) {
@@ -66,7 +79,8 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
           ? { trustedSignerKeyFingerprints: body.trustedSignerKeyFingerprints }
           : {}),
       },
-      bitcoin
+      bitcoin,
+      longTerm
     );
     return c.json(report);
   });

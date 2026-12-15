@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { bitcoinHeightsForLookup } from "../src/evidence/bitcoin/anchor-check.ts";
 import { accreditationLabel, loadBundledAccreditedTsaList } from "../src/evidence/accredited-tsa.ts";
+import { formatJapanTime } from "../src/contracts/messages.ts";
 import { sha256Hex } from "../src/crypto/hashing.ts";
 import { DEFAULT_BITCOIN_EXPLORERS, type BitcoinExplorer } from "../src/evidence/bitcoin/explorers.ts";
 import { fetchHeaderAnswers } from "../src/evidence/bitcoin/network.ts";
@@ -8,6 +9,7 @@ import {
   SHA256_HEX,
   verifyEvidencePackageOffline,
   type BitcoinVerifyInput,
+  type LongTermVerifyInput,
   type VerifierTrustBundle,
 } from "../src/evidence/verifier.ts";
 
@@ -19,6 +21,8 @@ function parseArgs(argv: string[]): {
   json: boolean;
   otsPath?: string;
   explorers: BitcoinExplorer[];
+  ersPath?: string;
+  pdfPath?: string;
 } {
   let packagePath = "";
   let packageSha256: string | undefined;
@@ -28,6 +32,8 @@ function parseArgs(argv: string[]): {
   let otsPath: string | undefined;
   let bitcoinCheck = false;
   const esploras: string[] = [];
+  let ersPath: string | undefined;
+  let pdfPath: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -47,11 +53,15 @@ function parseArgs(argv: string[]): {
       bitcoinCheck = true;
     } else if (arg === "--bitcoin-esplora" && argv[i + 1]) {
       esploras.push(argv[++i]!);
+    } else if (arg === "--ers" && argv[i + 1]) {
+      ersPath = argv[++i]!;
+    } else if (arg === "--pdf" && argv[i + 1]) {
+      pdfPath = argv[++i]!;
     }
   }
   if (!packagePath) {
     console.error(
-      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--package-sha256 <sha256 from the completion notice>] [--trust-bundle <trust.json>] [--signer-fingerprint <signer-key-fingerprint>]... [--ots <evidence.zip.ots> [--bitcoin-check] [--bitcoin-esplora <https://.../api>]...] [--json]"
+      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--package-sha256 <sha256 from the completion notice>] [--trust-bundle <trust.json>] [--signer-fingerprint <signer-key-fingerprint>]... [--ots <evidence.zip.ots> [--bitcoin-check] [--bitcoin-esplora <https://.../api>]...] [--ers <evidence.zip.ers>] [--pdf <final.pdf>] [--json]"
     );
     process.exit(2);
   }
@@ -81,6 +91,8 @@ function parseArgs(argv: string[]): {
     json,
     ...(otsPath ? { otsPath } : {}),
     explorers,
+    ...(ersPath ? { ersPath } : {}),
+    ...(pdfPath ? { pdfPath } : {}),
   };
 }
 
@@ -120,10 +132,16 @@ async function main(): Promise<void> {
     }
   }
 
+  const longTerm: LongTermVerifyInput = {
+    ...(args.ersPath ? { evidenceRecord: new Uint8Array(readFileSync(args.ersPath)) } : {}),
+    ...(args.pdfPath ? { pdf: new Uint8Array(readFileSync(args.pdfPath)) } : {}),
+  };
+
   const report = await verifyEvidencePackageOffline(
     zipBytes ? { zipBytes } : { dirPath: args.packagePath },
     trustBundle,
-    bitcoin
+    bitcoin,
+    longTerm
   );
 
   if (args.json) {
@@ -180,6 +198,15 @@ async function main(): Promise<void> {
         console.log(`      bitcoin-cli getblockheader ${btc.matched?.blockHash ?? "<hash from getblockhash>"}`);
       }
     }
+    const ers = report.checks.evidenceRecord;
+    console.log(`- Evidence Rec: ${ers.status} (${ers.detail})`);
+    const last = ers.chain[ers.chain.length - 1];
+    if (ers.status === "valid" && last) {
+      console.log(`  取り直しの記録: 有効（${ers.chain.length} 回、最後は ${formatJapanTime(last.genTime)}、${accreditationLabel(last.accredited)}）`);
+    }
+    const prefix = report.checks.pdfPrefix;
+    console.log(`- PDF Prefix:   ${prefix.status} (${prefix.detail})`);
+    if (prefix.status === "valid") console.log("  PDF: 締結時の完成 PDF の後ろに追記したもの（先頭が一致）");
     if (report.packageSha256) console.log(`Package SHA-256: ${report.packageSha256}`);
     if (report.unverifiedItems.length > 0) {
       console.log("Unverified / Notes:");

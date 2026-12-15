@@ -3,8 +3,19 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
-import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
+import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
+import { buildEvidenceRecord } from "../../src/evidence/ers.ts";
+import { verifyEvidencePackageOffline, type VerifierTrustBundle } from "../../src/evidence/verifier.ts";
+import { appendDocTimestamp, appendDss, listDocTimestamps } from "../../src/pdf/doc-timestamp.ts";
+import {
+  buildIncrementalPdfAppend,
+  getPageObjectNumbers,
+  parsePdfXrefChain,
+  parseRefNum,
+  readIndirectObjectDict,
+} from "../../src/pdf/incremental.ts";
 import {
   callApi,
   createFrozenContract,
@@ -14,6 +25,7 @@ import {
   signAllParties,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
+import { renewedContracts } from "../helpers/renewal-fixture.ts";
 
 const sato = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
 const suzuki = { displayName: "鈴木 一郎", organizationName: "第三者株式会社", email: "suzuki@example.jp" };
@@ -128,6 +140,164 @@ describe("Evidence v3: valid only with an anchor from outside the operator's ser
     } finally {
       rmSync(dir, { recursive: true, force: true });
       env.close();
+    }
+  });
+});
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+
+/** An incremental update that is not a timestamp step: page 1 gets new content. */
+function appendContentChange(pdf: Uint8Array): Uint8Array {
+  const buf = Buffer.from(pdf);
+  const state = parsePdfXrefChain(buf);
+  const text = buf.toString("latin1");
+  const pageNum = getPageObjectNumbers(text, state.objects, parseRefNum(state.rootRef))[0]!;
+  const page = readIndirectObjectDict(text, state.objects.get(pageNum)!).dict;
+  const content = "BT /F1 24 Tf 72 72 Td (changed) Tj ET";
+  const streamNum = state.size;
+  const out = buildIncrementalPdfAppend(
+    buf,
+    state,
+    state.size + 1,
+    [
+      { objNum: streamNum, rawBody: Buffer.from(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`, "latin1") },
+      { objNum: pageNum, rawBody: Buffer.from(page.replace(/\/Contents\s+(\d+\s+\d+\s+R|\[[^\]]*\])/, `/Contents ${streamNum} 0 R`), "latin1") },
+    ],
+    state.trailerExtra
+  );
+  return new Uint8Array(out);
+}
+
+describe("Evidence v3: the evidence record and the renewed PDF", () => {
+  test("a record and a renewed PDF of this contract are valid; another contract's are invalid; absent ones change nothing", async () => {
+    const r = await renewedContracts("v3-long-term");
+    try {
+      const { a, b } = r;
+      const trust: VerifierTrustBundle = { trustedTsaRootPem: r.tsaRootPem, packageSha256: sha256Hex(a.zipBytes) };
+
+      const ok = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, trust, {}, { evidenceRecord: a.ers, pdf: a.pdf });
+      expect(ok.checks.evidenceRecord.status).toBe("valid");
+      expect(ok.checks.evidenceRecord.chain).toHaveLength(1);
+      expect(ok.checks.pdfPrefix).toEqual({ status: "valid", detail: expect.any(String) });
+      expect(ok.overallStatus).toBe("valid");
+
+      const otherErs = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, trust, {}, { evidenceRecord: b.ers });
+      expect(otherErs.checks.evidenceRecord).toMatchObject({ status: "invalid", detail: "ZIP_HASH_MISMATCH" });
+      expect(otherErs.overallStatus).toBe("invalid");
+
+      const otherPdf = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, trust, {}, { pdf: b.pdf });
+      expect(otherPdf.checks.pdfPrefix).toEqual({ status: "invalid", detail: "PDF_PREFIX_MISMATCH" });
+      expect(otherPdf.overallStatus).toBe("invalid");
+
+      const none = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, trust);
+      expect(none.checks.evidenceRecord).toEqual({ status: "indeterminate", detail: "not provided", chain: [] });
+      expect(none.checks.pdfPrefix).toEqual({ status: "indeterminate", detail: "not provided" });
+      expect(none.overallStatus).toBe("valid");
+      const unanchored = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, { trustedTsaRootPem: r.tsaRootPem });
+      expect(unanchored.overallStatus).toBe("indeterminate");
+    } finally {
+      r.env.close();
+    }
+  });
+
+  test("the PDF is valid only as document.pdf plus timestamp steps", async () => {
+    const r = await renewedContracts("v3-pdf-steps");
+    try {
+      const { a } = r;
+      const verifyPdf = async (pdf: Uint8Array) =>
+        (await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, { packageSha256: sha256Hex(a.zipBytes) }, {}, { pdf })).checks.pdfPrefix;
+
+      expect((await verifyPdf(a.documentPdf)).status).toBe("valid");
+      expect((await verifyPdf(a.pdf)).status).toBe("valid");
+
+      const twice = await r.renewAgain();
+      expect(listDocTimestamps(twice.pdf).length - listDocTimestamps(a.documentPdf).length).toBe(2);
+      expect((await verifyPdf(twice.pdf)).status).toBe("valid");
+
+      const changed = appendContentChange(twice.pdf);
+      expect(await verifyPdf(changed)).toEqual({ status: "invalid", detail: "PDF_APPENDED_CONTENT_NOT_TIMESTAMPS" });
+
+      // A content change followed by a timestamp step is not a timestamp step either.
+      const token = listDocTimestamps(a.pdf).at(-1)!.tokenDer;
+      const restamped = appendDss(await appendDocTimestamp(appendContentChange(a.pdf), async () => token), { certs: [], ocsps: [], crls: [] });
+      expect(await verifyPdf(restamped)).toEqual({ status: "invalid", detail: "PDF_APPENDED_CONTENT_NOT_TIMESTAMPS" });
+
+      expect(await verifyPdf(a.pdf.subarray(1))).toEqual({ status: "invalid", detail: "PDF_PREFIX_MISMATCH" });
+      expect(await verifyPdf(a.documentPdf.subarray(0, a.documentPdf.length - 1))).toEqual({ status: "invalid", detail: "PDF_PREFIX_MISMATCH" });
+    } finally {
+      r.env.close();
+    }
+  });
+
+  test("the record is checked against the expiry of the ZIP's own verified token", async () => {
+    const r = await renewedContracts("v3-ers-inner");
+    try {
+      const { a } = r;
+      const zipSha = new Uint8Array(createHash("sha256").update(a.zipBytes).digest());
+      // A first archive timestamp made at the very moment the ZIP's token certificate expires.
+      const late = await buildEvidenceRecord(zipSha, r.stampAt(r.certNotAfter));
+      const trust: VerifierTrustBundle = { trustedTsaRootPem: r.tsaRootPem, packageSha256: sha256Hex(a.zipBytes) };
+      const report = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, trust, {}, { evidenceRecord: late });
+      expect(report.checks.tsaTimestamp.status).toBe("valid");
+      expect(report.checks.evidenceRecord).toMatchObject({ status: "invalid", detail: "RENEWAL_AFTER_EXPIRY at 0" });
+      // Without the ZIP's token verified (its root not trusted) there is no inner expiry to apply.
+      const untrusted = await verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, { packageSha256: sha256Hex(a.zipBytes) }, {}, { evidenceRecord: late });
+      expect(untrusted.checks.tsaTimestamp.status).not.toBe("valid");
+      expect(untrusted.checks.evidenceRecord.detail).not.toBe("RENEWAL_AFTER_EXPIRY at 0");
+    } finally {
+      r.env.close();
+    }
+  });
+
+  test("the record's accreditation comes from the verifier's list, and a malformed entry is hidden", async () => {
+    const r = await renewedContracts("v3-ers-accredited");
+    try {
+      const { a } = r;
+      const signerSha = createHash("sha256").update(r.tsaSignerCertDer).digest("hex");
+      const list = (name: string): AccreditedTsaList =>
+        ({
+          listDate: "2000-01-01",
+          services: [{ id: "svc-1", name, provider: "p", certificates: [{ sha256: signerSha, firstListed: "2000-01-01", lastListed: null }] }],
+        }) as unknown as AccreditedTsaList;
+      const check = async (accreditedList?: AccreditedTsaList) =>
+        (
+          await verifyEvidencePackageOffline(
+            { zipBytes: a.zipBytes },
+            { trustedTsaRootPem: r.tsaRootPem, ...(accreditedList ? { accreditedList } : {}) },
+            {},
+            { evidenceRecord: a.ers }
+          )
+        ).checks.evidenceRecord;
+      expect((await check(list("認定サービス"))).chain[0]!.accredited).toEqual({ serviceId: "svc-1", serviceName: "認定サービス", listDate: "2000-01-01" });
+      expect((await check(list(""))).chain[0]!.accredited).toBeNull();
+      expect((await check()).chain[0]!.accredited).toBeNull();
+    } finally {
+      r.env.close();
+    }
+  });
+
+  test("the API takes the record and the PDF, and refuses a record over 1 MiB", async () => {
+    const r = await renewedContracts("v3-long-term-api");
+    try {
+      const { a } = r;
+      r.env.db.query("UPDATE tsa_settings SET kind = 'custom', trusted_root_pem = ?1 WHERE id = 1").run(r.tsaRootPem);
+      const res = await callApi(r.env.app, "/verify/package", {
+        body: { packageZipBase64: b64(a.zipBytes), packageSha256: sha256Hex(a.zipBytes), evidenceRecordBase64: b64(a.ers), pdfBase64: b64(a.pdf) },
+      });
+      expect(res.status).toBe(200);
+      const report = (await res.json()) as { overallStatus: string; checks: { evidenceRecord: { status: string; chain: unknown[] }; pdfPrefix: { status: string } } };
+      expect(report.checks.evidenceRecord.status).toBe("valid");
+      expect(report.checks.evidenceRecord.chain).toHaveLength(1);
+      expect(report.checks.pdfPrefix.status).toBe("valid");
+      expect(report.overallStatus).toBe("valid");
+
+      const big = await callApi(r.env.app, "/verify/package", {
+        body: { packageZipBase64: b64(a.zipBytes), evidenceRecordBase64: b64(new Uint8Array(1024 * 1024 + 1)) },
+      });
+      expect(big.status).toBe(413);
+      expect(((await big.json()) as { error: string }).error).toBe("EVIDENCE_RECORD_TOO_LARGE");
+    } finally {
+      r.env.close();
     }
   });
 });

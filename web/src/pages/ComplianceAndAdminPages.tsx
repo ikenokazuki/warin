@@ -599,12 +599,61 @@ function DocTimestampLine({ report }: { report: Record<string, unknown> | null }
   );
 }
 
+const ERS_REASONS: Array<[string, string]> = [
+  ["ZIP_HASH_MISMATCH", "この ZIP の記録ではありません"],
+  ["CHAIN_HASH_MISMATCH", "記録の中のつながりが壊れています"],
+  ["TOKEN_INVALID", "記録の中のタイムスタンプを検証できません"],
+  ["GEN_TIME_NOT_INCREASING", "記録の中の時刻が前より後になっていません"],
+  ["RENEWAL_AFTER_EXPIRY", "前のタイムスタンプの証明書が切れたあとに取り直されています"],
+  ["MALFORMED_RECORD", ".ers を読めませんでした"],
+];
+const PDF_REASONS: Array<[string, string]> = [
+  ["PDF_PREFIX_MISMATCH", "締結時の完成 PDF と先頭が一致しません（別の PDF です）"],
+  ["PDF_APPENDED_CONTENT_NOT_TIMESTAMPS", "先頭は一致しますが、後ろにタイムスタンプ以外の追記があります"],
+];
+const reasonText = (reasons: Array<[string, string]>, detail: string) =>
+  `${reasons.find(([code]) => detail.startsWith(code))?.[1] ?? "検証できませんでした"}（${detail}）`;
+
+/** The evidence record and the later PDF given beside the ZIP; nothing for the ones not given. */
+function LongTermLines({ report }: { report: Record<string, unknown> | null }) {
+  const c = report?.["checks"] as
+    | {
+        evidenceRecord?: { status: string; detail: string; chain: Array<{ genTime: string; accredited: AccreditationView | null }> };
+        pdfPrefix?: { status: string; detail: string };
+      }
+    | undefined;
+  const ers = c?.evidenceRecord;
+  const pdf = c?.pdfPrefix;
+  const last = ers?.chain[ers.chain.length - 1];
+  const verdict = (status: string) => (status === "invalid" ? "無効" : "判定不能");
+  return (
+    <>
+      {ers && ers.detail !== "not provided" && (
+        <p>
+          {ers.status === "valid" && last
+            ? `取り直しの記録: 有効（${ers.chain.length} 回、最後は ${formatJapanTime(last.genTime)}、${accreditationText(last.accredited)}）`
+            : `取り直しの記録: ${verdict(ers.status)}（${reasonText(ERS_REASONS, ers.detail)}）`}
+        </p>
+      )}
+      {pdf && pdf.detail !== "not provided" && (
+        <p>
+          {pdf.status === "valid"
+            ? "PDF: 締結時の完成 PDF の後ろに追記したもの（先頭が一致）"
+            : `PDF: ${verdict(pdf.status)}（${reasonText(PDF_REASONS, pdf.detail)}）`}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [packageSha256, setPackageSha256] = useState("");
   const [signerFingerprints, setSignerFingerprints] = useState("");
   const [otsFile, setOtsFile] = useState<File | null>(null);
   const [bitcoinLookup, setBitcoinLookup] = useState(false);
+  const [ersFile, setErsFile] = useState<File | null>(null);
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [report, setReport] = useState<Record<string, unknown> | null>(null);
   const [err, setErr] = useState("");
 
@@ -632,6 +681,8 @@ export function VerifyPage() {
           ...(zipSha ? { packageSha256: zipSha } : {}),
           ...(signerFps.length > 0 ? { trustedSignerKeyFingerprints: signerFps } : {}),
           ...(otsFile ? { otsProofBase64: await toBase64(otsFile), bitcoinLookup } : {}),
+          ...(ersFile ? { evidenceRecordBase64: await toBase64(ersFile) } : {}),
+          ...(pdfFile ? { pdfBase64: await toBase64(pdfFile) } : {}),
         }),
       });
       setReport(res);
@@ -669,6 +720,10 @@ export function VerifyPage() {
           />
           Bitcoin のブロックを取りに行って照合する（このサーバーが mempool.space と Blockstream に問い合わせます）
         </label>
+        <label>取り直しの記録（evidence-contract-….zip.ers、任意）</label>
+        <input type="file" accept=".ers" onChange={(e) => setErsFile(e.target.files?.[0] ?? null)} />
+        <label>完成 PDF（取り直しでタイムスタンプを後ろに足したもの、任意）</label>
+        <input type="file" accept=".pdf,application/pdf" onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)} />
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>
       {auditCountsOf(report) && (
@@ -676,6 +731,7 @@ export function VerifyPage() {
       )}
       <TsaAccreditation report={report} />
       <DocTimestampLine report={report} />
+      <LongTermLines report={report} />
       {bitcoinCheckOf(report) && <BitcoinCheckResult check={bitcoinCheckOf(report)!} />}
       {report && <pre className="mono" style={{ marginTop: 16 }}>{JSON.stringify(report, null, 2)}</pre>}
     </div>
