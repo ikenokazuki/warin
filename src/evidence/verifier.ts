@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { decodeStrictCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
-import { rebuildTimestampedPdf, rebuildTimestampSteps } from "../pdf/doc-timestamp.ts";
+import { listDocTimestamps, MAX_TIMESTAMP_STEPS, rebuildTimestampedPdf, rebuildTimestampSteps } from "../pdf/doc-timestamp.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import type { StampFieldRecord } from "../pdf/render.ts";
 import { verifyAuditChainWithRedactions, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
@@ -437,6 +437,10 @@ async function checkEvidenceRecord(
 async function checkPdfPrefix(documentPdf: Uint8Array, pdf: Uint8Array): Promise<VerificationItemResult> {
   if (pdf.length < documentPdf.length || !Buffer.from(documentPdf).equals(pdf.subarray(0, documentPdf.length))) {
     return { status: "invalid", detail: "PDF_PREFIX_MISMATCH" };
+  }
+  // Bounds the work on the public endpoint; an over-cap PDF is unchecked, not proven bad.
+  if (listDocTimestamps(pdf).length - listDocTimestamps(documentPdf).length > MAX_TIMESTAMP_STEPS) {
+    return { status: "indeterminate", detail: "PDF_TOO_MANY_TIMESTAMPS" };
   }
   try {
     // Never a bare prefix match: an appended revision could change page content. Every step is rebuilt byte for byte.

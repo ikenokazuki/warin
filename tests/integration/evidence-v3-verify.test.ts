@@ -229,6 +229,31 @@ describe("Evidence v3: the evidence record and the renewed PDF", () => {
     }
   });
 
+  test("a PDF with more than 100 appended timestamp steps is left unchecked; exactly 100 is still rebuilt", async () => {
+    const r = await renewedContracts("v3-pdf-cap");
+    try {
+      const { a } = r;
+      const trust: VerifierTrustBundle = { trustedTsaRootPem: r.tsaRootPem, packageSha256: sha256Hex(a.zipBytes) };
+      const verifyPdf = (pdf?: Uint8Array) => verifyEvidencePackageOffline({ zipBytes: a.zipBytes }, trust, {}, pdf ? { pdf } : {});
+      // Further steps written as the renewal job writes them; the token's signature is not checked here.
+      const token = listDocTimestamps(a.pdf).at(-1)!.tokenDer;
+      const step = async (pdf: Uint8Array) => appendDss(await appendDocTimestamp(pdf, async () => token), { certs: [], ocsps: [], crls: [] });
+      let hundred = a.pdf;
+      while (listDocTimestamps(hundred).length - listDocTimestamps(a.documentPdf).length < 100) hundred = await step(hundred);
+
+      const atCap = await verifyPdf(hundred);
+      expect(atCap.checks.pdfPrefix.status).toBe("valid");
+      expect((await verifyPdf(appendContentChange(hundred))).checks.pdfPrefix).toEqual({ status: "invalid", detail: "PDF_APPENDED_CONTENT_NOT_TIMESTAMPS" });
+
+      const overCap = await verifyPdf(await step(hundred));
+      expect(overCap.checks.pdfPrefix).toEqual({ status: "indeterminate", detail: "PDF_TOO_MANY_TIMESTAMPS" });
+      expect(overCap.overallStatus).toBe((await verifyPdf()).overallStatus);
+      expect(overCap.overallStatus).toBe("valid");
+    } finally {
+      r.env.close();
+    }
+  });
+
   test("the record is checked against the expiry of the ZIP's own verified token", async () => {
     const r = await renewedContracts("v3-ers-inner");
     try {

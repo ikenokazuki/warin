@@ -202,6 +202,9 @@ export async function rebuildTimestampedPdf(rendered: Uint8Array, pdf: Uint8Arra
   return rebuildTimestampSteps(rendered, pdf);
 }
 
+/** Most appended timestamp steps a later PDF is rebuilt for: renewals come about yearly at most, so this covers decades. */
+export const MAX_TIMESTAMP_STEPS = 100;
+
 /**
  * What `pdf` must be, byte for byte, if it is `base` plus timestamp steps only: `base` + one (document timestamp + DSS)
  * step per document timestamp `pdf` carries beyond `base`'s, each written as stampPdf writes it, with that step's
