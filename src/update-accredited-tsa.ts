@@ -23,17 +23,25 @@ const stripTags = (s: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-// Rows of the form: service name | provider | link to a .zip of certificates.
+// Rows: service name | provider | … | links to .zip files of certificates. The name is the first line of its cell
+// (a former name and a link to past notices follow a <br>). A row with a .zip link but fewer than two cells
+// continues the service above (rowspan: the files issued under its former name).
 export function parseMicTimestampPage(
   html: string,
   baseUrl: string = MIC_TIMESTAMP_PAGE_URL
-): Array<{ name: string; provider: string; zipUrl: string }> {
-  const out: Array<{ name: string; provider: string; zipUrl: string }> = [];
+): Array<{ name: string; provider: string; zipUrls: string[] }> {
+  const out: Array<{ name: string; provider: string; zipUrls: string[] }> = [];
   for (const row of html.match(/<tr[\s>][\s\S]*?<\/tr>/gi) ?? []) {
-    const href = /href\s*=\s*["']([^"']+\.zip)["']/i.exec(row)?.[1];
-    const cells = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => stripTags(m[1]!));
-    if (!href || cells.length < 2 || !cells[0] || !cells[1]) continue;
-    out.push({ name: cells[0], provider: cells[1], zipUrl: new URL(href, baseUrl).href });
+    const zipUrls = [...row.matchAll(/href\s*=\s*["']([^"']+\.zip)["']/gi)].map((m) => new URL(m[1]!, baseUrl).href);
+    if (zipUrls.length === 0) continue;
+    const cells = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => m[1]!);
+    if (cells.length < 2) {
+      out.at(-1)?.zipUrls.push(...zipUrls);
+      continue;
+    }
+    const name = stripTags(cells[0]!.split(/<br\s*\/?>/i)[0]!);
+    const provider = stripTags(cells[1]!);
+    if (name && provider) out.push({ name, provider, zipUrls });
   }
   return out;
 }
@@ -132,10 +140,12 @@ async function main(): Promise<void> {
   const allDers: Uint8Array[] = [];
   const fetched: FetchedAccreditedList = { listDate: today, sourceUrl: MIC_TIMESTAMP_PAGE_URL, services: [] };
   for (const row of rows) {
-    const zip = await fetchBytes(row.zipUrl);
-    const certs = extractCertificatesFromZip(zip.bytes);
+    const byHash = new Map<string, ReturnType<typeof extractCertificatesFromZip>[number]>();
+    for (const url of row.zipUrls) for (const c of extractCertificatesFromZip((await fetchBytes(url)).bytes)) byHash.set(c.sha256, c);
+    const certs = [...byHash.values()];
     allDers.push(...certs.map((c) => c.der));
     fetched.services.push({
+      // A renamed service gets a new ID; mergeAccreditedList then closes the old one, so a certificate can appear under both.
       id: createHash("sha256").update(`${row.provider}\n${row.name}`).digest("hex").slice(0, 12),
       name: row.name,
       provider: row.provider,
