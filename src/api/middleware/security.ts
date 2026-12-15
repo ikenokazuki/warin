@@ -166,12 +166,13 @@ export function csrfAndOriginMiddleware(config: AppRuntimeConfig): MiddlewareHan
 
 export function rateLimitMiddleware(
   limiter: SlidingWindowRateLimiter,
-  keyFn: (c: Context<HonoAppEnv>) => string
+  keyFn: (c: Context<HonoAppEnv>) => string,
+  message?: string
 ): MiddlewareHandler<HonoAppEnv> {
   return async (c, next) => {
     const key = keyFn(c);
     if (!limiter.allow(key)) {
-      return c.json({ error: "RATE_LIMIT_EXCEEDED" }, 429);
+      return c.json({ error: "RATE_LIMIT_EXCEEDED", ...(message ? { message } : {}) }, 429);
     }
     await next();
   };

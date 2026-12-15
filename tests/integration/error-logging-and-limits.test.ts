@@ -93,7 +93,41 @@ describe("package verification is rate limited", () => {
       }
       const res = await callApi(env.app, "/verify/package", { body: {} });
       expect(res.status).toBe(429);
-      expect(((await res.json()) as { error: string }).error).toBe("RATE_LIMIT_EXCEEDED");
+      const json = (await res.json()) as { error: string; message: string };
+      expect(json.error).toBe("RATE_LIMIT_EXCEEDED");
+      expect(json.message).toMatch(/[\u3040-\u30ff]/); // the verify page shows it as it comes
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a request over the rate limit is refused before its body is read", async () => {
+    const env = await createTestEnv("verify-rate-limit-body");
+    try {
+      for (let i = 0; i < 10; i++) expect((await callApi(env.app, "/verify/package", { body: {} })).status).not.toBe(429);
+      let pulled = false;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled = true;
+            controller.enqueue(new Uint8Array(1));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 } // nothing is pulled until someone reads
+      );
+      // No Content-Length: the body limit reads such a body to count it.
+      const res = await env.app.fetch(
+        new Request(`${TEST_ORIGIN}/api/v1/verify/package`, {
+          method: "POST",
+          headers: { Origin: TEST_ORIGIN, "Content-Type": "multipart/form-data; boundary=x" },
+          body,
+          duplex: "half",
+        } as RequestInit),
+        { peerIp: "127.0.0.1" }
+      );
+      expect(res.status).toBe(429);
+      expect(pulled).toBe(false);
     } finally {
       env.close();
     }
@@ -171,6 +205,36 @@ describe("package verification runs one at a time", () => {
       expect((await callApi(env.app, "/verify/package", { body: form })).status).toBe(200);
       sendRest();
       expect((await slow).status).toBe(200);
+    } finally {
+      env.close();
+    }
+  });
+});
+
+describe("the verify API's parts", () => {
+  const japanese = /[\u3040-\u30ff]/; // the verify page shows the message as it comes
+  const zip = zipSync({ "x.txt": new Uint8Array(1) });
+
+  test("a part of the wrong kind or empty gets 400, and every message the page can show is Japanese", async () => {
+    const env = await createTestEnv("verify-parts");
+    try {
+      const asText = new FormData();
+      asText.append("package", "not a file");
+      const cases: Array<[string, FormData, number, string]> = [
+        ["package sent as text", asText, 400, "VALIDATION_ERROR"],
+        ["package empty (a 0-byte file chosen)", verifyForm({ package: new Uint8Array(0) }), 400, "VALIDATION_ERROR"],
+        ["no package", verifyForm({ packageSha256: "a".repeat(64) }), 400, "VALIDATION_ERROR"],
+        ["packageSha256 sent as a file", verifyForm({ package: zip, packageSha256: new Uint8Array(64).fill(0x61) }), 400, "VALIDATION_ERROR"],
+        ["packageSha256 malformed", verifyForm({ package: zip, packageSha256: "abc" }), 400, "VALIDATION_ERROR"],
+        ["a fingerprint malformed", verifyForm({ package: zip, trustedSignerKeyFingerprints: ["a".repeat(64), "abc"] }), 400, "VALIDATION_ERROR"],
+        ["evidence record over 1 MiB", verifyForm({ package: zip, evidenceRecord: new Uint8Array(1024 * 1024 + 1) }), 413, "EVIDENCE_RECORD_TOO_LARGE"],
+        ["ots over 64 KiB", verifyForm({ package: zip, ots: new Uint8Array(65_537) }), 413, "OTS_PROOF_TOO_LARGE"],
+      ];
+      for (const [name, body, status, error] of cases) {
+        const res = await callApi(env.app, "/verify/package", { body });
+        const json = (await res.json()) as { error: string; message: string };
+        expect({ name, status: res.status, error: json.error, japanese: japanese.test(json.message) }).toEqual({ name, status, error, japanese: true });
+      }
     } finally {
       env.close();
     }

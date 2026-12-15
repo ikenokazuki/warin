@@ -8,6 +8,7 @@ import { sha256Bytes } from "../../src/crypto/hashing.ts";
 import { runBitcoinAnchorJobOnce } from "../../src/evidence/bitcoin/job.ts";
 import { fetchHeaderAnswers, HeaderCache, type BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
 import { serializeOtsFile } from "../../src/evidence/bitcoin/ots.ts";
+import { claimBitcoinLookup } from "../../src/api/routes/verify.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import {
   callApi,
@@ -130,6 +131,37 @@ describe("Bitcoin anchor in verification", () => {
     expect(res.status).toBe(200);
     const asked = new Set(f.requests.filter((r) => r.startsWith("GET /api/block-height/")));
     expect([...asked].sort()).toEqual(["GET /api/block-height/11", "GET /api/block-height/12", "GET /api/block-height/13"]);
+  });
+
+  test("a lookup asked while another runs is skipped, not queued, and leaves the overall status alone", async () => {
+    const f = fake();
+    const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
+    const { env, zipBytes } = await sealed("btc-verify-lookup-busy", { enabled: true, network });
+    const digest = sha256Bytes(zipBytes);
+    const proof = serializeOtsFile({ digest, timestamp: { msg: digest, attestations: [{ kind: "bitcoin" as const, height: 11 }], ops: [] } });
+    const parts = { package: zipBytes, packageSha256: Buffer.from(digest).toString("hex"), ots: proof, bitcoinLookup: "true" };
+    const heightRequests = () => f.requests.filter((r) => r.startsWith("GET /api/block-height/"));
+
+    const release = claimBitcoinLookup(); // another request is looking up
+    expect(release).not.toBeNull();
+    try {
+      const res = await verifyApi(env, parts);
+      expect(res.status).toBe(200);
+      const report = (await res.json()) as { overallStatus: string; checks: { bitcoinAnchor: { status: string; notes: string[] } } };
+      expect(report.checks.bitcoinAnchor.notes).toContain("BITCOIN_LOOKUP_BUSY");
+      expect(report.checks.bitcoinAnchor.status).toBe("indeterminate");
+      expect(report.overallStatus).toBe("valid");
+      expect(heightRequests()).toEqual([]);
+    } finally {
+      release!();
+    }
+
+    // Freed again after a lookup that ran.
+    expect((await verifyApi(env, parts)).status).toBe(200);
+    expect(heightRequests()).toEqual(["GET /api/block-height/11"]);
+    const free = claimBitcoinLookup();
+    expect(free).not.toBeNull();
+    free!();
   });
 
   test("cli reads --ots without any network", async () => {

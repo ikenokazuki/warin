@@ -18,6 +18,8 @@ const MAX_EVIDENCE_RECORD_BYTES = 1024 * 1024;
 /** A package too large for this server can still be checked with the CLI, which has no size cap. */
 export const VERIFY_TOO_LARGE_MESSAGE =
   "この ZIP は大きいため、この画面では確かめられません。コマンドの検証器（cli/verify.ts）で確かめてください。";
+/** The verify page shows the server's message as it comes. */
+export const VERIFY_RATE_LIMITED_MESSAGE = "検証の回数が多すぎます。1 分ほど待ってからもう一度お試しください。";
 
 let verifyBusy = false;
 
@@ -33,13 +35,45 @@ export function claimVerifySlot(): (() => void) | null {
   };
 }
 
-/** The bytes of a non-empty file part within a byte limit, or undefined when the part is absent. */
-async function filePart(form: FormData, name: string, maxBytes: number, code: string, message: string): Promise<Uint8Array | undefined> {
+let lookupBusy = false;
+
+/**
+ * One Bitcoin lookup at a time across requests: it runs before the verify slot, and each can wait on the explorers for up
+ * to two requests of timeoutMs. Returns the release, or null while another request is looking up.
+ */
+export function claimBitcoinLookup(): (() => void) | null {
+  if (lookupBusy) return null;
+  lookupBusy = true;
+  return () => {
+    lookupBusy = false;
+  };
+}
+
+/**
+ * The bytes of a non-empty file part within a byte limit, or undefined when the part is absent. The messages are
+ * Japanese: the verify page shows them as they come.
+ */
+async function filePart(
+  form: FormData,
+  name: string,
+  label: string,
+  maxBytes: number,
+  code: string,
+  tooLargeMessage: string
+): Promise<Uint8Array | undefined> {
   const part = form.get(name);
   if (part === null) return undefined;
-  if (!(part instanceof File) || part.size === 0) throw new HttpError(400, "VALIDATION_ERROR", `${name} must be a non-empty file part`);
-  if (part.size > maxBytes) throw new HttpError(413, code, message);
+  if (!(part instanceof File) || part.size === 0) {
+    throw new HttpError(400, "VALIDATION_ERROR", `${label}は、空でないファイルを選んでください（部分 ${name}）。`);
+  }
+  if (part.size > maxBytes) throw new HttpError(413, code, tooLargeMessage);
   return new Uint8Array(await part.arrayBuffer());
+}
+
+/** A 64-hex SHA-256 text part, with the message the verify page shows. */
+function sha256Text(what: string) {
+  const error = `${what}は 64 文字の16進数で入力してください。`;
+  return z.string({ error }).regex(SHA256_HEX, { error });
 }
 
 export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppEnv> {
@@ -53,44 +87,69 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
     try {
       form = await c.req.formData();
     } catch {
-      throw new HttpError(400, "INVALID_MULTIPART", "Request body is not valid multipart/form-data");
+      throw new HttpError(400, "INVALID_MULTIPART", "要求の本文が multipart/form-data として読めません。");
     }
 
     const maxPackage = APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
-    const zipBytes = await filePart(form, "package", maxPackage, "PACKAGE_TOO_LARGE", VERIFY_TOO_LARGE_MESSAGE);
-    if (!zipBytes) throw new HttpError(400, "VALIDATION_ERROR", "package (the evidence ZIP) is required");
+    const zipBytes = await filePart(form, "package", "証拠パッケージ（ZIP）", maxPackage, "PACKAGE_TOO_LARGE", VERIFY_TOO_LARGE_MESSAGE);
+    if (!zipBytes) throw new HttpError(400, "VALIDATION_ERROR", "証拠パッケージ（ZIP）を選んでください（部分 package）。");
     const fields = z
       .object({
-        packageSha256: z.string().regex(SHA256_HEX).optional(),
-        trustedSignerKeyFingerprints: z.array(z.string().regex(SHA256_HEX)).optional(),
-        bitcoinLookup: z.enum(["true", "false"]).optional(),
+        packageSha256: sha256Text("完了通知の ZIP の SHA-256").optional(),
+        trustedSignerKeyFingerprints: z.array(sha256Text("署名者の鍵の指紋")).optional(),
+        bitcoinLookup: z.enum(["true", "false"], { error: "bitcoinLookup は true か false で送ってください。" }).optional(),
       })
       .parse({
         packageSha256: form.get("packageSha256") ?? undefined,
         trustedSignerKeyFingerprints: form.has("trustedSignerKeyFingerprints") ? form.getAll("trustedSignerKeyFingerprints") : undefined,
         bitcoinLookup: form.get("bitcoinLookup") ?? undefined,
       });
-    const evidenceRecord = await filePart(form, "evidenceRecord", MAX_EVIDENCE_RECORD_BYTES, "EVIDENCE_RECORD_TOO_LARGE", "Evidence record exceeds size limit");
-    const pdf = await filePart(form, "pdf", maxPackage, "PDF_TOO_LARGE", "PDF exceeds size limit");
+    const evidenceRecord = await filePart(
+      form,
+      "evidenceRecord",
+      "取り直しの記録（.ers）",
+      MAX_EVIDENCE_RECORD_BYTES,
+      "EVIDENCE_RECORD_TOO_LARGE",
+      "取り直しの記録（.ers）が大きすぎます（1 MiB まで）。"
+    );
+    const pdf = await filePart(form, "pdf", "完成 PDF", maxPackage, "PDF_TOO_LARGE", "完成 PDF が大きすぎます（32 MiB まで）。");
     const longTerm: LongTermVerifyInput = { ...(evidenceRecord ? { evidenceRecord } : {}), ...(pdf ? { pdf } : {}) };
 
     const bitcoin: BitcoinVerifyInput = {};
-    const otsProof = await filePart(form, "ots", MAX_OTS_PROOF_BYTES, "OTS_PROOF_TOO_LARGE", "OpenTimestamps proof exceeds size limit");
+    const otsProof = await filePart(
+      form,
+      "ots",
+      "Bitcoin への記録の証明（.ots）",
+      MAX_OTS_PROOF_BYTES,
+      "OTS_PROOF_TOO_LARGE",
+      "Bitcoin への記録の証明（.ots）が大きすぎます（64 KiB まで）。"
+    );
     if (otsProof) {
       bitcoin.otsProof = otsProof;
       if (fields.bitcoinLookup === "true") {
-        if (isBitcoinAnchorEnabled(services.db)) {
-          // Only block heights go out, to the fixed explorers; answers are cached for 24 hours. Before the slot: this waits
-          // on the network (two requests of timeoutMs each, 20 s by default), not on CPU, and must not keep others waiting.
-          const network = services.bitcoinNetwork ?? DEFAULT_BITCOIN_NETWORK;
-          bitcoin.headerAnswers = await fetchHeaderAnswers(
-            bitcoinHeightsForLookup(otsProof, sha256Hex(zipBytes), 3),
-            network.explorers,
-            network,
-            defaultHeaderCache
-          );
-        } else {
+        if (!isBitcoinAnchorEnabled(services.db)) {
           bitcoin.notes = ["BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER"];
+        } else {
+          const releaseLookup = claimBitcoinLookup();
+          if (!releaseLookup) {
+            // Skipped, not queued: the anchor stays unchecked (indeterminate), which never changes the overall status.
+            bitcoin.notes = ["BITCOIN_LOOKUP_BUSY"];
+          } else {
+            // Only block heights go out, to the fixed explorers; answers without an error are cached for 24 hours, failures
+            // are not. Before the verify slot: this waits on the network (two requests of timeoutMs each, 20 s by
+            // default), not on CPU, so it must not keep others' verification waiting.
+            try {
+              const network = services.bitcoinNetwork ?? DEFAULT_BITCOIN_NETWORK;
+              bitcoin.headerAnswers = await fetchHeaderAnswers(
+                bitcoinHeightsForLookup(otsProof, sha256Hex(zipBytes), 3),
+                network.explorers,
+                network,
+                defaultHeaderCache
+              );
+            } finally {
+              releaseLookup();
+            }
+          }
         }
       }
     }
