@@ -54,7 +54,6 @@ function mapErrorToHttpStatus(err: Error): { status: number; code: string; messa
     msg.includes("REAUTH_REQUIRED") ||
     msg.includes("INVITE_") ||
     msg.includes("WEBAUTHN_") ||
-    msg.includes("TOTP_") ||
     msg.includes("INTENT_") ||
     msg.includes("INVALID_PDF") ||
     msg.includes("STAMP_PNG") ||

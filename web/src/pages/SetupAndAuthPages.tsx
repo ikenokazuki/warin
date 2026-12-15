@@ -208,12 +208,10 @@ export function SetupPage() {
   );
 }
 
-/** Screen 2: Login (WebAuthn primary + TOTP fallback) */
+/** Screen 2: Login (passkey only; a lost passkey is recovered by the operator, see docs/OPERATIONS.md) */
 export function LoginPage() {
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
-  const [totpCode, setTotpCode] = useState("");
-  const [showTotp, setShowTotp] = useState(false);
   const [err, setErr] = useState("");
 
   const handleWebAuthnLogin = async () => {
@@ -237,20 +235,6 @@ export function LoginPage() {
     }
   };
 
-  const handleTotpLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErr("");
-    try {
-      await apiFetch("/auth/totp/authenticate", {
-        method: "POST",
-        body: JSON.stringify({ email, code: totpCode }),
-      });
-      navigate("/");
-    } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : "TOTP認証に失敗しました");
-    }
-  };
-
   return (
     <div className="container" style={{ maxWidth: 480 }}>
       <div className="card">
@@ -262,21 +246,7 @@ export function LoginPage() {
         <button type="button" className="btn btn-primary" onClick={() => void handleWebAuthnLogin()}>
           WebAuthnパスキーでログイン
         </button>
-
-        <hr style={{ margin: "18px 0", border: 0, borderTop: "1px solid var(--border)" }} />
-        <button type="button" className="btn" onClick={() => setShowTotp((s) => !s)}>
-          TOTP / 復旧コードでログイン（代替手段）
-        </button>
-
-        {showTotp && (
-          <form onSubmit={(e) => void handleTotpLogin(e)} style={{ marginTop: 12 }}>
-            <label>6桁TOTPコードまたは復旧コード</label>
-            <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} required />
-            <button type="submit" className="btn btn-primary">
-              確認してログイン
-            </button>
-          </form>
-        )}
+        <p>パスキーをすべて失くしたときは、サーバーの運営者に管理者のパスキーの再設定を頼んでください。</p>
       </div>
     </div>
   );

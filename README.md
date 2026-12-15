@@ -28,7 +28,7 @@
   - **パスキーの使い回し**: 同じテナントの同じメールアドレスの署名者は、別の契約でも登録済みのパスキーで署名できます。登録できるパスキーはメールアドレスごとに 1 つで、端末を変えるときは発行者（owner / admin）が再設定します（監査イベント `SIGNER_PASSKEYS_RESET`）。新しいパスキーと一緒に ML-DSA-65 の鍵も新しくなります。
 - **本人の端末の鍵による署名**: 署名意思（確定 PDF の SHA-256・押印設定の SHA-256・全当事者の連絡先・署名者の鍵の指紋）を JCS で正規化した SHA-256 に、パスキーと `ML-DSA-65` の鍵の両方で署名します。`ML-DSA-65` の鍵はパスキーの PRF の出力から HKDF で種を作ってブラウザの中で生成し、どこにも保存しません。PRF の出力・種・秘密鍵はサーバーに送りません。2 つの署名の生データと公開鍵を Evidence Package に入れ、オフライン Verifier CLI がサーバーなしで検算します。
 - **連絡文のコピー**: メール送信機能（SMTP）は持ちません。招待文と完了通知（Evidence Package ZIP の SHA-256 と署名者の鍵の指紋（パスキーと耐量子の鍵の 2 つの公開鍵の SHA-256）を全桁で記載、時刻は日本時間、ZIP は添付しない）を画面からコピーし、発行者が自分のメール・チャットで送ります。
-- **単一コンテナ・非 root の 1 プロセス**: Bun + Hono + React SPA、WebAuthn・管理者ログインの TOTP、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK`)、監査チェーンを UID/GID 10001 の 1 プロセスで動かします（capability なし・read-only rootfs）。サーバーは署名用の鍵も電子証明書も持ちません。
+- **単一コンテナ・非 root の 1 プロセス**: Bun + Hono + React SPA、WebAuthn（ログインも署名もパスキー）、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK`)、監査チェーンを UID/GID 10001 の 1 プロセスで動かします（capability なし・read-only rootfs）。サーバーは署名用の鍵も電子証明書も持ちません。
 - **第三者 RFC 3161 TSA 連携（DigiCert / オプトイン制）**:
   - 従来の FreeTSA（サーバー不安定・HTTP 500 発生のため廃止）に代わり、管理者の明示同意時のみ **DigiCert Timestamp Authority** (`http://timestamp.digicert.com`) へ salt 付きハッシュコミットメントのみを送信します（PDF 本文や個人情報は外部送信しません）。
   - 取得失敗・検証失敗時は契約締結をブロックせず失敗レコード（`failed` / `verification_failed` + エラーコード）を保持し、合意締結証明書および詳細画面から再試行できます。
