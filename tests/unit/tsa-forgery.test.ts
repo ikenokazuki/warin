@@ -3,7 +3,7 @@ import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import * as crypto from "node:crypto";
 import { buildRfc3161TimeStampReq, timeStampTokenFromResponse, verifyTimeStampToken } from "../../src/evidence/tsa.ts";
-import { createTestTsa, type TestTsa } from "../helpers/test-tsa.ts";
+import { createTestCa, createTestTsa, type TestTsa } from "../helpers/test-tsa.ts";
 
 const SHA256_OID = "2.16.840.1.101.3.4.2.1";
 const TST_INFO_OID = "1.2.840.113549.1.9.16.1.4";
@@ -180,4 +180,40 @@ describe("verifyTimeStampToken refuses tokens not signed by a certificate that c
       expect(v.reason).toBe(reason);
     });
   }
+});
+
+// Four of the five bundled anchors are CAs that are not self-signed: these pin the pkijs behaviour they rely on.
+describe("verifyTimeStampToken with an anchor that is not self-signed", () => {
+  const verifyWith = async (tsa: TestTsa, anchorPem: string) => {
+    const imprint = sha256("document");
+    const { tsqDer, nonceHex } = buildRfc3161TimeStampReq(imprint);
+    return verifyTimeStampToken({
+      tokenDer: timeStampTokenFromResponse(await tsa.provider.submit(tsqDer)),
+      expectedMessageImprint: imprint,
+      expectedNonceHex: nonceHex,
+      trustedRootPems: [anchorPem],
+    });
+  };
+
+  test("an intermediate CA given as the only anchor verifies its TSA's token, with or without the root in the token", async () => {
+    const root = await createTestCa({ cn: "Test Root" });
+    const anchor = await createTestCa({ cn: "Test Timestamping CA", issuer: root });
+    for (const tokenCerts of [[anchor.cert, root.cert], [anchor.cert]]) {
+      const v = await verifyWith(await createTestTsa({ issuer: anchor, tokenCerts }), anchor.pem);
+      expect(v.status).toBe("valid");
+      expect(v.chainDer).toHaveLength(2);
+    }
+  });
+
+  test("a certificate under the anchor without the CA flag cannot issue a TSA certificate", async () => {
+    const root = await createTestCa({ cn: "Test Root" });
+    const anchor = await createTestCa({ cn: "Test Timestamping CA", issuer: root });
+    const notCa = await createTestCa({ cn: "Test Not A CA", issuer: anchor, cA: false });
+    const refused = await verifyWith(await createTestTsa({ issuer: notCa, tokenCerts: [notCa.cert] }), anchor.pem);
+    expect(refused.status).toBe("invalid");
+    expect(refused.reason).toStartWith("TSA_CHAIN_INVALID");
+    // The same chain with the flag set verifies, so the refusal is the flag's.
+    const subCa = await createTestCa({ cn: "Test Sub CA", issuer: anchor });
+    expect((await verifyWith(await createTestTsa({ issuer: subCa, tokenCerts: [subCa.cert] }), anchor.pem)).status).toBe("valid");
+  });
 });
