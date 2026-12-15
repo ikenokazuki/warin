@@ -41,6 +41,12 @@ export function inviteStatusOf(db: Database, contractSignerId: string): SignerIn
   };
 }
 
+/** SQL on a `cs` (contract_signers) alias: the signer was invited (not a PENDING draft row) and not revoked. */
+export const INVITED_SIGNER_SQL = "cs.signer_status NOT IN ('PENDING', 'REVOKED')";
+
+/** A contract that was completed: signed, or signed and later superseded by a correction. */
+export const isCompletedStatus = (status: string): boolean => status === "SIGNED" || status === "SUPERSEDED";
+
 export interface SignerPortalContract {
   contractId: string;
   title: string;
@@ -80,7 +86,7 @@ export function listSignerPortalContracts(
        FROM contract_signers cs
        JOIN contracts c ON c.id = cs.contract_id
        JOIN signer_identities si ON si.id = cs.signer_identity_id AND si.tenant_id = c.tenant_id
-       WHERE cs.signer_identity_id IN (${ids.map((_, i) => `?${i + 1}`).join(",")}) AND cs.signer_status <> 'REVOKED'
+       WHERE cs.signer_identity_id IN (${ids.map((_, i) => `?${i + 1}`).join(",")}) AND ${INVITED_SIGNER_SQL}
        GROUP BY c.id
        ORDER BY c.created_at DESC, c.id DESC`
     )
@@ -98,7 +104,7 @@ export function listSignerPortalContracts(
     tsa_gen_time: string | null;
   }>;
   return rows.map((r) => {
-    const zip = r.status === "SIGNED" ? sealedEvidenceZip(deps, r.id) : null;
+    const zip = isCompletedStatus(r.status) ? sealedEvidenceZip(deps, r.id) : null;
     return {
       contractId: r.id,
       title: r.title,

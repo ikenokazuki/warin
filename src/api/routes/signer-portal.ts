@@ -6,7 +6,7 @@ import { createSignerSession, revokeSignerSession } from "../../auth/signer-sess
 import { createWebAuthnAuthenticationChallenge, signerGroupIdentityIds, verifyWebAuthnAssertion } from "../../auth/webauthn.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { bitcoinProofOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
-import { listSignerPortalContracts } from "../../contracts/signer-portal.ts";
+import { INVITED_SIGNER_SQL, isCompletedStatus, listSignerPortalContracts } from "../../contracts/signer-portal.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import { formatContentDisposition, HttpError, requireSignerSession, SIGNER_SESSION_COOKIE_NAME } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
@@ -114,12 +114,12 @@ export function createSignerPortalRoutes(services: ApiServices): Hono<HonoAppEnv
       const contract = services.db
         .query(
           `SELECT c.status FROM contracts c WHERE c.id = ?1 AND c.tenant_id = ?2 AND EXISTS (
-             SELECT 1 FROM contract_signers cs WHERE cs.contract_id = c.id AND cs.signer_status <> 'REVOKED'
+             SELECT 1 FROM contract_signers cs WHERE cs.contract_id = c.id AND ${INVITED_SIGNER_SQL}
                AND cs.signer_identity_id IN (${ids.map((_, i) => `?${i + 3}`).join(",")}))`
         )
         .get(id, session.tenantId, ...ids) as { status: string } | null;
       if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
-      if (contract.status !== "SIGNED") throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "Contract is not completed yet");
+      if (!isCompletedStatus(contract.status)) throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "Contract is not completed yet");
       const file = content(id);
       if (!file) throw new HttpError(404, "FILE_NOT_FOUND", "File not available");
       appendAuditEvent(services.db, {

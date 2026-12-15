@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createSignerSession, revokeSignerSession, verifySignerSession } from "../../src/auth/signer-sessions.ts";
-import { resetSignerPasskeys } from "../../src/contracts/workflow.ts";
+import { addContractSigner, createDraftContract, resetSignerPasskeys } from "../../src/contracts/workflow.ts";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex, uuidv7 } from "../../src/crypto/hashing.ts";
 import {
@@ -349,8 +349,29 @@ describe("signer dashboard API", () => {
         { displayName: "戊 二郎", organizationName: "戊株式会社", email: "e@example.jp" },
       ],
     });
+    // Same email, signer row still PENDING: the owner's unsent draft.
+    const { contractId: draftId } = createDraftContract(env.deps, {
+      tenantId: fc.tenantId,
+      createdByUserId: fc.ownerUserId,
+      actorRole: "owner",
+      title: "下書き契約",
+      counterpartyName: "甲株式会社",
+      transactionDate: "2026-12-14",
+    });
+    addContractSigner(env.deps, {
+      tenantId: fc.tenantId,
+      contractId: draftId,
+      sequence: 1,
+      roleLabel: "甲",
+      displayName: PARTIES[0]!.displayName,
+      organizationName: PARTIES[0]!.organizationName,
+      emailNormalized: PARTIES[0]!.email,
+      identityAssuranceMethod: "known_contact_verified",
+      identityAssuranceNote: "確認済み",
+      checkedByUserId: fc.ownerUserId,
+    });
     const cookie = cookieOf(await dashboardLogin(env, auth));
-    return { env, fc, pending, other, cookie, admin: sessionFor(env, fc.tenantId, fc.ownerUserId) };
+    return { env, fc, pending, other, draftId, cookie, admin: sessionFor(env, fc.tenantId, fc.ownerUserId) };
   }
   const audit = (env: TestEnv, contractId: string) =>
     env.db
@@ -358,7 +379,7 @@ describe("signer dashboard API", () => {
       .all(contractId) as Array<{ event_cbor: Uint8Array }>;
 
   test("lists the group's contracts only, without other signers' details", async () => {
-    const { env, fc, pending, other, cookie } = await dashboard();
+    const { env, fc, pending, other, draftId, cookie } = await dashboard();
     try {
       const res = await get(env, "/signer-portal/contracts", { Cookie: cookie });
       expect(res.status).toBe(200);
@@ -368,6 +389,7 @@ describe("signer dashboard API", () => {
       const { contracts } = JSON.parse(text) as { contracts: Array<Record<string, any>> };
       expect(contracts.map((x) => x.contractId).sort()).toEqual([fc.contractId, pending.contractId].sort());
       expect(contracts.map((x) => x.contractId)).not.toContain(other.contractId);
+      expect(contracts.map((x) => x.contractId)).not.toContain(draftId);
       const done = contracts.find((x) => x.contractId === fc.contractId)!;
       const wait = contracts.find((x) => x.contractId === pending.contractId)!;
       expect(done.contractStatus).toBe("SIGNED");
@@ -412,17 +434,46 @@ describe("signer dashboard API", () => {
   });
 
   test("foreign contracts are 404, unfinished ones 409, no session 401", async () => {
-    const { env, fc, pending, other, cookie } = await dashboard();
+    const { env, fc, pending, other, draftId, cookie } = await dashboard();
+    const code = async (r: Response) => ((await r.json()) as { error: string }).error;
     try {
       for (const file of ["final.pdf", "evidence.zip", "evidence.zip.ots"]) {
-        expect((await get(env, `/signer-portal/contracts/${other.contractId}/${file}`, { Cookie: cookie })).status).toBe(404);
+        for (const id of [other.contractId, draftId]) {
+          const nf = await get(env, `/signer-portal/contracts/${id}/${file}`, { Cookie: cookie });
+          expect(nf.status).toBe(404);
+          expect(await code(nf)).toBe("CONTRACT_NOT_FOUND");
+        }
         const r = await get(env, `/signer-portal/contracts/${pending.contractId}/${file}`, { Cookie: cookie });
         expect(r.status).toBe(409);
-        expect(((await r.json()) as { error?: { code?: string } | string }).error).toBeDefined();
+        expect(await code(r)).toBe("CONTRACT_NOT_COMPLETED");
         expect((await get(env, `/signer-portal/contracts/${fc.contractId}/${file}`, {})).status).toBe(401);
       }
       expect(audit(env, other.contractId)).toHaveLength(0);
       expect(audit(env, pending.contractId)).toHaveLength(0);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a superseded (once completed) contract still has its downloads", async () => {
+    const { env, fc, cookie } = await dashboard();
+    try {
+      createDraftContract(env.deps, {
+        tenantId: fc.tenantId,
+        createdByUserId: fc.ownerUserId,
+        actorRole: "owner",
+        title: "訂正契約",
+        counterpartyName: "甲株式会社",
+        transactionDate: "2026-12-15",
+        supersedesContractId: fc.contractId,
+      });
+      const { contracts } = (await (await get(env, "/signer-portal/contracts", { Cookie: cookie })).json()) as {
+        contracts: Array<{ contractId: string; contractStatus: string; downloads: unknown }>;
+      };
+      const entry = contracts.find((x) => x.contractId === fc.contractId)!;
+      expect(entry.contractStatus).toBe("SUPERSEDED");
+      expect(entry.downloads).not.toBeNull();
+      expect((await get(env, `/signer-portal/contracts/${fc.contractId}/final.pdf`, { Cookie: cookie })).status).toBe(200);
     } finally {
       env.close();
     }
