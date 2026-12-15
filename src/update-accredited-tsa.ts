@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as asn1js from "asn1js";
 import { unzipSync } from "fflate";
@@ -58,6 +58,7 @@ function certInfo(der: Uint8Array) {
   try {
     const cert = new pkijs.Certificate({ schema: asn1.result });
     return {
+      der,
       sha256: createHash("sha256").update(der).digest("hex"),
       subject: dnString(cert.subject),
       issuer: dnString(cert.issuer),
@@ -70,7 +71,7 @@ function certInfo(der: Uint8Array) {
 
 export function extractCertificatesFromZip(
   zip: Uint8Array
-): Array<{ sha256: string; subject: string; issuer: string; notAfter: string }> {
+): Array<{ der: Uint8Array; sha256: string; subject: string; issuer: string; notAfter: string }> {
   const found = new Map<string, NonNullable<ReturnType<typeof certInfo>>>();
   for (const data of Object.values(unzipSync(zip))) {
     const text = new TextDecoder("latin1").decode(data);
@@ -84,6 +85,29 @@ export function extractCertificatesFromZip(
     }
   }
   return [...found.values()];
+}
+
+const pemToDers = (text: string) =>
+  [...text.matchAll(/-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/g)].map(
+    (m) => new Uint8Array(Buffer.from(m[1]!.replace(/\s+/g, ""), "base64"))
+  );
+
+// Issuer names of certificates that do not chain (signatures checked) to any root; the zips' own certificates act as intermediates.
+export async function unverifiableIssuers(certs: Uint8Array[], rootPems: string[]): Promise<string[]> {
+  const parse = (der: Uint8Array) => new pkijs.Certificate({ schema: asn1js.fromBER(der.slice().buffer).result });
+  const roots = rootPems.flatMap(pemToDers).map(parse);
+  const all = certs.map(parse);
+  const bad = new Set<string>();
+  for (const cert of all) {
+    const engine = new pkijs.CertificateChainValidationEngine({
+      trustedCerts: roots,
+      certs: [...all.filter((c) => c !== cert), cert],
+      checkDate: new Date(cert.notBefore.value.getTime() + 1000), // judge the chain as of issuance, not today
+    });
+    const r = await engine.verify().catch(() => ({ result: false }));
+    if (!r.result) bad.add(dnString(cert.issuer));
+  }
+  return [...bad];
 }
 
 function decodeHtml(bytes: Uint8Array, contentType: string | null): string {
@@ -116,21 +140,18 @@ async function main(): Promise<void> {
   const rows = parseMicTimestampPage(decodeHtml(page.bytes, page.contentType));
   if (rows.length === 0) throw new Error("no services found on the ministry page; the page layout may have changed");
 
-  const rootSubjects = new Set<string>();
-  for (const f of ["digicert-trusted-root-g4.pem"]) {
-    const pem = readFileSync(join(import.meta.dir, "evidence/trust-anchors", f), "utf8");
-    const m = /-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/.exec(pem);
-    const info = m && certInfo(new Uint8Array(Buffer.from(m[1]!.replace(/\s+/g, ""), "base64")));
-    if (info) rootSubjects.add(info.subject);
-  }
+  const dir = join(import.meta.dir, "evidence/trust-anchors");
+  const rootPems = readdirSync(dir)
+    .filter((f) => f.endsWith(".pem"))
+    .map((f) => readFileSync(join(dir, f), "utf8"));
 
   const today = new Date().toISOString().slice(0, 10);
-  const unverifiable = new Set<string>();
+  const allDers: Uint8Array[] = [];
   const fetched: FetchedAccreditedList = { listDate: today, sourceUrl: MIC_TIMESTAMP_PAGE_URL, services: [] };
   for (const row of rows) {
     const zip = await fetchBytes(row.zipUrl);
     const certs = extractCertificatesFromZip(zip.bytes);
-    for (const c of certs) if (!rootSubjects.has(c.issuer)) unverifiable.add(c.issuer);
+    allDers.push(...certs.map((c) => c.der));
     fetched.services.push({
       id: createHash("sha256").update(`${row.provider}\n${row.name}`).digest("hex").slice(0, 12),
       name: row.name,
@@ -147,7 +168,7 @@ async function main(): Promise<void> {
   }
   writeFileSync(out, JSON.stringify(mergeAccreditedList(previous, fetched), null, 2) + "\n");
   console.log(`wrote ${out} (${fetched.services.length} services)`);
-  for (const name of unverifiable) console.log(`issuer not verifiable with the bundled roots: ${name}`);
+  for (const name of await unverifiableIssuers(allDers, rootPems)) console.log(`issuer not verifiable with the bundled roots: ${name}`);
 }
 
 if (import.meta.main) await main();

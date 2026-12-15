@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { zipSync } from "fflate";
-import { extractCertificatesFromZip, parseMicTimestampPage } from "../../src/update-accredited-tsa.ts";
+import { extractCertificatesFromZip, parseMicTimestampPage, unverifiableIssuers } from "../../src/update-accredited-tsa.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
 
 describe("update-accredited-tsa", () => {
@@ -41,5 +41,16 @@ describe("update-accredited-tsa", () => {
     expect(ca.subject).toContain("Signer A");
     expect(ca.issuer).toContain("Test TSA Root CA");
     expect(ca.notAfter).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe("unverifiableIssuers", () => {
+  const pem = (der: Uint8Array) =>
+    `-----BEGIN CERTIFICATE-----\n${Buffer.from(der).toString("base64")}\n-----END CERTIFICATE-----\n`;
+  test("lists only issuers that do not chain to the given roots", async () => {
+    const a = await createTestTsa({ subjectCn: "Signer A" });
+    const other = await createTestTsa();
+    expect(await unverifiableIssuers([a.signerCertDer, a.rootDer], [a.rootPem])).toEqual([]);
+    expect(await unverifiableIssuers([a.signerCertDer], [pem(other.rootDer)])).toEqual(["CN=Test TSA Root CA"]);
   });
 });
