@@ -1,12 +1,14 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { verifySession, type SessionRecord } from "../../auth/sessions.ts";
+import { verifySignerSession, type SignerSessionRecord } from "../../auth/signer-sessions.ts";
 import { timingSafeEqualHex } from "../../crypto/hashing.ts";
 import type { AppRuntimeConfig } from "../../config/env.ts";
 import type { HonoAppEnv } from "../types.ts";
 import type { Database } from "bun:sqlite";
 
 export const SESSION_COOKIE_NAME = "jc_session";
+export const SIGNER_SESSION_COOKIE_NAME = "jc_signer_session";
 
 export class SlidingWindowRateLimiter {
   private readonly maxRequests: number;
@@ -145,6 +147,7 @@ export function csrfAndOriginMiddleware(config: AppRuntimeConfig): MiddlewareHan
       const path = c.req.path;
       const isTokenOrPreSessionRoute =
         path.startsWith("/api/v1/sign/") ||
+        path.startsWith("/api/v1/signer-portal/") ||
         path === "/api/v1/setup/initialize" ||
         path === "/api/v1/setup/resume";
       const session = c.get("session");
@@ -184,6 +187,20 @@ export function requireSession(
   }
   if (allowedRoles && !allowedRoles.includes(session.role)) {
     throw new HttpError(403, "FORBIDDEN", "Insufficient role privileges");
+  }
+  return session;
+}
+
+/** The signer's session from jc_signer_session only; non-GET requests must carry the signer's own CSRF token. */
+export function requireSignerSession(c: Context<HonoAppEnv>, db: Database): SignerSessionRecord {
+  const token = getCookie(c, SIGNER_SESSION_COOKIE_NAME);
+  const session = token ? verifySignerSession(db, token) : null;
+  if (!session) throw new HttpError(401, "UNAUTHORIZED", "Signer authentication required");
+  const method = c.req.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const provided = Buffer.from(c.req.header("x-csrf-token") ?? "", "utf8").toString("hex");
+    const expected = Buffer.from(session.csrfSecret, "utf8").toString("hex");
+    if (!timingSafeEqualHex(provided, expected)) throw new HttpError(403, "CSRF_TOKEN_INVALID", "CSRF token invalid");
   }
   return session;
 }

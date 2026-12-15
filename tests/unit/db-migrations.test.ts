@@ -6,9 +6,9 @@ describe("database schema", () => {
   test("fresh database applies the initial schema, the Bitcoin anchor table and drops the TOTP tables", () => {
     const db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    expect(applyMigrations(db)).toEqual(["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql"]);
+    expect(applyMigrations(db)).toEqual(["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql"]);
     const applied = db.query("SELECT version FROM schema_migrations").all() as Array<{ version: string }>;
-    expect(applied.map((r) => r.version)).toEqual(["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql"]);
+    expect(applied.map((r) => r.version)).toEqual(["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql"]);
     const totpTables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'totp%'").all();
     expect(totpTables).toEqual([]);
 

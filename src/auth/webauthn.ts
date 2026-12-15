@@ -17,7 +17,8 @@ export type ChallengeFlowType =
   | "auth_user"
   | "register_signer"
   | "enroll_pq"
-  | "sign_intent";
+  | "sign_intent"
+  | "auth_signer";
 
 interface ChallengeRow {
   id: string;
@@ -44,25 +45,31 @@ export interface StoredCredRow {
   mldsa65_public_key: Uint8Array | null;
 }
 
-/**
- * Active passkeys of the signer's group: every signer identity in the same tenant with the same
- * normalized email (signers without an email form a group of one).
- */
+/** The signer identities of the signer's group: same tenant and normalized email (no email: just itself). */
+export function signerGroupIdentityIds(db: Database, signerIdentityId: string): string[] {
+  const rows = db
+    .query(
+      `SELECT si.id FROM signer_identities si
+       JOIN signer_identities me ON me.id = ?1
+       WHERE si.id = me.id
+          OR (me.email_normalized IS NOT NULL AND si.tenant_id = me.tenant_id AND si.email_normalized = me.email_normalized)`
+    )
+    .all(signerIdentityId) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
+/** Active passkeys of the signer's group (see signerGroupIdentityIds). */
 export function listActiveSignerGroupCredentials(db: Database, signerIdentityId: string): StoredCredRow[] {
+  const ids = signerGroupIdentityIds(db, signerIdentityId);
+  if (ids.length === 0) return [];
   return db
     .query(
-      `SELECT wc.id, wc.user_id, wc.signer_identity_id, wc.credential_id, wc.public_key, wc.counter, wc.transports_json,
-              wc.mldsa65_public_key
-       FROM webauthn_credentials wc
-       JOIN signer_identities si ON si.id = wc.signer_identity_id
-       JOIN signer_identities me ON me.id = ?1
-       WHERE wc.revoked_at IS NULL
-         AND (si.id = me.id
-              OR (me.email_normalized IS NOT NULL AND si.tenant_id = me.tenant_id
-                  AND si.email_normalized = me.email_normalized))
-       ORDER BY wc.created_at ASC, wc.id ASC`
+      `SELECT id, user_id, signer_identity_id, credential_id, public_key, counter, transports_json, mldsa65_public_key
+       FROM webauthn_credentials
+       WHERE revoked_at IS NULL AND signer_identity_id IN (${ids.map((_, i) => `?${i + 1}`).join(",")})
+       ORDER BY created_at ASC, id ASC`
     )
-    .all(signerIdentityId) as StoredCredRow[];
+    .all(...ids) as StoredCredRow[];
 }
 
 function getExistingCredentials(
@@ -268,7 +275,7 @@ export async function verifyAndStoreWebAuthnRegistration(
 export async function createWebAuthnAuthenticationChallenge(
   db: Database,
   opts: {
-    flowType: "auth_user" | "enroll_pq" | "sign_intent";
+    flowType: "auth_user" | "enroll_pq" | "sign_intent" | "auth_signer";
     rpId: string;
     expectedOrigin: string;
     userId?: string;
@@ -276,12 +283,15 @@ export async function createWebAuthnAuthenticationChallenge(
     intentId?: string;
     /** Fixed challenge bytes (sign_intent binds the challenge to the canonical intent hash). */
     challenge?: Uint8Array<ArrayBuffer>;
+    /** auth_signer only: no allowCredentials, the browser offers the device's passkeys (usernameless login). */
+    discoverable?: boolean;
     nowMs?: number;
   }
 ) {
   const nowMs = opts.nowMs ?? Date.now();
-  const existing = getExistingCredentials(db, opts);
-  if (existing.length === 0) {
+  const discoverable = opts.discoverable === true && opts.flowType === "auth_signer";
+  const existing = discoverable ? [] : getExistingCredentials(db, opts);
+  if (!discoverable && existing.length === 0) {
     throw new Error("NO_WEBAUTHN_CREDENTIALS_REGISTERED");
   }
 
@@ -337,7 +347,7 @@ export async function verifyWebAuthnAssertion(
   db: Database,
   opts: {
     challengeId: string;
-    flowType: "auth_user" | "enroll_pq" | "sign_intent";
+    flowType: "auth_user" | "enroll_pq" | "sign_intent" | "auth_signer";
     response: AuthenticationResponseJSON;
     nowMs?: number;
   }
@@ -357,6 +367,9 @@ export async function verifyWebAuthnAssertion(
 
   if (!credRow) {
     throw new Error("WEBAUTHN_CREDENTIAL_NOT_FOUND");
+  }
+  if (ch.flow_type === "auth_signer" && !ch.signer_identity_id && !credRow.signer_identity_id) {
+    throw new Error("NOT_A_SIGNER_PASSKEY");
   }
   if (ch.user_id && credRow.user_id !== ch.user_id) {
     throw new Error("WEBAUTHN_CREDENTIAL_OWNER_MISMATCH");

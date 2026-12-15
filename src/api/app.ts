@@ -17,6 +17,7 @@ import {
 import { createAuthRoutes } from "./routes/auth.ts";
 import { createContractRoutes } from "./routes/contracts.ts";
 import { createPublicSigningRoutes } from "./routes/signing.ts";
+import { createSignerPortalRoutes } from "./routes/signer-portal.ts";
 import { createSystemRoutes } from "./routes/system.ts";
 import { createVerifyAndAuditRoutes } from "./routes/verify.ts";
 import type { ApiServices, HonoAppEnv } from "./types.ts";
@@ -33,6 +34,7 @@ function mapErrorToHttpStatus(err: Error): { status: number; code: string; messa
     };
   }
   const msg = err.message;
+  if (msg === "NOT_A_SIGNER_PASSKEY") return { status: 403, code: msg, message: msg };
   if (
     msg.includes("NOT_FOUND") ||
     msg === "CONTRACT_NOT_FOUND" ||
@@ -120,6 +122,15 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
     "/api/v1/verify/*",
     rateLimitMiddleware(verifyLimiter, (c) => `verify:${c.get("clientIp")}`)
   );
+  // Signer portal: login entries share the auth limit; the whole portal has its own.
+  const portalLimiter = new SlidingWindowRateLimiter(60, 60_000);
+  for (const path of ["/api/v1/sign/:token/portal/*", "/api/v1/signer-portal/login/*"]) {
+    app.use(path, rateLimitMiddleware(authLimiter, (c) => `auth:${c.get("clientIp")}`));
+  }
+  app.use(
+    "/api/v1/signer-portal/*",
+    rateLimitMiddleware(portalLimiter, (c) => `portal:${c.get("clientIp")}`)
+  );
   app.use(
     "/api/v1/sign/*",
     rateLimitMiddleware(signLimiter, (c) => `sign:${c.get("clientIp")}:${c.req.param("token") ?? ""}`)
@@ -130,6 +141,7 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   apiV1.route("/auth", createAuthRoutes(services));
   apiV1.route("/contracts", createContractRoutes(services));
   apiV1.route("/sign", createPublicSigningRoutes(services));
+  apiV1.route("/signer-portal", createSignerPortalRoutes(services));
   apiV1.route("/", createVerifyAndAuditRoutes(services));
 
   app.route("/api/v1", apiV1);
