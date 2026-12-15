@@ -486,7 +486,8 @@ test.describe.serial("通し試験", () => {
           url.searchParams.set("limit", "5");
           return route.continue({ url: url.toString() });
         });
-        await owner.goto("/audit", { waitUntil: "networkidle" });
+        // Through the menu, not goto: a reload would drop the cached CSRF token and spend /auth/* requests.
+        await owner.getByRole("link", { name: "監査ログ" }).click();
         await waitText(owner, "VALID");
         const rows = owner.locator("table tbody tr");
         await expect(rows).toHaveCount(5);
