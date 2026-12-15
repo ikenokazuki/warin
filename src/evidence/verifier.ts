@@ -23,6 +23,7 @@ import {
   bundledTsaRootPems,
   verifyTimestampResponseOffline,
   type CoreCommitmentInput,
+  type TimestampTokenVerifyResult,
 } from "./tsa.ts";
 
 /** Fingerprints in a trust bundle are full SHA-256 hex; a prefix would only ever match nothing. */
@@ -278,8 +279,18 @@ export async function verifyEvidencePackageOffline(
       })
     : [];
   const auditRes = verifyAuditChainWithRedactions(parsedAuditEvents);
+  // The sequence at the end of each line, by its hash: a point the package names in the chain must be one of them.
+  const lineEnds = new Map(
+    parsedAuditEvents.map((l): [string, number] => ("redacted_range" in l ? [l.last_event_hash, l.last_sequence] : [l.event_hash, l.sequence]))
+  );
+  // The certificate names the chain as it was when issued: record eventCount, whose hash must end a line.
+  const certificatePoint = (
+    JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as { auditChain: { rootHash: string; eventCount: number } }
+  ).auditChain;
+  const certificatePointOk = lineEnds.get(certificatePoint.rootHash) === certificatePoint.eventCount;
   const auditMatchesManifest =
     auditRes.valid &&
+    certificatePointOk &&
     auditRes.checkedCount === manifest.audit_chain.event_count &&
     auditRes.disclosedCount === manifest.audit_chain.disclosed_event_count &&
     timingSafeEqualHex(auditRes.rootHash, manifest.audit_chain.root_hash);
@@ -288,7 +299,10 @@ export async function verifyEvidencePackageOffline(
     status: auditMatchesManifest ? "valid" : "invalid",
     detail: auditMatchesManifest
       ? `Verified ${auditRes.checkedCount} chained events (${auditRes.disclosedCount} disclosed, ${auditRes.redactedCount} redacted)`
-      : auditRes.error ?? "Audit root hash or count mismatch against manifest",
+      : (auditRes.error ??
+        (certificatePointOk
+          ? "Audit root hash or count mismatch against manifest"
+          : "CERTIFICATE_CHAIN_POINT_NOT_A_LINE_END: no line ends at the completion certificate's audit chain root")),
     eventCount: auditRes.checkedCount,
     rootHash: auditRes.rootHash,
     disclosedCount: auditRes.disclosedCount,
@@ -315,13 +329,40 @@ export async function verifyEvidencePackageOffline(
       meta.coreInput,
       new Uint8Array(Buffer.from(meta.commitmentSaltB64, "base64"))
     );
-    const tsaVerify = await verifyTimestampResponseOffline({
-      tsrDer: files["tsa/response.tsr"]!,
-      commitmentPreimage: commitment.preimageBytes,
-      expectedMessageImprint: new Uint8Array(Buffer.from(meta.messageImprint, "hex")),
-      expectedNonceHex: meta.nonce,
-      trustedRootPems: trustedTsaRootPems,
-    });
+    // The token covers coreInput, not this package, and the manifest records the token: each value must be this
+    // package's, or another contract's tsa/ files would pass for its own.
+    const core = meta.coreInput;
+    const t = manifest.tsa;
+    const notOfThisPackage = [
+      core.contractId !== manifest.contract_id && "contractId",
+      core.documentVersion !== manifest.document_version && "documentVersion",
+      core.finalPdfSha256 !== pdfSha256 && "finalPdfSha256",
+      core.frozenPdfSha256 !== manifest.frozen_pdf.sha256 && "frozenPdfSha256",
+      JSON.stringify(core.signerIntentSha256) !== JSON.stringify(manifest.signers.map((s) => s.consent?.intent_sha256)) &&
+        "signerIntentSha256",
+      !lineEnds.has(core.auditChainRoot) && "auditChainRoot",
+      t.token_sha256 !== sha256Hex(files["tsa/response.tsr"]!) && "tsa.token_sha256",
+      t.message_imprint !== meta.messageImprint && "tsa.message_imprint",
+      t.commitment_salt_b64 !== meta.commitmentSaltB64 && "tsa.commitment_salt_b64",
+      t.commitment_version !== commitment.commitmentVersion && "tsa.commitment_version",
+    ].filter((k) => k !== false);
+    const token: TimestampTokenVerifyResult =
+      notOfThisPackage.length > 0
+        ? { status: "invalid", reason: `TSA_NOT_OF_THIS_PACKAGE: ${notOfThisPackage.join(", ")}` }
+        : await verifyTimestampResponseOffline({
+            tsrDer: files["tsa/response.tsr"]!,
+            commitmentPreimage: commitment.preimageBytes,
+            expectedMessageImprint: new Uint8Array(Buffer.from(meta.messageImprint, "hex")),
+            expectedNonceHex: meta.nonce,
+            trustedRootPems: trustedTsaRootPems,
+          });
+    // The times the manifest records must be the token's (null: the seal recorded none, as when it could not verify it).
+    const timesDiffer =
+      token.status === "valid" &&
+      ((t.gen_time !== null && t.gen_time !== token.genTimeIso) || (t.cert_not_after !== null && t.cert_not_after !== token.signerNotAfterIso));
+    const tsaVerify: TimestampTokenVerifyResult = timesDiffer
+      ? { status: "invalid", reason: "TSA_NOT_OF_THIS_PACKAGE: tsa.gen_time or tsa.cert_not_after" }
+      : token;
     if (tsaVerify.status !== "valid") {
       // An unverified token never carries an accreditation claim.
       tsaTimestamp = { status: tsaVerify.status, detail: tsaVerify.reason };
