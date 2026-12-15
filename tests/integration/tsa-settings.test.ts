@@ -24,7 +24,7 @@ const custom = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("TSA settings API", () => {
-  test("a custom TSA needs its root, enabling needs consent, and only http(s) URLs without credentials are taken", async () => {
+  test("a custom TSA needs its root, enabling needs consent, credentials need https, and only http(s) URLs without credentials are taken", async () => {
     const env = await createTestEnv("tsa-settings-validate");
     try {
       const session = await initHttpSession(env.app);
@@ -37,6 +37,15 @@ describe("TSA settings API", () => {
       res = await put(env, session, custom({ trustedRootPem: rootPem, consented: false }));
       expect(res.status).toBe(400);
       expect(await errorOf(res)).toBe("ADMIN_CONSENT_REQUIRED");
+
+      // Credentials never go over plain http
+      for (const authMethod of ["basic", "client_cert"]) {
+        res = await put(env, session, custom({ trustedRootPem: rootPem, authMethod, endpoint: "http://tsa.example.jp/tsr" }));
+        expect(res.status).toBe(400);
+        expect(await errorOf(res)).toBe("TSA_HTTPS_REQUIRED");
+      }
+      res = await put(env, session, custom({ trustedRootPem: rootPem, authMethod: "none", endpoint: "http://tsa.example.jp/tsr" }));
+      expect(res.status).toBe(200);
 
       res = await put(env, session, { ...custom(), kind: "accredited", accreditedServiceId: "no-such-service" });
       expect(res.status).toBe(400);

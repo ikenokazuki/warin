@@ -294,7 +294,7 @@ function TsaSettingsCard({ data, onSaved }: { data: TsaSettingsView; onSaved: ()
           </>
         )}
 
-        <label htmlFor="tsa-endpoint">接続先 URL（http または https）</label>
+        <label htmlFor="tsa-endpoint">接続先 URL（http または https。認証を使うときは https）</label>
         <input
           id="tsa-endpoint"
           name="tsa-endpoint"
@@ -302,6 +302,8 @@ function TsaSettingsCard({ data, onSaved }: { data: TsaSettingsView; onSaved: ()
           value={endpoint}
           maxLength={2048}
           required
+          pattern={authMethod === "none" ? undefined : "https://.*"}
+          title={authMethod === "none" ? undefined : "認証を使うときは https の URL にしてください"}
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
