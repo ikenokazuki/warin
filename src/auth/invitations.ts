@@ -109,6 +109,47 @@ export function lookupActiveInvite(
   };
 }
 
+// Like lookupActiveInvite, but for a signer who has already signed: ignores expiry, returns null before signing.
+export function lookupSignedInvite(db: Database, rawToken: string): VerifiedInviteContext | null {
+  if (!rawToken || rawToken.length < 32) {
+    throw new Error("INVITE_TOKEN_INVALID");
+  }
+  const row = db
+    .query(
+      `SELECT i.id AS invite_id, i.contract_signer_id, i.expires_at, i.used_at, i.revoked_at,
+              cs.contract_id, cs.signer_identity_id, cs.signer_status
+       FROM signature_invites i
+       JOIN contract_signers cs ON cs.id = i.contract_signer_id
+       WHERE i.token_hash = ?1`
+    )
+    .get(sha256Hex(rawToken)) as {
+    invite_id: string;
+    contract_signer_id: string;
+    expires_at: string;
+    used_at: string | null;
+    revoked_at: string | null;
+    contract_id: string;
+    signer_identity_id: string;
+    signer_status: string;
+  } | null;
+
+  if (!row) throw new Error("INVITE_NOT_FOUND");
+  if (row.revoked_at !== null) throw new Error("INVITE_REVOKED");
+  if (row.signer_status === "DECLINED" || row.signer_status === "REVOKED") {
+    throw new Error("SIGNER_NOT_ACTIVE");
+  }
+  if (row.used_at === null && row.signer_status !== "SIGNED") return null;
+
+  return {
+    inviteId: row.invite_id,
+    contractSignerId: row.contract_signer_id,
+    contractId: row.contract_id,
+    signerIdentityId: row.signer_identity_id,
+    expiresAt: row.expires_at,
+    usedAt: row.used_at,
+  };
+}
+
 export function markInviteUsed(db: Database, inviteId: string, nowMs: number = Date.now()): void {
   const res = db
     .query("UPDATE signature_invites SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL AND revoked_at IS NULL")
