@@ -149,6 +149,7 @@ export function AdminSettingsPage() {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [restoreReport, setRestoreReport] = useState<string>("");
+  const [passkeyResult, setPasskeyResult] = useState("");
 
   const handleToggleTsa = async (enable: boolean) => {
     setErr("");
@@ -179,8 +180,7 @@ export function AdminSettingsPage() {
   };
 
   const handleAddPasskey = async () => {
-    setErr("");
-    setMsg("");
+    setPasskeyResult("");
     try {
       const opts = await apiFetch<{
         challengeId: string;
@@ -191,10 +191,10 @@ export function AdminSettingsPage() {
         method: "POST",
         body: JSON.stringify({ challengeId: opts.challengeId, response: att }),
       });
-      setMsg("パスキーを追加しました。次からはこのパスキーでもログインできます。");
+      setPasskeyResult("パスキーを追加しました。次からはこのパスキーでもログインできます。");
     } catch (e2) {
       const m = e2 instanceof Error ? e2.message : "";
-      setErr(
+      setPasskeyResult(
         m.includes("REAUTH_REQUIRED")
           ? "安全のため、ログインし直してから追加してください（ログインから 5 分以内に限り追加できます）。"
           : m || "パスキーの追加に失敗しました"
@@ -308,6 +308,9 @@ export function AdminSettingsPage() {
         <button type="button" className="btn" onClick={() => void handleAddPasskey()}>
           パスキーを追加
         </button>
+        <span role="status" style={{ fontSize: 12, marginLeft: 10 }}>
+          {passkeyResult}
+        </span>
       </div>
     </div>
   );
