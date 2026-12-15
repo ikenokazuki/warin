@@ -12,6 +12,7 @@ import {
   takePrfOutput,
   withPrfCreate,
   withPrfGet,
+  withoutPrfResults,
 } from "../lib/pq-consent-key.ts";
 import { localDateIso } from "../lib/dates.ts";
 import { passkeySetupActions, prfReportedUnavailable, type PasskeyState } from "../lib/passkey-setup.ts";
@@ -641,7 +642,7 @@ export function SignerAuthenticatePage() {
       if (prfReportedUnavailable(att.clientExtensionResults)) throw new Error(PRF_UNSUPPORTED_MESSAGE);
       await apiFetch(`/sign/${token}/webauthn/register/verify`, {
         method: "POST",
-        body: JSON.stringify({ challengeId: regOpts.challengeId, response: att }),
+        body: JSON.stringify({ challengeId: regOpts.challengeId, response: withoutPrfResults(att) }),
       });
       setPasskeyState("needs_pq_enroll");
       await enrollPqKey(token!);

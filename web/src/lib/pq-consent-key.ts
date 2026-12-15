@@ -125,3 +125,17 @@ export function takePrfOutput(response: AuthenticationResponseJSON): {
   }
   return { response: { ...response, clientExtensionResults: rest }, prfOutput };
 }
+
+/** Registration responses must not carry PRF output: drops prf.results (wiping the buffers) and keeps the rest. */
+export function withoutPrfResults<T extends { clientExtensionResults: object }>(response: T): T {
+  const { prf, ...rest } = response.clientExtensionResults as Record<string, unknown> & {
+    prf?: { results?: Record<string, unknown> } & Record<string, unknown>;
+  };
+  if (!prf) return response;
+  const { results, ...prfRest } = prf;
+  for (const v of Object.values(results ?? {})) {
+    if (v instanceof ArrayBuffer) new Uint8Array(v).fill(0);
+    else if (ArrayBuffer.isView(v)) new Uint8Array(v.buffer, v.byteOffset, v.byteLength).fill(0);
+  }
+  return { ...response, clientExtensionResults: { ...rest, prf: prfRest } };
+}

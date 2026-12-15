@@ -18,6 +18,7 @@ import {
   signPqConsent,
   signPqEnroll,
   takePrfOutput,
+  withoutPrfResults,
 } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
@@ -163,5 +164,25 @@ describe("PQ consent key derived from the passkey PRF", () => {
     expect(a.prf(salt).length).toBe(32);
     expect(Buffer.from(a.prf(salt)).equals(Buffer.from(a.prf(salt)))).toBe(true);
     expect(Buffer.from(a.prf(salt)).equals(Buffer.from(b.prf(salt)))).toBe(false);
+  });
+});
+
+describe("withoutPrfResults", () => {
+  test("removes prf.results and keeps prf.enabled", () => {
+    const first = new Uint8Array([1, 2, 3]).buffer;
+    const out = withoutPrfResults({
+      clientExtensionResults: { prf: { enabled: true, results: { first } }, credProps: { rk: true } },
+    });
+    expect(out.clientExtensionResults as object).toEqual({ prf: { enabled: true }, credProps: { rk: true } });
+  });
+  test("zero-fills the results buffer", () => {
+    const first = new Uint8Array([1, 2, 3]).buffer;
+    const second = new Uint8Array([4, 5]);
+    withoutPrfResults({ clientExtensionResults: { prf: { results: { first, second } } } });
+    expect([...new Uint8Array(first)]).toEqual([0, 0, 0]);
+    expect([...second]).toEqual([0, 0]);
+  });
+  test("returns the same content without prf", () => {
+    expect(withoutPrfResults({ clientExtensionResults: {} })).toEqual({ clientExtensionResults: {} });
   });
 });
