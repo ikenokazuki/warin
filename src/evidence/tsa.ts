@@ -2,11 +2,11 @@ import type { Database } from "bun:sqlite";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import * as crypto from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { uuidv7 } from "../crypto/hashing.ts";
+import type { ActiveTsa } from "./tsa-settings.ts";
 
 const webcrypto = globalThis.crypto;
 pkijs.setEngine(
@@ -19,13 +19,14 @@ pkijs.setEngine(
   })
 );
 
-export const DIGICERT_TRUST_ANCHOR_PATH = join(
-  import.meta.dir,
-  "trust-anchors/digicert-trusted-root-g4.pem"
-);
+const TRUST_ANCHORS_DIR = join(import.meta.dir, "trust-anchors");
 
-export function loadDefaultTsaRootPem(): string {
-  return readFileSync(DIGICERT_TRUST_ANCHOR_PATH, "utf8");
+/** Every root bundled in trust-anchors/ (DigiCert and the accredited services' roots). */
+export function bundledTsaRootPems(): string[] {
+  return readdirSync(TRUST_ANCHORS_DIR)
+    .filter((f) => f.endsWith(".pem"))
+    .sort()
+    .map((f) => readFileSync(join(TRUST_ANCHORS_DIR, f), "utf8"));
 }
 
 function pemToDer(pem: string): Uint8Array {
@@ -34,6 +35,31 @@ function pemToDer(pem: string): Uint8Array {
     .replace(/-----END [^-]+-----/g, "")
     .replace(/\s+/g, "");
   return new Uint8Array(Buffer.from(b64, "base64"));
+}
+
+export function certificateFromDer(der: Uint8Array): pkijs.Certificate {
+  return new pkijs.Certificate({ schema: asn1js.fromBER(der.slice().buffer).result });
+}
+
+/** Parses one PEM certificate; throws if it is not one. */
+export function certificateFromPem(pem: string): pkijs.Certificate {
+  if (!pem.includes("-----BEGIN CERTIFICATE-----")) throw new Error("NOT_A_CERTIFICATE_PEM");
+  return certificateFromDer(pemToDer(pem));
+}
+
+const DN_NAMES: Record<string, string> = {
+  "2.5.4.3": "CN",
+  "2.5.4.6": "C",
+  "2.5.4.7": "L",
+  "2.5.4.8": "ST",
+  "2.5.4.10": "O",
+  "2.5.4.11": "OU",
+};
+
+export function dnString(name: pkijs.RelativeDistinguishedNames): string {
+  return name.typesAndValues
+    .map((t) => `${DN_NAMES[t.type] ?? t.type}=${String((t.value.valueBlock as { value?: unknown }).value ?? "")}`)
+    .join(", ");
 }
 
 export interface CoreCommitmentInput {
@@ -118,42 +144,50 @@ export function buildRfc3161TimeStampReq(messageImprint: Uint8Array): {
   };
 }
 
-export interface OfflineTimestampVerifyResult {
+export interface TimestampTokenVerifyResult {
   status: "valid" | "invalid" | "indeterminate";
   reason: string;
   genTimeIso?: string;
   policyOid?: string;
   serialNumberHex?: string;
   certificateChainPem?: string;
+  signerCertificateDer?: Uint8Array;
+  signerNotAfterIso?: string;
+  chainDer?: Uint8Array[];
+}
+
+const TST_INFO_OID = "1.2.840.113549.1.9.16.1.4";
+
+/** The TimeStampToken (CMS ContentInfo, DER) of a TimeStampResp; throws a code if the TSA did not grant one. */
+export function timeStampTokenFromResponse(tsrDer: Uint8Array): Uint8Array {
+  const asn1 = asn1js.fromBER(tsrDer.slice().buffer);
+  if (asn1.offset === -1) throw new Error("INVALID_TSR_ASN1");
+  const tsResp = new pkijs.TimeStampResp({ schema: asn1.result });
+  const pkiStatus = tsResp.status.status;
+  if (pkiStatus !== 0 && pkiStatus !== 1) throw new Error(`TSA_PKI_STATUS_${pkiStatus}`);
+  if (!tsResp.timeStampToken) throw new Error("MISSING_TIMESTAMP_TOKEN");
+  return new Uint8Array(tsResp.timeStampToken.toSchema().toBER(false));
 }
 
 /**
- * Verifies an RFC 3161 TimeStampResp offline against a pinned Root CA PEM and preimage.
+ * Verifies an RFC 3161 TimeStampToken offline: imprint, nonce, CMS signature, time-stamping EKU and the
+ * chain to one of the trusted roots, all as of the token's genTime.
  */
-export async function verifyTimestampResponseOffline(opts: {
-  tsrDer: Uint8Array;
-  commitmentPreimage: Uint8Array;
+export async function verifyTimeStampToken(opts: {
+  tokenDer: Uint8Array;
   expectedMessageImprint: Uint8Array;
   expectedNonceHex: string | null;
-  trustedRootPem: string;
-}): Promise<OfflineTimestampVerifyResult> {
+  trustedRootPems: readonly string[];
+}): Promise<TimestampTokenVerifyResult> {
   try {
-    const asn1 = asn1js.fromBER(opts.tsrDer.slice().buffer);
+    const asn1 = asn1js.fromBER(opts.tokenDer.slice().buffer);
     if (asn1.offset === -1) {
-      return { status: "invalid", reason: "INVALID_TSR_ASN1" };
+      return { status: "invalid", reason: "INVALID_TOKEN_ASN1" };
     }
-    const tsResp = new pkijs.TimeStampResp({ schema: asn1.result });
-    const pkiStatus = tsResp.status.status;
-    if (pkiStatus !== 0 && pkiStatus !== 1) {
-      return { status: "invalid", reason: `TSA_PKI_STATUS_${pkiStatus}` };
-    }
-    if (!tsResp.timeStampToken) {
-      return { status: "invalid", reason: "MISSING_TIMESTAMP_TOKEN" };
-    }
-
-    const signedData = new pkijs.SignedData({ schema: tsResp.timeStampToken.content });
+    const contentInfo = new pkijs.ContentInfo({ schema: asn1.result });
+    const signedData = new pkijs.SignedData({ schema: contentInfo.content });
     const eContent = signedData.encapContentInfo.eContent;
-    if (!eContent) {
+    if (!eContent || signedData.encapContentInfo.eContentType !== TST_INFO_OID) {
       return { status: "invalid", reason: "MISSING_TST_INFO" };
     }
     const tstRaw = new Uint8Array(eContent.getValue());
@@ -189,15 +223,14 @@ export async function verifyTimestampResponseOffline(opts: {
       return { status: "indeterminate", reason: "NO_TSA_CERT_IN_TOKEN" };
     }
 
+    // The imprint was compared above; pkijs would otherwise demand the hashed data itself for a TSTInfo.
+    // The signature covers the signed attributes, not this field, so relabelling it locally changes nothing that is checked.
+    signedData.encapContentInfo.eContentType = "1.2.840.113549.1.7.1";
     let sigOk = false;
     try {
-      sigOk = await signedData.verify({
-        signer: 0,
-        data: opts.commitmentPreimage.slice().buffer,
-        checkChain: false,
-      });
+      sigOk = await signedData.verify({ signer: 0, checkChain: false });
     } catch {
-      return { status: "invalid", reason: "TSA_CMS_OR_IMPRINT_VERIFY_FAILED" };
+      return { status: "invalid", reason: "TSA_CMS_SIGNATURE_INVALID" };
     }
     if (!sigOk) {
       return { status: "invalid", reason: "TSA_CMS_SIGNATURE_INVALID" };
@@ -228,13 +261,14 @@ export async function verifyTimestampResponseOffline(opts: {
       return { status: "invalid", reason: "TSA_CERT_EXPIRED_AT_GENTIME" };
     }
 
-    const rootCert = new pkijs.Certificate({
-      schema: asn1js.fromBER(pemToDer(opts.trustedRootPem).slice().buffer).result,
-    });
-    // Exclude cross-signed certificates sharing the root subject so pkijs resolves directly to trustedRootPem
-    const chainCerts = certs.filter((c) => !c.subject.isEqual(rootCert.subject));
+    if (opts.trustedRootPems.length === 0) {
+      return { status: "indeterminate", reason: "NO_TRUSTED_TSA_ROOT" };
+    }
+    const rootCerts = opts.trustedRootPems.map(certificateFromPem);
+    // Exclude cross-signed certificates sharing a root subject so pkijs resolves directly to the trusted root
+    const chainCerts = certs.filter((c) => !rootCerts.some((r) => c.subject.isEqual(r.subject)));
     const chainEngine = new pkijs.CertificateChainValidationEngine({
-      trustedCerts: [rootCert],
+      trustedCerts: rootCerts,
       certs: chainCerts.length > 0 ? chainCerts : certs,
       checkDate: genTime,
     });
@@ -243,10 +277,10 @@ export async function verifyTimestampResponseOffline(opts: {
       return { status: "invalid", reason: `TSA_CHAIN_INVALID: ${chainResult.resultMessage}` };
     }
 
-    const chainPem = certs
-      .map((c) => {
-        const b64 = Buffer.from(c.toSchema().toBER(false)).toString("base64");
-        const lines = b64.match(/.{1,64}/g) ?? [];
+    const chainDer = certs.map((c) => new Uint8Array(c.toSchema().toBER(false)));
+    const chainPem = chainDer
+      .map((der) => {
+        const lines = Buffer.from(der).toString("base64").match(/.{1,64}/g) ?? [];
         return `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----`;
       })
       .join("\n");
@@ -258,6 +292,9 @@ export async function verifyTimestampResponseOffline(opts: {
       policyOid: tstInfo.policy,
       serialNumberHex: Buffer.from(tstInfo.serialNumber.valueBlock.valueHexView).toString("hex"),
       certificateChainPem: chainPem,
+      signerCertificateDer: new Uint8Array(signerCert.toSchema().toBER(false)),
+      signerNotAfterIso: signerCert.notAfter.value.toISOString(),
+      chainDer,
     };
   } catch (err) {
     return {
@@ -267,39 +304,38 @@ export async function verifyTimestampResponseOffline(opts: {
   }
 }
 
-export interface TimestampProvider {
-  readonly providerId: string;
-  submit(tsqDer: Uint8Array, endpoint: string): Promise<Uint8Array>;
+/**
+ * Verifies an RFC 3161 TimeStampResp offline against the trusted roots and the commitment preimage.
+ */
+export async function verifyTimestampResponseOffline(opts: {
+  tsrDer: Uint8Array;
+  commitmentPreimage: Uint8Array;
+  expectedMessageImprint: Uint8Array;
+  expectedNonceHex: string | null;
+  trustedRootPems: readonly string[];
+}): Promise<TimestampTokenVerifyResult> {
+  const preimageHash = crypto.createHash("sha256").update(opts.commitmentPreimage).digest();
+  if (!preimageHash.equals(Buffer.from(opts.expectedMessageImprint))) {
+    return { status: "invalid", reason: "COMMITMENT_PREIMAGE_MISMATCH" };
+  }
+  let tokenDer: Uint8Array;
+  try {
+    tokenDer = timeStampTokenFromResponse(opts.tsrDer);
+  } catch (err) {
+    return { status: "invalid", reason: err instanceof Error ? err.message : "INVALID_TSR" };
+  }
+  return verifyTimeStampToken({
+    tokenDer,
+    expectedMessageImprint: opts.expectedMessageImprint,
+    expectedNonceHex: opts.expectedNonceHex,
+    trustedRootPems: opts.trustedRootPems,
+  });
 }
 
-/**
- * RFC 3161 HTTP provider for DigiCert Timestamp Authority.
- * Note: International RFC 3161 TSA; NOT a Japanese government-accredited TSA.
- */
-export class DigiCertTsaProvider implements TimestampProvider {
-  public readonly providerId = APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID;
-  private lastRequestAtMs = 0;
-
-  public async submit(tsqDer: Uint8Array, endpoint: string): Promise<Uint8Array> {
-    const now = Date.now();
-    const elapsed = now - this.lastRequestAtMs;
-    if (elapsed < 500) {
-      await Bun.sleep(500 - elapsed);
-    }
-    this.lastRequestAtMs = Date.now();
-
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/timestamp-query" },
-      body: tsqDer.slice().buffer,
-      signal: AbortSignal.timeout(10_000),
-    });
-
-    if (!resp.ok) {
-      throw new Error(`TSA_HTTP_${resp.status}`);
-    }
-    return new Uint8Array(await resp.arrayBuffer());
-  }
+/** One RFC 3161 TSA; the endpoint and any credentials belong to the provider. */
+export interface TimestampProvider {
+  readonly providerId: string;
+  submit(tsqDer: Uint8Array): Promise<Uint8Array>;
 }
 
 export interface TimestampReceiptRow {
@@ -327,59 +363,35 @@ export interface TimestampReceiptRow {
   next_retry_at: string | null;
   created_at: string;
   updated_at: string;
+  tsa_kind: string | null;
+  tsa_display_name: string | null;
+  tsa_cert_not_after: string | null;
+  accredited_service_id: string | null;
+  accredited_service_name: string | null;
+  accredited_list_date: string | null;
 }
 
-export function isTimestampProviderConsentedAndEnabled(
-  db: Database,
-  providerId: string = APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID
-): {
-  enabled: boolean;
-  endpoint: string;
-} {
+/** Consent gate of a row in timestamp_provider_settings (only the OpenTimestamps row is left there). */
+export function isTimestampProviderConsentedAndEnabled(db: Database, providerId: string): { enabled: boolean } {
   const row = db
-    .query(
-      "SELECT endpoint, enabled, admin_consented_at FROM timestamp_provider_settings WHERE provider_id = ?1"
-    )
-    .get(providerId) as {
-    endpoint: string;
-    enabled: number;
-    admin_consented_at: string | null;
-  } | null;
-
-  if (!row) {
-    return {
-      enabled: false,
-      endpoint: APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_ENDPOINT,
-    };
-  }
-  return {
-    enabled: row.enabled === 1 && row.admin_consented_at !== null,
-    endpoint: row.endpoint,
-  };
+    .query("SELECT enabled, admin_consented_at FROM timestamp_provider_settings WHERE provider_id = ?1")
+    .get(providerId) as { enabled: number; admin_consented_at: string | null } | null;
+  return { enabled: row?.enabled === 1 && row.admin_consented_at !== null };
 }
 
 /**
- * Requests an RFC 3161 timestamp if admin consent is active, never failing contract completion.
+ * Requests an RFC 3161 timestamp from the active TSA (resolveActiveTsa: enabled with admin consent),
+ * never failing contract completion.
  */
 export async function requestAndRecordTimestamp(
   db: Database,
   opts: {
     contractId: string;
     commitment: ReturnType<typeof buildSaltedCoreCommitment>;
-    provider?: TimestampProvider;
-    trustedRootPem?: string;
+    active: ActiveTsa;
   }
-): Promise<TimestampReceiptRow | null> {
-  const setting = isTimestampProviderConsentedAndEnabled(
-    db,
-    APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID
-  );
-  if (!setting.enabled) {
-    return null;
-  }
-
-  const provider = opts.provider ?? new DigiCertTsaProvider();
-  const trustedRootPem = opts.trustedRootPem ?? loadDefaultTsaRootPem();
+): Promise<TimestampReceiptRow> {
+  const { provider, trustedRootPems, settings } = opts.active;
   const { tsqDer, nonceHex } = buildRfc3161TimeStampReq(opts.commitment.messageImprint);
   const id = uuidv7();
   const nowIso = new Date().toISOString();
@@ -395,7 +407,7 @@ export async function requestAndRecordTimestamp(
     id,
     opts.contractId,
     provider.providerId,
-    setting.endpoint,
+    settings.endpoint,
     opts.commitment.commitmentVersion,
     opts.commitment.salt,
     opts.commitment.preimageBytes,
@@ -407,13 +419,13 @@ export async function requestAndRecordTimestamp(
   );
 
   try {
-    const tsrDer = await provider.submit(tsqDer, setting.endpoint);
+    const tsrDer = await provider.submit(tsqDer);
     const verified = await verifyTimestampResponseOffline({
       tsrDer,
       commitmentPreimage: opts.commitment.preimageBytes,
       expectedMessageImprint: opts.commitment.messageImprint,
       expectedNonceHex: nonceHex,
-      trustedRootPem,
+      trustedRootPems,
     });
 
     const updatedAt = new Date().toISOString();

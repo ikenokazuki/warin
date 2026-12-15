@@ -138,7 +138,7 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
     });
     expect(badOriginRes.status).toBe(403);
 
-    // 5. DigiCert TSA consent enforcement: enabled=true without consented=true must fail 400
+    // 5. TSA consent enforcement: enabled=true without consented=true must fail 400
     const badTsa = await fetch(`${baseUrl}/api/v1/settings/timestamp`, {
       method: "PUT",
       headers: {
@@ -147,9 +147,10 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
         "X-CSRF-Token": csrfToken,
         Origin: expectedOrigin,
       },
-      body: JSON.stringify({ enabled: true, consented: false }),
+      body: JSON.stringify({ kind: "digicert", endpoint: "http://timestamp.digicert.com", authMethod: "none", enabled: true, consented: false }),
     });
     expect(badTsa.status).toBe(400);
+    expect(((await badTsa.json()) as { error: string }).error).toBe("ADMIN_CONSENT_REQUIRED");
 
     // 6. Create contract, upload PDF, save stamps, add signer, prepare, issue invite
     const authedHeaders = {

@@ -25,10 +25,8 @@ describe("Phase A Unit: SQLite Migrations, Append-Only Audit Chain, and Online B
       const fk = db.query("PRAGMA foreign_keys;").get() as { foreign_keys: number };
       expect(fk.foreign_keys).toBe(1);
 
-      // Default DigiCert TSA provider row is seeded disabled (admin consent required), and FreeTSA is disabled
-      const tsa = db
-        .query("SELECT enabled, endpoint FROM timestamp_provider_settings WHERE provider_id = 'digicert'")
-        .get() as { enabled: number; endpoint: string };
+      // The one TSA row is seeded as DigiCert, disabled (admin consent required)
+      const tsa = db.query("SELECT enabled, endpoint FROM tsa_settings WHERE id = 1").get() as { enabled: number; endpoint: string };
       expect(tsa.enabled).toBe(0);
       expect(tsa.endpoint).toBe("http://timestamp.digicert.com");
 

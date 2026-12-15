@@ -28,6 +28,7 @@ import {
 } from "../crypto/pqc/mldsa.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
+import type { TsaContext } from "../evidence/tsa-settings.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import { stampPngSize } from "../pdf/incremental.ts";
 import { freezeContractPdf, type StampFieldRecord } from "../pdf/render.ts";
@@ -48,6 +49,7 @@ export interface WorkflowDeps {
   rpId: string;
   expectedOrigin: string;
   rpName: string;
+  tsa: TsaContext;
 }
 
 export interface ChatContact {
@@ -1560,6 +1562,7 @@ async function finalizeOnce(deps: WorkflowDeps, contractId: string): Promise<Fin
     contractId,
     actorUserId: contract.created_by_user_id,
     actorRole: "system",
+    tsa: deps.tsa,
   });
   return { completed: true, finalPdfSha256: done.final_pdf_sha256, evidencePackageId: sealed.id };
 }

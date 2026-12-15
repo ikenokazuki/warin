@@ -11,19 +11,32 @@ import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { initializeTenantAndOwner } from "../../contracts/workflow.ts";
 import { setupStage, setupTokenMatches } from "../../auth/setup-token.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
+import { accreditationLabel, classifyAccreditation, loadAccreditedTsaList } from "../../evidence/accredited-tsa.ts";
 import {
+  buildRfc3161TimeStampReq,
   buildSaltedCoreCommitment,
-  DigiCertTsaProvider,
-  loadDefaultTsaRootPem,
+  bundledTsaRootPems,
+  certificateFromDer,
+  certificateFromPem,
+  dnString,
+  timeStampTokenFromResponse,
+  verifyTimeStampToken,
   verifyTimestampResponseOffline,
   type CoreCommitmentInput,
 } from "../../evidence/tsa.ts";
+import {
+  getTsaSettings,
+  resolveActiveTsa,
+  tsaContextOf,
+  tsaSecretsPresence,
+} from "../../evidence/tsa-settings.ts";
 import {
   BITCOIN_CONSENT_TEXT,
   BITCOIN_CONSENT_VERSION,
   OTS_PROVIDER_ID,
 } from "../../evidence/bitcoin/anchor-store.ts";
 import { DEFAULT_BITCOIN_NETWORK } from "../../evidence/bitcoin/network.ts";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { HttpError, requireSession, SESSION_COOKIE_NAME } from "../middleware/security.ts";
@@ -40,12 +53,42 @@ const ResumeSchema = z.object({
   setupToken: z.string().max(256),
 });
 
-const TimestampSettingSchema = z.object({
+const isHttpUrlWithoutCredentials = (raw: string) => {
+  try {
+    const u = new URL(raw);
+    return (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+};
+
+const isCertificatePem = (pem: string) => {
+  try {
+    certificateFromPem(pem);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const TsaSettingSchema = z.object({
+  kind: z.enum(["accredited", "custom", "digicert"]),
+  accreditedServiceId: z.string().max(128).optional(),
+  displayName: z.string().trim().max(100).optional(),
+  endpoint: z
+    .string()
+    .max(2048)
+    .refine(isHttpUrlWithoutCredentials, "接続先は http または https の URL で入れてください（利用者名やパスワードは URL に含めず、秘密のファイルに置いてください）"),
+  authMethod: z.enum(["none", "basic", "client_cert"]),
+  trustedRootPem: z.string().max(65536).refine(isCertificatePem, "ルート証明書を PEM の証明書として読めません").optional(),
   enabled: z.boolean(),
   consented: z.boolean(),
-  consentVersion: z.string().min(1).max(32).optional(),
-  endpoint: z.string().url().optional(),
 });
+
+const TSA_CONSENT_VERSION = "tsa-v1";
+const TSA_NOTICE =
+  "選んだ TSA へは、PDF の本文ではなくハッシュだけを送ります。" +
+  "総務大臣の認定を受けた時刻認証業務によるタイムスタンプかどうかは、TSA の証明書の SHA-256 が認定の一覧と一致するかだけで判定します。";
 
 const BitcoinAnchorSettingSchema = z.object({
   enabled: z.boolean(),
@@ -93,10 +136,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
             .get(tenant.id)
         )
       : false;
-    const defaultProviderId = APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID;
-    const tsaRow = services.db
-      .query("SELECT enabled, endpoint, admin_consented_at FROM timestamp_provider_settings WHERE provider_id = ?1")
-      .get(defaultProviderId) as { enabled: number; endpoint: string; admin_consented_at: string | null } | null;
+    const tsa = getTsaSettings(services.db);
 
     return c.json({
       initialized: tenant !== null,
@@ -106,10 +146,11 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       expectedOrigin: services.config.expectedOrigin,
       rpId: services.config.rpId,
       tsa: {
-        providerId: defaultProviderId,
-        enabled: tsaRow?.enabled === 1 && tsaRow.admin_consented_at !== null,
-        endpoint: tsaRow?.endpoint ?? APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_ENDPOINT,
-        consentedAt: tsaRow?.admin_consented_at ?? null,
+        kind: tsa.kind,
+        displayName: tsa.displayName,
+        enabled: tsa.enabled && tsa.adminConsentedAt !== null,
+        endpoint: tsa.endpoint,
+        consentedAt: tsa.adminConsentedAt,
       },
     });
   });
@@ -127,6 +168,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
         rpId: services.config.rpId,
         expectedOrigin: services.config.expectedOrigin,
         rpName: services.config.rpName,
+        tsa: tsaContextOf(services),
       },
       {
         tenantName: body.tenantName,
@@ -222,49 +264,67 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     return c.json({ ok: true });
   });
 
+  // Receipts may predate a change of TSA: accept the bundled roots and the configured custom one.
+  const verifyRootPems = () => {
+    const custom = getTsaSettings(services.db).trustedRootPem;
+    return custom ? [...bundledTsaRootPems(), custom] : bundledTsaRootPems();
+  };
+  const accreditedListOf = () => services.tsa?.accreditedList ?? loadAccreditedTsaList(services.config.dataDir);
+
   r.get("/settings/timestamp", (c) => {
     requireSession(c, ["owner", "admin", "operator", "auditor"]);
-    const row = services.db
-      .query("SELECT * FROM timestamp_provider_settings WHERE provider_id = ?1")
-      .get(APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID);
+    const list = accreditedListOf();
     return c.json({
-      provider: row,
-      disclaimer:
-        "DigiCert TSA（http://timestamp.digicert.com）は国際的な一般 RFC 3161 時刻証明プロバイダであり、日本の総務大臣認定タイムスタンプではありません。有効化時はPDF本文ではなくsalt付きハッシュコミットメントのみを送信します。",
+      settings: getTsaSettings(services.db),
+      secrets: tsaSecretsPresence(services.config.tsaSecretsDir),
+      accreditedServices: list.services.map(({ id, name, provider }) => ({ id, name, provider })),
+      accreditedListDate: list.listDate,
+      notice: TSA_NOTICE,
     });
   });
 
   r.put("/settings/timestamp", async (c) => {
     const session = requireSession(c, ["owner", "admin"]);
     requireRecentReauth(session);
-    const body = TimestampSettingSchema.parse(await c.req.json());
+    const body = TsaSettingSchema.parse(await c.req.json());
 
+    if (body.kind === "custom" && !body.trustedRootPem) {
+      throw new HttpError(400, "TSA_ROOT_REQUIRED", "独自の TSA にはルート証明書（PEM）が必要です");
+    }
+    let displayName = "DigiCert";
+    if (body.kind === "accredited") {
+      const service = accreditedListOf().services.find((s) => s.id === body.accreditedServiceId);
+      if (!service) {
+        throw new HttpError(400, "TSA_SERVICE_UNKNOWN", "選んだサービスは認定の一覧にありません");
+      }
+      displayName = service.name;
+    } else if (body.kind === "custom") {
+      displayName = body.displayName || new URL(body.endpoint).host;
+    }
     if (body.enabled && !body.consented) {
-      throw new HttpError(
-        400,
-        "ADMIN_CONSENT_REQUIRED",
-        "外部TSA（DigiCert）への通信には管理者の明示同意が必要です"
-      );
+      throw new HttpError(400, "ADMIN_CONSENT_REQUIRED", "外部の TSA への通信には管理者の明示の同意が必要です");
     }
 
-    const providerId = APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_PROVIDER_ID;
     const nowIso = new Date().toISOString();
+    const serviceId = body.kind === "accredited" ? body.accreditedServiceId! : null;
     services.db
       .query(
-        `UPDATE timestamp_provider_settings
-         SET enabled = ?1,
-             endpoint = COALESCE(?2, endpoint),
-             admin_consented_at = CASE WHEN ?1 = 1 THEN ?3 ELSE NULL END,
-             consent_version = CASE WHEN ?1 = 1 THEN ?4 ELSE NULL END,
-             updated_at = ?3
-         WHERE provider_id = ?5`
+        `UPDATE tsa_settings
+         SET kind = ?1, accredited_service_id = ?2, display_name = ?3, endpoint = ?4, auth_method = ?5,
+             trusted_root_pem = ?6, enabled = ?7, admin_consented_at = ?8, consent_version = ?9, updated_at = ?10
+         WHERE id = 1`
       )
       .run(
+        body.kind,
+        serviceId,
+        displayName,
+        body.endpoint,
+        body.authMethod,
+        body.kind === "custom" ? body.trustedRootPem! : null,
         body.enabled ? 1 : 0,
-        body.endpoint ?? null,
-        nowIso,
-        body.consentVersion ?? "v1",
-        providerId
+        body.consented ? nowIso : null,
+        body.consented ? TSA_CONSENT_VERSION : null,
+        nowIso
       );
 
     appendAuditEvent(services.db, {
@@ -274,11 +334,62 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       authMethod: session.authMethod,
       eventType: "TSA_CONSENT_UPDATED",
       objectType: "timestamp_provider",
-      objectId: providerId,
-      metadata: { enabled: body.enabled, consented: body.consented },
+      objectId: "tsa",
+      metadata: {
+        kind: body.kind,
+        serviceId,
+        endpointHost: new URL(body.endpoint).host,
+        authMethod: body.authMethod,
+        enabled: body.enabled,
+      },
     });
 
-    return c.json({ ok: true, enabled: body.enabled });
+    return c.json({ ok: true, settings: getTsaSettings(services.db) });
+  });
+
+  r.post("/settings/timestamp/test", async (c) => {
+    requireSession(c, ["owner", "admin"]);
+    const active = resolveActiveTsa(services.db, tsaContextOf(services));
+    if (!active) {
+      throw new HttpError(409, "TSA_NOT_ENABLED", "TSA が有効になっていません。設定を保存して有効にしてから試してください。");
+    }
+    const imprint = new Uint8Array(createHash("sha256").update(randomBytes(32)).digest());
+    const { tsqDer, nonceHex } = buildRfc3161TimeStampReq(imprint);
+    let tokenDer: Uint8Array;
+    try {
+      tokenDer = timeStampTokenFromResponse(await active.provider.submit(tsqDer));
+    } catch (err) {
+      return c.json({
+        status: "failed",
+        reason: err instanceof Error ? err.message : "TSA_SUBMIT_FAILED",
+        genTime: null,
+        signerSubject: null,
+        signerNotAfter: null,
+        label: null,
+        listMaybeStale: false,
+        revocationHosts: [],
+      });
+    }
+    const v = await verifyTimeStampToken({
+      tokenDer,
+      expectedMessageImprint: imprint,
+      expectedNonceHex: nonceHex,
+      trustedRootPems: active.trustedRootPems,
+    });
+    const valid = v.status === "valid" && v.signerCertificateDer !== undefined && v.genTimeIso !== undefined;
+    const accreditation = valid
+      ? classifyAccreditation(active.accreditedList, v.signerCertificateDer!, new Date(v.genTimeIso!))
+      : null;
+    return c.json({
+      status: v.status,
+      ...(v.status !== "valid" ? { reason: v.reason } : {}),
+      genTime: v.genTimeIso ?? null,
+      signerSubject: v.signerCertificateDer ? dnString(certificateFromDer(v.signerCertificateDer).subject) : null,
+      signerNotAfter: v.signerNotAfterIso ?? null,
+      label: accreditationLabel(accreditation),
+      listMaybeStale: valid && active.settings.kind === "accredited" && accreditation === null,
+      revocationHosts: [],
+    });
   });
 
   r.get("/settings/bitcoin-anchor", (c) => {
@@ -361,16 +472,14 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
     if (!receipt) throw new HttpError(404, "RECEIPT_NOT_FOUND", "Timestamp receipt not found");
 
-    const provider = services.tsaProvider ?? new DigiCertTsaProvider();
-    const trustedRootPem = services.tsaTrustedRootPem ?? loadDefaultTsaRootPem();
-    const targetEndpoint = receipt.provider_endpoint.includes("freetsa.org")
-      ? APP_PROTOCOL_CONSTANTS.DEFAULT_TSA_ENDPOINT
-      : receipt.provider_endpoint;
+    const active = resolveActiveTsa(services.db, tsaContextOf(services));
+    if (!active) {
+      throw new HttpError(409, "TSA_NOT_ENABLED", "TSA が有効になっていません。");
+    }
+    const { provider, trustedRootPems } = active;
+    const targetEndpoint = active.settings.endpoint;
     try {
-      const tsrDer = await provider.submit(
-        new Uint8Array(receipt.request_blob),
-        targetEndpoint
-      );
+      const tsrDer = await provider.submit(new Uint8Array(receipt.request_blob));
       const nowIso = new Date().toISOString();
       if (receipt.commitment_preimage_blob && receipt.commitment_preimage_blob.length > 0) {
         const verified = await verifyTimestampResponseOffline({
@@ -378,7 +487,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
           commitmentPreimage: new Uint8Array(receipt.commitment_preimage_blob),
           expectedMessageImprint: new Uint8Array(Buffer.from(receipt.message_imprint, "hex")),
           expectedNonceHex: receipt.nonce,
-          trustedRootPem,
+          trustedRootPems,
         });
         if (verified.status === "valid") {
           services.db
@@ -511,7 +620,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       commitmentPreimage,
       expectedMessageImprint: new Uint8Array(Buffer.from(receipt.message_imprint, "hex")),
       expectedNonceHex: receipt.nonce,
-      trustedRootPem: services.tsaTrustedRootPem ?? loadDefaultTsaRootPem(),
+      trustedRootPems: services.tsa?.trustedRootPems ?? verifyRootPems(),
     });
     return c.json(res);
   });

@@ -17,7 +17,7 @@ import type { EvidenceManifest } from "./package.ts";
 import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
 import {
   buildSaltedCoreCommitment,
-  loadDefaultTsaRootPem,
+  bundledTsaRootPems,
   verifyTimestampResponseOffline,
   type CoreCommitmentInput,
 } from "./tsa.ts";
@@ -227,7 +227,7 @@ export async function verifyEvidencePackageOffline(
       commitmentPreimage: commitment.preimageBytes,
       expectedMessageImprint: new Uint8Array(Buffer.from(meta.messageImprint, "hex")),
       expectedNonceHex: meta.nonce,
-      trustedRootPem: trustBundle.trustedTsaRootPem ?? loadDefaultTsaRootPem(),
+      trustedRootPems: trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : bundledTsaRootPems(),
     });
     tsaTimestamp = {
       status: tsaVerify.status,

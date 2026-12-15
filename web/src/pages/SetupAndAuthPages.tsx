@@ -47,7 +47,13 @@ export function SetupPage() {
       if (enableTsa && tsaConsent) {
         await apiFetch("/settings/timestamp", {
           method: "PUT",
-          body: JSON.stringify({ enabled: true, consented: true, consentVersion: "v1" }),
+          body: JSON.stringify({
+            kind: "digicert",
+            endpoint: "http://timestamp.digicert.com",
+            authMethod: "none",
+            enabled: true,
+            consented: true,
+          }),
         });
       }
       setStep("passkey");
@@ -150,10 +156,10 @@ export function SetupPage() {
                   checked={enableTsa}
                   onChange={(e) => setEnableTsa(e.target.checked)}
                 />
-                DigiCert Timestamp Authority (http://timestamp.digicert.com) を補助的RFC 3161時刻証明として有効化する
+                DigiCert を有効にする（認定でない TSA）
               </label>
               <p style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                PDF本文や個人情報は送信せず、salt付きコミットメントハッシュのみを送信します。国際的なRFC 3161 TSAであり、日本の総務大臣認定タイムスタンプではありません。
+                送り先は DigiCert の TSA（http://timestamp.digicert.com）と、その証明書が示す失効の情報のサーバーです。PDF の本文や個人情報は送らず、ハッシュだけを送ります。認定 TSA や独自の TSA は、初期設定のあとに管理画面で設定できます。
               </p>
               {enableTsa && (
                 <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -164,7 +170,7 @@ export function SetupPage() {
                     onChange={(e) => setTsaConsent(e.target.checked)}
                     required
                   />
-                  外部送信先・送信内容・非認定であることに同意する
+                  送り先・送る内容・認定でない TSA であることに同意する
                 </label>
               )}
             </div>

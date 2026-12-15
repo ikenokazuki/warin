@@ -7,7 +7,8 @@ export interface TestTsa {
   rootPem: string;
   rootDer: Uint8Array;
   signerCertDer: Uint8Array;
-  provider: TimestampProvider;
+  /** calls counts every submit; failNext(n) makes the next n submits throw TSA_HTTP_503. */
+  provider: TimestampProvider & { calls: number; failNext(n: number): void };
 }
 
 const webcrypto = globalThis.crypto;
@@ -93,9 +94,19 @@ export async function createTestTsa(opts: { notAfter?: Date; subjectCn?: string 
   await tsaCert.subjectPublicKeyInfo.importKey(tsaKeys.publicKey);
   await tsaCert.sign(caKeys.privateKey, "SHA-256");
 
-  const provider: TimestampProvider = {
-    providerId: "digicert",
+  let failing = 0;
+  const provider: TestTsa["provider"] = {
+    providerId: "test-tsa",
+    calls: 0,
+    failNext(n: number) {
+      failing = n;
+    },
     async submit(tsqDer: Uint8Array): Promise<Uint8Array> {
+      provider.calls++;
+      if (failing > 0) {
+        failing--;
+        throw new Error("TSA_HTTP_503");
+      }
       const reqAsn1 = asn1js.fromBER(tsqDer.slice().buffer);
       const tsReq = new pkijs.TimeStampReq({ schema: reqAsn1.result });
 
@@ -162,4 +173,27 @@ export async function createTestTsa(opts: { notAfter?: Date; subjectCn?: string 
     signerCertDer: new Uint8Array(tsaCert.toSchema().toBER(false)),
     provider,
   };
+}
+
+/** Serves the test TSA over HTTP on 127.0.0.1 (random port), optionally behind Basic auth, a redirect or an oversized reply. */
+export function serveTestTsa(
+  tsa: TestTsa,
+  opts: { basicAuth?: { user: string; password: string }; redirectTo?: string; oversizeBytes?: number } = {}
+): { url: string; stop(): void } {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (opts.basicAuth) {
+        const expected = `Basic ${Buffer.from(`${opts.basicAuth.user}:${opts.basicAuth.password}`).toString("base64")}`;
+        if (req.headers.get("authorization") !== expected) return new Response("unauthorized", { status: 401 });
+      }
+      if (opts.redirectTo) return Response.redirect(opts.redirectTo, 302);
+      if (opts.oversizeBytes !== undefined) return new Response(new Uint8Array(opts.oversizeBytes));
+      if (req.headers.get("content-type") !== "application/timestamp-query") return new Response("bad type", { status: 415 });
+      const tsr = await tsa.provider.submit(new Uint8Array(await req.arrayBuffer()));
+      return new Response(tsr.slice().buffer, { headers: { "Content-Type": "application/timestamp-reply" } });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}/tsa`, stop: () => server.stop(true) };
 }

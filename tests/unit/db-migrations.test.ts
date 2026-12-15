@@ -1,14 +1,20 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { applyMigrations } from "../../src/db/database.ts";
+
+const MIGRATIONS_DIR = join(import.meta.dir, "../../src/db/migrations");
 
 describe("database schema", () => {
   test("fresh database applies the initial schema, the Bitcoin anchor table and drops the TOTP tables", () => {
     const db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    expect(applyMigrations(db)).toEqual(["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql"]);
+    const all = ["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql", "005_tsa_settings.sql"];
+    expect(applyMigrations(db)).toEqual(all);
     const applied = db.query("SELECT version FROM schema_migrations").all() as Array<{ version: string }>;
-    expect(applied.map((r) => r.version)).toEqual(["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql"]);
+    expect(applied.map((r) => r.version)).toEqual(all);
     const totpTables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'totp%'").all();
     expect(totpTables).toEqual([]);
 
@@ -25,6 +31,56 @@ describe("database schema", () => {
        VALUES ('c1', 'ch', 'h', 'enroll_pq', 'localhost', 'http://localhost', '2099-01-01', '2026-01-01')`
     ).run();
     expect(applyMigrations(db)).toEqual([]);
+  });
+
+  test("005 seeds one disabled DigiCert TSA row and keeps receipts made before it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jp-migrations-"));
+    try {
+      for (const f of ["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql"]) {
+        copyFileSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      }
+      const db = new Database(":memory:");
+      db.exec("PRAGMA foreign_keys = ON;");
+      applyMigrations(db, dir);
+      const now = "2026-12-15T00:00:00.000Z";
+      db.query("INSERT INTO tenants (id, name, created_at) VALUES ('t1', 'Org', ?1)").run(now);
+      db.query(
+        "INSERT INTO users (id, tenant_id, display_name, role, status, created_at, updated_at) VALUES ('u1', 't1', 'Owner', 'owner', 'active', ?1, ?1)"
+      ).run(now);
+      db.query(
+        "INSERT INTO contracts (id, tenant_id, title, counterparty_name, transaction_date, status, current_version, created_by_user_id, created_at, updated_at) VALUES ('c1', 't1', 'NDA', 'Corp', '2026-12-12', 'SIGNED', 1, 'u1', ?1, ?1)"
+      ).run(now);
+      db.query(
+        `INSERT INTO timestamp_receipts (id, contract_id, provider_id, provider_endpoint, commitment_version, commitment_salt,
+           message_imprint_algorithm, message_imprint, request_blob, status, validation_result, created_at, updated_at)
+         VALUES ('r1', 'c1', 'digicert', 'http://timestamp.digicert.com', 2, x'00', 'SHA-256', 'ab', x'01', 'failed', 'indeterminate', ?1, ?1)`
+      ).run(now);
+
+      expect(applyMigrations(db)).toEqual(["005_tsa_settings.sql"]);
+      expect(db.query("SELECT * FROM tsa_settings").all()).toEqual([
+        {
+          id: 1,
+          kind: "digicert",
+          accredited_service_id: null,
+          display_name: "DigiCert",
+          endpoint: "http://timestamp.digicert.com",
+          auth_method: "none",
+          trusted_root_pem: null,
+          enabled: 0,
+          admin_consented_at: null,
+          consent_version: null,
+          updated_at: expect.any(String),
+        },
+      ]);
+      expect(db.query("SELECT id, provider_id, tsa_kind, accredited_service_name FROM timestamp_receipts").all()).toEqual([
+        { id: "r1", provider_id: "digicert", tsa_kind: null, accredited_service_name: null },
+      ]);
+      expect(db.query("SELECT provider_id FROM timestamp_provider_settings").all()).toEqual([{ provider_id: "opentimestamps" }]);
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(() => db.query("INSERT INTO tsa_settings (id, kind, display_name, endpoint, auth_method, updated_at) VALUES (2, 'digicert', 'x', 'x', 'none', 'x')").run()).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("legacy database is refused", () => {

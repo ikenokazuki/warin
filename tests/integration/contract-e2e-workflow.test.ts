@@ -68,6 +68,7 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
         rpId,
         expectedOrigin,
         rpName: "Example Contract Infra",
+        tsa: { dataDir: dir, secretsDir: join(dir, "secrets") },
       };
 
       // 1. Initialize tenant & owner + register Owner passkey
