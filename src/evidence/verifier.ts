@@ -171,17 +171,7 @@ const NOT_PROVIDED = "not provided";
 /**
  * Fully independent, DB-free and network-free verifier for exported Evidence Packages.
  */
-export async function verifyEvidencePackageOffline(...args: Parameters<typeof verifyPackage>): Promise<EvidenceVerificationReport> {
-  try {
-    return await verifyPackage(...args);
-  } catch (err) {
-    // A file or manifest not in the shape Warin writes (a JSONL line that is no object, a manifest without a map the
-    // checks read) is not a package Warin sealed: invalid, as an unreadable archive is, never a server or CLI error.
-    return buildFatalReport(new Date().toISOString(), `PACKAGE_MALFORMED: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
-async function verifyPackage(
+export async function verifyEvidencePackageOffline(
   input: { zipBytes: Uint8Array } | { dirPath: string },
   trustBundle: VerifierTrustBundle = {},
   bitcoin: BitcoinVerifyInput = {},
@@ -230,6 +220,14 @@ async function verifyPackage(
       `INVALID_MANIFEST_CBOR: ${err instanceof Error ? err.message : "decode error"}`
     );
   }
+  // The maps the checks read without a guard. Any other error while checking is the verifier's own, not a verdict.
+  const badMaps = [
+    ...(["final_pdf", "frozen_pdf", "completion_certificate", "audit_chain", "tsa"] as const).filter((k) => !isPlainObject(manifest[k])),
+    ...(Array.isArray(manifest.signers) && manifest.signers.every(isPlainObject) ? [] : ["signers"]),
+  ];
+  if (badMaps.length > 0) {
+    return buildFatalReport(verifiedAt, `PACKAGE_MALFORMED: the manifest has no ${badMaps.join(", ")} in the shape Warin writes`);
+  }
 
   const packageStructure: VerificationItemResult = {
     status: "valid",
@@ -276,28 +274,27 @@ async function verifyPackage(
 
   // 6. Audit Chain verification
   const auditRaw = Buffer.from(files["audit-events.jsonl"]!).toString("utf8").trim();
-  const parsedAuditEvents: Array<StoredAuditEvent | RedactedAuditRange> = auditRaw
-    ? auditRaw.split("\n").map((line) => {
-        const obj = JSON.parse(line) as (Omit<StoredAuditEvent, "event_cbor"> & {
-          event_cbor_b64: string;
-        }) | RedactedAuditRange;
-        if ("redacted_range" in obj) return obj;
-        return {
-          ...obj,
-          event_cbor: new Uint8Array(Buffer.from(obj.event_cbor_b64, "base64")),
-        };
-      })
-    : [];
+  const auditLines = auditRaw ? auditRaw.split("\n").map(parseAuditLine) : [];
+  const badLine = auditLines.indexOf(null);
+  if (badLine >= 0) {
+    return buildFatalReport(verifiedAt, `PACKAGE_MALFORMED: line ${badLine + 1} of audit-events.jsonl is not a record or a range`);
+  }
+  const parsedAuditEvents = auditLines as Array<StoredAuditEvent | RedactedAuditRange>;
   const auditRes = verifyAuditChainWithRedactions(parsedAuditEvents);
   // The sequence at the end of each line, by its hash: a point the package names in the chain must be one of them.
   const lineEnds = new Map(
     parsedAuditEvents.map((l): [string, number] => ("redacted_range" in l ? [l.last_event_hash, l.last_sequence] : [l.event_hash, l.sequence]))
   );
   // The certificate names the chain as it was when issued: record eventCount, whose hash must end a line.
-  const certificatePoint = (
-    JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as { auditChain: { rootHash: string; eventCount: number } }
-  ).auditChain;
-  const certificatePointOk = lineEnds.get(certificatePoint.rootHash) === certificatePoint.eventCount;
+  let certificatePoint: { rootHash?: unknown; eventCount?: unknown } | null | undefined;
+  try {
+    certificatePoint = (JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as { auditChain?: typeof certificatePoint } | null)
+      ?.auditChain;
+  } catch {
+    certificatePoint = undefined; // not JSON: no point to find
+  }
+  const certificatePointOk =
+    typeof certificatePoint?.eventCount === "number" && lineEnds.get(certificatePoint.rootHash as string) === certificatePoint.eventCount;
   const auditMatchesManifest =
     auditRes.valid &&
     certificatePointOk &&
@@ -523,6 +520,22 @@ async function verifyPackage(
     },
     unverifiedItems,
   };
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** One line of audit-events.jsonl; null when it is not a JSON object with the fields the chain check reads as strings. */
+function parseAuditLine(line: string): StoredAuditEvent | RedactedAuditRange | null {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(obj)) return null;
+  if ("redacted_range" in obj) return obj as unknown as RedactedAuditRange;
+  if (![obj["event_cbor_b64"], obj["previous_hash"], obj["event_hash"]].every((v) => typeof v === "string")) return null;
+  return { ...(obj as unknown as StoredAuditEvent), event_cbor: new Uint8Array(Buffer.from(obj["event_cbor_b64"] as string, "base64")) };
 }
 
 type ClaimFields = Partial<Record<"service_id" | "service_name" | "list_date", unknown>>;

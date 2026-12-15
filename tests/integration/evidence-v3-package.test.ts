@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
+import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import { contractAuditEventIds } from "../../src/evidence/contract-audit-scope.ts";
@@ -383,6 +383,16 @@ describe("Evidence package v3", () => {
       expect(report.checks.auditChain.status).toBe("invalid");
       expect(report.checks.auditChain.detail).toStartWith("CERTIFICATE_CHAIN_POINT_NOT_A_LINE_END");
       expect(report.overallStatus).toBe("invalid");
+
+      // A certificate that names no point, with the manifest's hash made to match it, names no line's end either.
+      const certJson = JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as Record<string, unknown>;
+      const noPoint = Buffer.from(JSON.stringify({ ...certJson, auditChain: {} }));
+      const m = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
+      m.completion_certificate.json_sha256 = sha256Hex(noPoint);
+      const forged = zipSync({ ...files, "completion-certificate.json": noPoint, "evidence.cbor": encodeCanonicalCbor(m) });
+      const noPointReport = await verifyEvidencePackageOffline({ zipBytes: forged }, {});
+      expect(noPointReport.checks.completionCertificate.status).toBe("valid");
+      expect(noPointReport.checks.auditChain.detail).toStartWith("CERTIFICATE_CHAIN_POINT_NOT_A_LINE_END");
     } finally {
       env.close();
     }
