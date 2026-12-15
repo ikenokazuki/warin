@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { zipSync } from "fflate";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
-import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
+import { decodeStrictCbor, encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
 import { enqueueBitcoinAnchor } from "./bitcoin/anchor-store.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
@@ -9,6 +9,7 @@ import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import { appendAuditEvent, verifyAuditChain, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
 import { contractAuditEventIds } from "./contract-audit-scope.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
+import { getPdfTimestamp } from "./long-term.ts";
 import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "./tsa.ts";
 import { resolveActiveTsa, type TsaContext, type TsaKind } from "./tsa-settings.ts";
 
@@ -48,6 +49,13 @@ export interface EvidenceManifest {
     size_bytes: number;
     sha256: string;
     sha384: string;
+    doc_timestamp_status: "attached" | "failed" | "not_requested";
+    doc_timestamp_failure_code: string | null;
+    doc_timestamp: {
+      gen_time: string;
+      accredited: { service_id: string; service_name: string; list_date: string } | null;
+      revocation_status: "included" | "missing";
+    } | null;
   };
   frozen_pdf: {
     size_bytes: number;
@@ -364,6 +372,18 @@ export async function sealEvidencePackage(
     frozenDoc.encryption_key_version
   );
 
+  // The document timestamp of the final PDF as completed (version 0), or the failure recorded at completion.
+  const docTimestamp = getPdfTimestamp(db, opts.contractId, contract.current_version, 0);
+  const docTimestampFailure = docTimestamp
+    ? null
+    : (db
+        .query(
+          `SELECT event_cbor FROM audit_events
+           WHERE tenant_id = ?1 AND event_type = 'TSA_DOC_TIMESTAMP_FAILED' AND object_type = 'contract' AND object_id = ?2 AND document_version = ?3
+           ORDER BY sequence DESC LIMIT 1`
+        )
+        .get(contract.tenant_id, opts.contractId, contract.current_version) as { event_cbor: Uint8Array } | null);
+
   // Fail before any TSA request or certificate if a signer's passkey consent cannot be exported.
   const signerIdsInOrder = (
     db
@@ -466,6 +486,23 @@ export async function sealEvidencePackage(
       size_bytes: finalPdfBytes.length,
       sha256: sha256Hex(finalPdfBytes),
       sha384: sha384Hex(finalPdfBytes),
+      doc_timestamp_status: docTimestamp ? "attached" : docTimestampFailure ? "failed" : "not_requested",
+      doc_timestamp_failure_code: docTimestampFailure
+        ? decodeStrictCbor<{ metadata: { failureCode: string } }>(docTimestampFailure.event_cbor).metadata.failureCode
+        : null,
+      doc_timestamp: docTimestamp
+        ? {
+            gen_time: docTimestamp.gen_time,
+            accredited: docTimestamp.accredited_service_id
+              ? {
+                  service_id: docTimestamp.accredited_service_id,
+                  service_name: docTimestamp.accredited_service_name ?? "",
+                  list_date: docTimestamp.accredited_list_date ?? "",
+                }
+              : null,
+            revocation_status: docTimestamp.revocation_status,
+          }
+        : null,
     },
     frozen_pdf: {
       size_bytes: frozenPdfBytes.length,

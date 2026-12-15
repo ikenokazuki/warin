@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
+import { formatJapanTime } from "../../../src/contracts/messages.ts";
 import { BitcoinAnchorCard, type BitcoinAnchorSummaryView } from "../components/BitcoinAnchorCard.tsx";
 import { PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
@@ -887,6 +888,7 @@ export function ContractDetailPage() {
         tsa_display_name: string | null;
         accredited_service_name: string | null;
       }>;
+      docTimestamp?: { genTime: string; label: string; revocationStatus: "included" | "missing" } | null;
       bitcoinAnchor?: BitcoinAnchorSummaryView | null;
     };
     stages: {
@@ -913,7 +915,7 @@ export function ContractDetailPage() {
   const [retryingTsaId, setRetryingTsaId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState(false);
   const [err, setErr] = useState("");
-  const { contract, signers, certificates, evidence, timestamps, bitcoinAnchor } = data.detail;
+  const { contract, signers, certificates, evidence, timestamps, docTimestamp, bitcoinAnchor } = data.detail;
 
   // Fetched ahead of the click so the copy button writes inside the user gesture.
   useEffect(() => {
@@ -1169,6 +1171,12 @@ export function ContractDetailPage() {
       {(timestamps?.length ?? 0) > 0 && (
         <div className="card">
           <h3>第三者タイムスタンプ (TSA) 記録</h3>
+          {docTimestamp && (
+            <p>
+              完成 PDF の文書タイムスタンプ: {formatJapanTime(docTimestamp.genTime)}・{docTimestamp.label}・
+              {docTimestamp.revocationStatus === "missing" ? "失効の情報なし" : "失効の情報を含めた"}
+            </p>
+          )}
           <table>
             <thead>
               <tr>

@@ -5,7 +5,10 @@ import type { ApiServices } from "../api/types.ts";
 
 type Deps = Pick<ApiServices, "db" | "blobStore">;
 
-/** The final PDF of a completed contract (version 0 = the one sealed at completion; re-stamped versions come later). */
+/**
+ * The latest final PDF of a completed contract's document version: the highest final_pdf_versions row
+ * (versionNo n >= 1, renewed with a further document timestamp), else version 0 (contract_documents.final_*).
+ */
 export function latestFinalPdf(
   deps: Deps,
   contractId: string,
@@ -28,6 +31,21 @@ export function latestFinalPdf(
     final_wrapped_dek_json: string | null;
   } | null;
   if (!doc?.final_pdf_sha256 || !doc.final_storage_key || !doc.final_wrapped_dek_json) return null;
+  const later = deps.db
+    .query(
+      `SELECT version_no, sha256, storage_key, wrapped_dek_json FROM final_pdf_versions
+       WHERE contract_id = ?1 AND document_version = ?2 ORDER BY version_no DESC LIMIT 1`
+    )
+    .get(contractId, version) as { version_no: number; sha256: string; storage_key: string; wrapped_dek_json: string } | null;
+  if (later) {
+    const bytes = deps.blobStore.getBlob(
+      later.storage_key,
+      later.wrapped_dek_json,
+      { tenantId: contract.tenant_id, objectId: `${contractId}#final-v${later.version_no}`, version, contentType: "application/pdf" },
+      later.sha256
+    );
+    return { bytes, sha256: later.sha256, versionNo: later.version_no, filename: doc.original_filename };
+  }
   const bytes = deps.blobStore.getBlob(
     doc.final_storage_key,
     doc.final_wrapped_dek_json,

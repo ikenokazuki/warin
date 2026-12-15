@@ -432,19 +432,29 @@ export function isTimestampProviderConsentedAndEnabled(db: Database, providerId:
   return { enabled: row?.enabled === 1 && row.admin_consented_at !== null };
 }
 
-/** What the receipt records about the TSA at seal time: its kind, name, signer expiry and the accredited-list judgement (by certificate hash only). */
+/** What is recorded about the TSA of a verified token: its kind, name, signer expiry and the accredited-list judgement (by certificate hash only). */
+export function tsaSealFacts(active: ActiveTsa, verified: TimestampTokenVerifyResult) {
+  return {
+    kind: active.settings.kind,
+    displayName: active.settings.displayName,
+    certNotAfter: verified.signerNotAfterIso ?? null,
+    accredited:
+      verified.signerCertificateDer && verified.genTimeIso
+        ? classifyAccreditation(active.accreditedList, verified.signerCertificateDer, new Date(verified.genTimeIso))
+        : null,
+  };
+}
+
+/** tsaSealFacts as the receipt's columns. */
 export function tsaSealColumns(active: ActiveTsa, verified: TimestampTokenVerifyResult): Array<string | null> {
-  const accredited =
-    verified.signerCertificateDer && verified.genTimeIso
-      ? classifyAccreditation(active.accreditedList, verified.signerCertificateDer, new Date(verified.genTimeIso))
-      : null;
+  const f = tsaSealFacts(active, verified);
   return [
-    active.settings.kind,
-    active.settings.displayName,
-    verified.signerNotAfterIso ?? null,
-    accredited?.serviceId ?? null,
-    accredited?.serviceName ?? null,
-    accredited?.listDate ?? null,
+    f.kind,
+    f.displayName,
+    f.certNotAfter,
+    f.accredited?.serviceId ?? null,
+    f.accredited?.serviceName ?? null,
+    f.accredited?.listDate ?? null,
   ];
 }
 

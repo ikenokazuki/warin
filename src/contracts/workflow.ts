@@ -27,8 +27,10 @@ import {
   verifyMlDsa65,
 } from "../crypto/pqc/mldsa.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
+import { savePdfTimestamp, stampPdf, type PdfTimestampRecord } from "../evidence/long-term.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
-import type { TsaContext } from "../evidence/tsa-settings.ts";
+import { createGuardedFetcher } from "../evidence/revocation.ts";
+import { resolveActiveTsa, type TsaContext } from "../evidence/tsa-settings.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import { stampPngSize } from "../pdf/incremental.ts";
 import { freezeContractPdf, type StampFieldRecord } from "../pdf/render.ts";
@@ -1505,7 +1507,20 @@ async function finalizeOnce(deps: WorkflowDeps, contractId: string): Promise<Fin
       );
       return { signerId: s.id, sequence: s.sequence, stampFields: fields };
     });
-    const finalPdf = await renderFinalPdf(frozenPdf, renderInput);
+    let finalPdf = await renderFinalPdf(frozenPdf, renderInput);
+    // A document timestamp when a TSA is active; if it fails, completion goes on with the PDF as rendered.
+    let docTimestamp: PdfTimestampRecord | null = null;
+    let docTimestampFailure: string | null = null;
+    const activeTsa = resolveActiveTsa(deps.db, deps.tsa);
+    if (activeTsa) {
+      try {
+        const stamped = await stampPdf(activeTsa, finalPdf, deps.tsa.overrides?.revocation ?? createGuardedFetcher());
+        finalPdf = stamped.pdf;
+        docTimestamp = stamped.record;
+      } catch (err) {
+        docTimestampFailure = err instanceof Error ? err.message : "TSA_DOC_TIMESTAMP_FAILED";
+      }
+    }
     const finalBlob = deps.blobStore.putBlob(finalPdf, {
       tenantId: contract.tenant_id,
       objectId: contractId,
@@ -1535,6 +1550,24 @@ async function finalizeOnce(deps: WorkflowDeps, contractId: string): Promise<Fin
         deps.db
           .query("UPDATE contracts SET status = 'SIGNED', completed_at = ?1, updated_at = ?1 WHERE id = ?2")
           .run(nowIso, contractId);
+        if (docTimestamp) {
+          savePdfTimestamp(deps.db, { contractId, documentVersion: contract.current_version, versionNo: 0, record: docTimestamp });
+        }
+        if (docTimestamp || docTimestampFailure) {
+          appendAuditEvent(deps.db, {
+            tenantId: contract.tenant_id,
+            actorId: contract.created_by_user_id,
+            actorRole: "system",
+            eventType: docTimestamp ? "TSA_DOC_TIMESTAMP_ATTACHED" : "TSA_DOC_TIMESTAMP_FAILED",
+            objectType: "contract",
+            objectId: contractId,
+            documentVersion: contract.current_version,
+            documentSha256: finalBlob.sha256,
+            metadata: docTimestamp
+              ? { genTime: docTimestamp.genTime, accredited: docTimestamp.accredited, revocationStatus: docTimestamp.revocationStatus }
+              : { failureCode: docTimestampFailure },
+          });
+        }
         appendAuditEvent(deps.db, {
           tenantId: contract.tenant_id,
           actorId: contract.created_by_user_id,
