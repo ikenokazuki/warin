@@ -45,30 +45,66 @@ function liveHeap(): number {
   return heapStats().heapSize;
 }
 
+/** Rows of an iterate() between two samples. */
+const SAMPLE_EVERY_ROWS = 5_000;
+
 /**
  * Signs the contract; the last consent seals it. Returns how far the live heap rose above its level before
- * that consent, sampled each time the code touches the audit log.
+ * that consent. It is sampled whenever the code reads the audit log through db.query or db.prepare: when the
+ * statement is made, after all/get/values return (their result is still held), and every SAMPLE_EVERY_ROWS
+ * rows of iterate (rows a reader collects are still held).
  */
 async function sealAndMeasureHeap(env: TestEnv, fc: FrozenContract): Promise<number> {
   const auths = [];
   for (const s of fc.signers) auths.push(await registerSignerPasskey(env, s.inviteToken));
   for (const [i, s] of fc.signers.slice(0, -1).entries()) await confirmIntentWithPasskey(env, s.inviteToken, auths[i]!);
-  const query = env.db.query.bind(env.db);
+  const { query, prepare } = env.db;
   const base = liveHeap();
   let peak = base;
   let samples = 0;
-  env.db.query = ((sql: string) => {
-    if (sql.includes("audit_events")) {
-      samples += 1;
-      peak = Math.max(peak, liveHeap());
-    }
-    return query(sql);
-  }) as typeof env.db.query;
+  const sample = () => {
+    samples += 1;
+    peak = Math.max(peak, liveHeap());
+  };
+  const watched = <T extends object>(st: T): T =>
+    new Proxy(st, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target) as unknown;
+        if (typeof value !== "function") return value;
+        if (key === "all" || key === "get" || key === "values") {
+          return (...args: unknown[]) => {
+            const result = value.apply(target, args) as unknown;
+            sample();
+            return result;
+          };
+        }
+        if (key === "iterate") {
+          return function* (...args: unknown[]) {
+            let n = 0;
+            for (const row of value.apply(target, args) as Iterable<unknown>) {
+              if (++n % SAMPLE_EVERY_ROWS === 0) sample();
+              yield row;
+            }
+          };
+        }
+        return value.bind(target);
+      },
+    });
+  const watch = <F extends (sql: string, ...rest: never[]) => object>(make: F): F =>
+    ((sql: string, ...rest: never[]) => {
+      const st = make.call(env.db, sql, ...rest);
+      if (!sql.includes("audit_events")) return st;
+      sample();
+      return watched(st);
+    }) as F;
+  env.db.query = watch(query);
+  env.db.prepare = watch(prepare);
   try {
     const last = fc.signers.at(-1)!;
     await confirmIntentWithPasskey(env, last.inviteToken, auths.at(-1)!);
   } finally {
     env.db.query = query;
+    env.db.prepare = prepare;
   }
   expect(samples).toBeGreaterThan(0);
   return peak - base;
