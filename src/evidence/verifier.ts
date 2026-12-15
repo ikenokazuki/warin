@@ -240,22 +240,36 @@ export async function verifyEvidencePackageOffline(
       expectedNonceHex: meta.nonce,
       trustedRootPems: [...bundledTsaRootPems(), ...(trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : [])],
     });
-    const sealed = manifest.tsa.accredited;
-    const accreditedAtSeal: AccreditationResult | null = sealed
-      ? { serviceId: sealed.service_id, serviceName: sealed.service_name, listDate: sealed.list_date }
-      : null;
-    const judgeNow = trustBundle.accreditedList !== undefined && tsaVerify.signerCertificateDer && tsaVerify.genTimeIso;
-    const accreditedNow = judgeNow
-      ? classifyAccreditation(trustBundle.accreditedList!, tsaVerify.signerCertificateDer!, new Date(tsaVerify.genTimeIso!))
-      : null;
-    tsaTimestamp = {
-      status: tsaVerify.status,
-      detail: tsaVerify.reason,
-      ...(tsaVerify.genTimeIso ? { genTime: tsaVerify.genTimeIso } : {}),
-      accreditedAtSeal,
-      ...(judgeNow ? { accreditedNow } : {}),
-      accreditationMismatch: judgeNow ? (accreditedNow?.serviceId ?? null) !== (accreditedAtSeal?.serviceId ?? null) : false,
-    };
+    if (tsaVerify.status !== "valid") {
+      // An unverified token never carries an accreditation claim.
+      tsaTimestamp = { status: tsaVerify.status, detail: tsaVerify.reason };
+    } else {
+      const claim = manifest.tsa.accredited as Partial<Record<"service_id" | "service_name" | "list_date", unknown>> | null | undefined;
+      const wellFormed =
+        !!claim && [claim.service_id, claim.service_name, claim.list_date].every((v) => typeof v === "string" && v !== "");
+      // A claim that is present but malformed is reported as a mismatch and never shown.
+      const malformed = !!claim && !wellFormed;
+      const accreditedAtSeal: AccreditationResult | null = wellFormed
+        ? { serviceId: claim.service_id as string, serviceName: claim.service_name as string, listDate: claim.list_date as string }
+        : null;
+      const judgeNow = trustBundle.accreditedList !== undefined && !!tsaVerify.signerCertificateDer && !!tsaVerify.genTimeIso;
+      const accreditedNow = judgeNow
+        ? classifyAccreditation(trustBundle.accreditedList!, tsaVerify.signerCertificateDer!, new Date(tsaVerify.genTimeIso!))
+        : null;
+      const differs =
+        judgeNow &&
+        (accreditedNow === null || accreditedAtSeal === null
+          ? accreditedNow !== accreditedAtSeal
+          : accreditedNow.serviceId !== accreditedAtSeal.serviceId || accreditedNow.serviceName !== accreditedAtSeal.serviceName);
+      tsaTimestamp = {
+        status: tsaVerify.status,
+        detail: tsaVerify.reason,
+        ...(tsaVerify.genTimeIso ? { genTime: tsaVerify.genTimeIso } : {}),
+        accreditedAtSeal,
+        ...(judgeNow ? { accreditedNow } : {}),
+        accreditationMismatch: malformed || differs,
+      };
+    }
   } else {
     tsaTimestamp = {
       status: "indeterminate",
