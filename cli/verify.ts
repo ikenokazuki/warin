@@ -161,9 +161,14 @@ async function main(): Promise<void> {
     console.log(`- TSA Token:    ${report.checks.tsaTimestamp.status} (${report.checks.tsaTimestamp.detail})`);
     const tsaCheck = report.checks.tsaTimestamp;
     if (tsaCheck.status === "valid") {
-      console.log(`  TSA at seal:  ${accreditationLabel(tsaCheck.accreditedAtSeal ?? null)}`);
-      if (tsaCheck.accreditationMismatch) {
-        console.log(`  TSA now:      ${accreditationLabel(tsaCheck.accreditedNow ?? null)} (differs from the judgement at seal time)`);
+      // The seal-time claim comes from the manifest: the report has it only when the ZIP SHA-256 anchors a valid result.
+      if (tsaCheck.accreditedAtSeal !== undefined) {
+        console.log(`  TSA at seal:  ${accreditationLabel(tsaCheck.accreditedAtSeal)}`);
+        if (tsaCheck.accreditationMismatch) {
+          console.log(`  TSA now:      ${accreditationLabel(tsaCheck.accreditedNow ?? null)} (differs from the judgement at seal time)`);
+        }
+      } else if (tsaCheck.accreditedNow !== undefined) {
+        console.log(`  TSA now:      ${accreditationLabel(tsaCheck.accreditedNow)}`);
       }
     }
     for (const c of report.checks.signerConsents) {

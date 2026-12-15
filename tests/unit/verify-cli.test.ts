@@ -78,6 +78,13 @@ describe("verifier CLI evidence record and renewed PDF", () => {
       expect(text.stdout).toContain("取り直しの記録: 有効（1 回、最後は ");
       expect(text.stdout).toContain("（日本時間）、認定でない TSA）");
       expect(text.stdout).toContain("PDF: 締結時の完成 PDF の後ろに追記したもの（先頭が一致）");
+      expect(text.stdout).toContain("TSA at seal:  認定でない TSA");
+
+      // Without the ZIP SHA-256 nothing covers the manifest's claim: only the verifier's own judgement is printed.
+      const unanchored = spawnSync("bun", ["run", "cli/verify.ts", "--package", zip, "--trust-bundle", trust], { cwd: process.cwd(), encoding: "utf8" });
+      expect(unanchored.stdout).toContain("Overall Status: INDETERMINATE");
+      expect(unanchored.stdout).not.toContain("TSA at seal");
+      expect(unanchored.stdout).toContain("TSA now:      認定でない TSA");
 
       const other = run(["--ers", write("other.ers", r.b.ers), "--pdf", write("other.pdf", r.b.pdf)]);
       expect(other.status).toBe(1);
