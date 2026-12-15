@@ -157,7 +157,7 @@ TSA のトークン（ZIP の中と `.ers`）を確かめる起点は、同梱�
 { "trustedTsaRootPem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n" }
 ```
 
-運営者が種類「独自の TSA」で同梱の起点につながらない TSA を使っていたときは、運営者が登録した証明書（ルートとは限らず、中間の証明書のこともあります）を受け取って、こうして渡します。渡さないと ZIP の中のトークンが `TSA_CHAIN_INVALID` になって全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になります（[docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）。画面の検証と `POST /api/v1/verify/package` がこの証明書を足すのは、TSA の設定が「独自の TSA」の間だけです。
+運営者が種類「独自の TSA」で同梱の起点につながらない TSA を使っていたときは、運営者が登録した証明書（ルートとは限らず、中間の証明書のこともあります）を受け取って、こうして渡します。渡さないと ZIP の中のトークンが `TSA_CHAIN_INVALID` になって全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になります（[docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）。画面の検証と `POST /api/v1/verify/package` は、運営者がこれまでに登録した証明書を全部足します（TSA の種類を変えたり証明書を入れ替えたりした後も、前に付けたタイムスタンプを確かめられます）。
 
 `--ots` を付けると、Bitcoin への記録の証明がその ZIP のものかを確かめます（`checks.bitcoinAnchor`）。別の ZIP の証明や壊れた証明、照合したブロックがどれも証明と合わないとき（`ALL_MISMATCH`）は全体を `invalid` にしますが、証明が無くても・照合できなくても全体の判定は変わりません。`--ots` だけならネットワークに接続しません。`--bitcoin-check`（既定の 2 つの explorer）か `--bitcoin-esplora <URL>`（自分で選んだ Esplora 形式の API、何度でも）を付けたときだけ、ブロックの番号を問い合わせてヘッダと照合します。
 

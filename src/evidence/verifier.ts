@@ -47,6 +47,8 @@ export interface VerifierTrustBundle {
   trustedSignerKeyFingerprints?: string[];
   /** Added to the bundled TSA roots (a custom TSA's own root). */
   trustedTsaRootPem?: string;
+  /** Also added to the bundled TSA roots: the app passes every custom root ever registered. */
+  trustedTsaRootPems?: string[];
   /** The accredited list to judge against now; without one the "now" judgement is not made. */
   accreditedList?: AccreditedTsaList;
   /** SHA-256 of the ZIP as written in the completion notice the signers received. */
@@ -270,7 +272,11 @@ export async function verifyEvidencePackageOffline(
   };
 
   // 7. RFC 3161 TSA verification (optional / non-blocking)
-  const trustedTsaRootPems = [...bundledTsaRootPems(), ...(trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : [])];
+  const trustedTsaRootPems = [
+    ...bundledTsaRootPems(),
+    ...(trustBundle.trustedTsaRootPems ?? []),
+    ...(trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : []),
+  ];
   let tsaTimestamp: EvidenceVerificationReport["checks"]["tsaTimestamp"];
   /** Certificate expiry of the ZIP's own token, only when this verifier verified it. */
   let innerTokenNotAfter: string | undefined;

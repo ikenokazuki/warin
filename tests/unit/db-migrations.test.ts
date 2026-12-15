@@ -11,7 +11,7 @@ describe("database schema", () => {
   test("fresh database applies the initial schema, the Bitcoin anchor table and drops the TOTP tables", () => {
     const db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    const all = ["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql", "005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql"];
+    const all = ["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql", "005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql", "008_tsa_custom_roots.sql"];
     expect(applyMigrations(db)).toEqual(all);
     const applied = db.query("SELECT version FROM schema_migrations").all() as Array<{ version: string }>;
     expect(applied.map((r) => r.version)).toEqual(all);
@@ -56,7 +56,7 @@ describe("database schema", () => {
          VALUES ('r1', 'c1', 'digicert', 'http://timestamp.digicert.com', 2, x'00', 'SHA-256', 'ab', x'01', 'failed', 'indeterminate', ?1, ?1)`
       ).run(now);
 
-      expect(applyMigrations(db)).toEqual(["005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql"]);
+      expect(applyMigrations(db)).toEqual(["005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql", "008_tsa_custom_roots.sql"]);
       expect(db.query("SELECT * FROM tsa_settings").all()).toEqual([
         {
           id: 1,
@@ -78,6 +78,30 @@ describe("database schema", () => {
       expect(db.query("SELECT provider_id FROM timestamp_provider_settings").all()).toEqual([{ provider_id: "opentimestamps" }]);
       expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
       expect(() => db.query("INSERT INTO tsa_settings (id, kind, display_name, endpoint, auth_method, updated_at) VALUES (2, 'digicert', 'x', 'x', 'none', 'x')").run()).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("008 keeps the custom root saved before it, records each new one once, and never changes or drops one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jp-migrations-"));
+    try {
+      for (const f of ["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql", "005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql"]) {
+        copyFileSync(join(MIGRATIONS_DIR, f), join(dir, f));
+      }
+      const db = new Database(":memory:");
+      applyMigrations(db, dir);
+      db.query("UPDATE tsa_settings SET kind = 'custom', trusted_root_pem = 'ROOT-A', updated_at = '2026-12-01' WHERE id = 1").run();
+
+      expect(applyMigrations(db)).toEqual(["008_tsa_custom_roots.sql"]);
+      const set = (pem: string | null) => db.query("UPDATE tsa_settings SET trusted_root_pem = ?1, updated_at = '2026-12-02' WHERE id = 1").run(pem);
+      for (const pem of [null, "ROOT-B", "ROOT-A", "ROOT-B"]) set(pem);
+      expect(db.query("SELECT pem, registered_at FROM tsa_custom_roots ORDER BY id").all()).toEqual([
+        { pem: "ROOT-A", registered_at: "2026-12-01" },
+        { pem: "ROOT-B", registered_at: "2026-12-02" },
+      ]);
+      expect(() => db.query("UPDATE tsa_custom_roots SET pem = 'X'").run()).toThrow(/append-only/);
+      expect(() => db.query("DELETE FROM tsa_custom_roots").run()).toThrow(/append-only/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

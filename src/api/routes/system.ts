@@ -28,6 +28,7 @@ import {
 } from "../../evidence/tsa.ts";
 import {
   getTsaSettings,
+  registeredCustomTsaRootPems,
   resolveActiveTsa,
   tsaContextOf,
   tsaSecretsPresence,
@@ -280,11 +281,8 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     return c.json({ ok: true });
   });
 
-  // Receipts may predate a change of TSA: accept the bundled roots and the configured custom one.
-  const verifyRootPems = () => {
-    const custom = getTsaSettings(services.db).trustedRootPem;
-    return custom ? [...bundledTsaRootPems(), custom] : bundledTsaRootPems();
-  };
+  // Receipts may predate a change of TSA: accept the bundled roots and every custom one ever registered.
+  const verifyRootPems = () => [...bundledTsaRootPems(), ...registeredCustomTsaRootPems(services.db)];
   const accreditedListOf = () => services.tsa?.accreditedList ?? loadAccreditedTsaList(services.config.dataDir);
 
   r.get("/settings/timestamp", (c) => {
