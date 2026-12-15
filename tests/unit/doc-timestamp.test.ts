@@ -6,8 +6,15 @@ import {
   appendDocTimestamp,
   appendDss,
   listDocTimestamps,
+  rebuildTimestampedPdf,
 } from "../../src/pdf/doc-timestamp.ts";
-import { parsePdfXrefChain } from "../../src/pdf/incremental.ts";
+import {
+  buildIncrementalPdfAppend,
+  getPageObjectNumbers,
+  parsePdfXrefChain,
+  parseRefNum,
+  readIndirectObjectDict,
+} from "../../src/pdf/incremental.ts";
 import { buildRfc3161TimeStampReq, timeStampTokenFromResponse, verifyTimeStampToken } from "../../src/evidence/tsa.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
 
@@ -119,6 +126,31 @@ describe("document timestamp", () => {
     const fields = (await PDFDocument.load(out)).getForm().getFields();
     expect(fields.length).toBe(2);
     expect(fields.map((f) => f.getName())).toContain("name");
+  });
+
+  test("rebuilds render + document timestamp + DSS byte for byte, and nothing more", async () => {
+    const { tsa, stamp } = await tsaStamp();
+    const rendered = await makePdf(true);
+    expect(Buffer.from(await rebuildTimestampedPdf(rendered, rendered)).equals(Buffer.from(rendered))).toBe(true);
+
+    const sealed = appendDss(await appendDocTimestamp(rendered, stamp), { certs: [tsa.signerCertDer, tsa.rootDer], ocsps: [new Uint8Array([1, 2, 3])], crls: [] });
+    expect(Buffer.from(await rebuildTimestampedPdf(rendered, sealed)).equals(Buffer.from(sealed))).toBe(true);
+
+    // One more incremental update after the DSS (here: page 1 rewritten with another MediaBox) no longer matches.
+    const buf = Buffer.from(sealed);
+    const state = parsePdfXrefChain(buf);
+    const text = buf.toString("latin1");
+    const pageNum = getPageObjectNumbers(text, state.objects, parseRefNum(state.rootRef))[0]!;
+    const page = readIndirectObjectDict(text, state.objects.get(pageNum)!).dict.replace(/\/MediaBox\s*\[[^\]]*\]/, "/MediaBox [0 0 400 400]");
+    const tampered = new Uint8Array(
+      buildIncrementalPdfAppend(buf, state, state.size, [{ objNum: pageNum, rawBody: Buffer.from(page, "latin1") }], state.trailerExtra)
+    );
+    expect(Buffer.from(await rebuildTimestampedPdf(rendered, tampered)).equals(Buffer.from(tampered))).toBe(false);
+
+    // A token placed in a PDF that is not this rendering does not rebuild it either.
+    expect(Buffer.from(await rebuildTimestampedPdf(await makePdf(false), sealed)).equals(Buffer.from(sealed))).toBe(false);
+
+    await expect(rebuildTimestampedPdf(rendered, await appendDocTimestamp(sealed, stamp))).rejects.toThrow("MORE_THAN_ONE_DOC_TIMESTAMP");
   });
 
   test("refuses a token larger than the reservation", async () => {

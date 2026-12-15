@@ -127,20 +127,29 @@ export async function appendDocTimestamp(
   return new Uint8Array(out);
 }
 
-export function appendDss(pdf: Uint8Array, vd: Pick<ValidationData, "certs" | "ocsps" | "crls">): Uint8Array {
-  const { buf, state, text, rootNum, catalog, obj } = open(pdf);
-  let next = state.size;
-  const toWrite: ObjectToWrite[] = [];
+type DssKey = "Certs" | "OCSPs" | "CRLs";
 
-  // Existing /DSS: carry its stream refs over so earlier validation data stays referenced.
-  const prevValue = readValue(catalog, "DSS");
-  const prev = prevValue ? (/^\d+\s+\d+\s+R$/.test(prevValue) ? obj(parseRefNum(prevValue)) : prevValue) : "";
-  const prevRefs = (key: "Certs" | "OCSPs" | "CRLs"): string[] => {
-    const v = readValue(prev, key);
+/** The stream refs under /Certs, /OCSPs or /CRLs of the latest /DSS (direct or indirect arrays). */
+function dssRefs(opened: ReturnType<typeof open>): (key: DssKey) => string[] {
+  const { text, state, catalog, obj } = opened;
+  const value = readValue(catalog, "DSS");
+  const dss = value ? (/^\d+\s+\d+\s+R$/.test(value) ? obj(parseRefNum(value)) : value) : "";
+  return (key) => {
+    const v = readValue(dss, key);
     if (!v) return [];
     if (/^\d+\s+\d+\s+R$/.test(v)) return refsIn(text.slice(state.objects.get(parseRefNum(v))!).match(/\[([^\]]*)\]/)![1]!);
     return refsIn(v);
   };
+}
+
+export function appendDss(pdf: Uint8Array, vd: Pick<ValidationData, "certs" | "ocsps" | "crls">): Uint8Array {
+  const opened = open(pdf);
+  const { buf, state, rootNum, catalog } = opened;
+  let next = state.size;
+  const toWrite: ObjectToWrite[] = [];
+
+  // Existing /DSS: carry its stream refs over so earlier validation data stays referenced.
+  const prevRefs = dssRefs(opened);
 
   const streams = (items: Uint8Array[]): string[] =>
     items.map((der) => {
@@ -163,6 +172,37 @@ export function appendDss(pdf: Uint8Array, vd: Pick<ValidationData, "certs" | "o
   });
   toWrite.push({ objNum: rootNum, rawBody: latin1(setValue(catalog, "DSS", `${dssNum} 0 R`)) });
   return new Uint8Array(buildIncrementalPdfAppend(buf, state, next, toWrite, state.trailerExtra));
+}
+
+/** The bytes of the streams the latest /DSS lists, as appendDss wrote them (direct /Length). */
+function readDss(pdf: Uint8Array): Pick<ValidationData, "certs" | "ocsps" | "crls"> {
+  const opened = open(pdf);
+  const { buf, text, state } = opened;
+  const refs = dssRefs(opened);
+  const streamOf = (ref: string): Uint8Array => {
+    const at = state.objects.get(parseRefNum(ref));
+    if (at === undefined) throw new Error(`DSS_STREAM_MISSING: ${ref}`);
+    const { dict } = readIndirectObjectDict(text, at);
+    const length = Number(readValue(dict, "Length"));
+    const kw = text.indexOf("stream", text.indexOf(dict, at) + dict.length);
+    const start = kw + "stream".length + (text.startsWith("\r\n", kw + 6) ? 2 : 1);
+    if (kw === -1 || !Number.isInteger(length) || start + length > buf.length) throw new Error(`DSS_STREAM_UNREADABLE: ${ref}`);
+    return new Uint8Array(buf.subarray(start, start + length));
+  };
+  return { certs: refs("Certs").map(streamOf), ocsps: refs("OCSPs").map(streamOf), crls: refs("CRLs").map(streamOf) };
+}
+
+/**
+ * What `pdf` must be, byte for byte, if it is `rendered` as sealed: unchanged when it has no document timestamp, else
+ * `rendered` + the one document timestamp it carries + the DSS it carries, written as stampPdf writes them.
+ * More than one document timestamp throws: the sealed version 0 carries at most one.
+ */
+export async function rebuildTimestampedPdf(rendered: Uint8Array, pdf: Uint8Array): Promise<Uint8Array> {
+  const stamps = listDocTimestamps(pdf);
+  if (stamps.length === 0) return rendered;
+  if (stamps.length > 1) throw new Error("MORE_THAN_ONE_DOC_TIMESTAMP");
+  const stamped = await appendDocTimestamp(rendered, async () => stamps[0]!.tokenDer);
+  return appendDss(stamped, readDss(pdf));
 }
 
 export interface DocTimestampEntry {

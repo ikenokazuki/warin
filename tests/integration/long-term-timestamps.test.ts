@@ -3,6 +3,7 @@ import { latestFinalPdf } from "../../src/contracts/downloads.ts";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { RevocationFetcher } from "../../src/evidence/revocation.ts";
+import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import { listDocTimestamps } from "../../src/pdf/doc-timestamp.ts";
 import {
   callApi,
@@ -37,7 +38,7 @@ async function complete(tsa: TestTsa, opts: { enabled: boolean; revocation?: Rev
   }
   const fc = await createFrozenContract(env, { parties: [sato] });
   const pkgId = await signAllParties(env, fc);
-  const { files } = loadEvidenceZip(env, pkgId);
+  const { zipBytes, files } = loadEvidenceZip(env, pkgId);
   const manifest = decodeStrictCbor<{ final_pdf: FinalPdfManifest; tsa: { status: string } }>(files["evidence.cbor"]!);
   const finalPdf = latestFinalPdf(env.deps, fc.contractId)!;
   const session = sessionFor(env, fc.tenantId, fc.ownerUserId);
@@ -49,7 +50,7 @@ async function complete(tsa: TestTsa, opts: { enabled: boolean; revocation?: Rev
   const pdfTimestamp = env.db
     .query("SELECT version_no, gen_time, revocation_status FROM pdf_timestamps WHERE contract_id = ?1")
     .get(fc.contractId) as { version_no: number; gen_time: string; revocation_status: string } | null;
-  return { env, fc, files, manifest, finalPdf, session, auditTypes, pdfTimestamp };
+  return { env, fc, zipBytes, files, manifest, finalPdf, session, auditTypes, pdfTimestamp };
 }
 
 describe("document timestamp at completion", () => {
@@ -115,6 +116,22 @@ describe("document timestamp at completion", () => {
       expect(latest.versionNo).toBe(1);
       expect(latest.sha256).toBe(sha256Hex(v1));
       expect(Buffer.from(latest.bytes).equals(Buffer.from(v1))).toBe(true);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a package whose final PDF carries a document timestamp verifies", async () => {
+    const tsa = await createTestTsa();
+    const { env, zipBytes, finalPdf } = await complete(tsa, { enabled: true });
+    try {
+      expect(listDocTimestamps(finalPdf.bytes)).toHaveLength(1);
+      const report = await verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPem: tsa.rootPem, packageSha256: sha256Hex(zipBytes) });
+      expect(report.checks.finalPdfRendering).toEqual({
+        status: "valid",
+        detail: "document.pdf equals the frozen PDF with the consented stamps drawn and its document timestamp",
+      });
+      expect(report.overallStatus).toBe("valid");
     } finally {
       env.close();
     }

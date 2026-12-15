@@ -4,6 +4,7 @@ import { join, relative } from "node:path";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { decodeStrictCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
+import { rebuildTimestampedPdf } from "../pdf/doc-timestamp.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import type { StampFieldRecord } from "../pdf/render.ts";
 import { verifyAuditChainWithRedactions, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
@@ -388,9 +389,12 @@ async function checkFinalPdfRendering(
       return { signerId: signer.signer_id, sequence: signer.sequence, stampFields: fields };
     });
     const rendered = await renderFinalPdf(frozenPdfBytes, signers);
-    return timingSafeEqualHex(sha256Hex(rendered), pdfSha256)
+    // Never "rendering plus any appended bytes": the one document timestamp and its DSS are rebuilt and compared byte for byte.
+    const expected = await rebuildTimestampedPdf(rendered, files["document.pdf"]!);
+    if (!timingSafeEqualHex(sha256Hex(expected), pdfSha256)) return { status: "invalid", detail: "FINAL_PDF_RENDERING_MISMATCH" };
+    return expected === rendered
       ? { status: "valid", detail: "document.pdf equals the frozen PDF with the consented stamps drawn" }
-      : { status: "invalid", detail: "FINAL_PDF_RENDERING_MISMATCH" };
+      : { status: "valid", detail: "document.pdf equals the frozen PDF with the consented stamps drawn and its document timestamp" };
   } catch (err) {
     return {
       status: "invalid",
