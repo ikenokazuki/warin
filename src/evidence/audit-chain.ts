@@ -226,54 +226,84 @@ function checkFullEvent(ev: StoredAuditEvent, expectedSeq: number, expectedPrevH
 }
 
 /**
- * Pure verifier for an ordered or exported list of audit events.
+ * Pure verifier for audit events in sequence order, read one at a time (pass a query's iterate(), not all()).
  * Detects missing sequence numbers, reordering, payload tampering, and hash breaks.
  */
-export function verifyAuditChain(events: readonly StoredAuditEvent[]): AuditChainVerifyResult {
+export function verifyAuditChain(events: Iterable<StoredAuditEvent>): AuditChainVerifyResult {
   const r = verifyAuditChainWithRedactions(events);
   return r.error === undefined
     ? { valid: true, checkedCount: r.checkedCount, rootHash: r.rootHash }
     : { valid: false, checkedCount: r.checkedCount, rootHash: r.rootHash, error: r.error };
 }
 
-/** An audit record whose content is withheld; only its place in the hash chain is kept. */
-export interface RedactedAuditEvent {
-  sequence: number;
+/**
+ * A run of consecutive records withheld from a package (other contracts', organization-wide):
+ * only the hash going in, the hash coming out and the sequence numbers are kept.
+ */
+export interface RedactedAuditRange {
+  redacted_range: true;
+  first_sequence: number;
+  last_sequence: number;
+  /** Hash of record first_sequence - 1 (GENESIS_AUDIT_HASH when first_sequence is 1). */
   previous_hash: string;
-  event_hash: string;
-  redacted: true;
+  /** Hash of record last_sequence. */
+  last_event_hash: string;
 }
+
+/**
+ * Ranges a package may add beyond one per gap between its full records: a range also ends where the TSA
+ * commitment and the completion certificate point into the chain, so those points stay checkable.
+ */
+export const AUDIT_CHAIN_POINT_SPLITS = 2;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
+function checkRange(r: RedactedAuditRange, expectedSeq: number, expectedPrevHash: string): string | null {
+  if (r.first_sequence !== expectedSeq) return `SEQUENCE_GAP_OR_REORDER at expected=${expectedSeq}, got=${r.first_sequence}`;
+  if (!Number.isSafeInteger(r.last_sequence) || r.last_sequence < r.first_sequence) {
+    return `REDACTED_RANGE_MALFORMED at sequence=${expectedSeq}`;
+  }
+  if (typeof r.previous_hash !== "string" || !timingSafeEqualHex(r.previous_hash, expectedPrevHash)) {
+    return `PREVIOUS_HASH_MISMATCH at sequence=${expectedSeq}`;
+  }
+  if (typeof r.last_event_hash !== "string" || !HEX64.test(r.last_event_hash)) {
+    return `REDACTED_EVENT_HASH_MALFORMED at sequence=${r.last_sequence}`;
+  }
+  return null;
+}
+
 /**
- * Like verifyAuditChain, but redacted records are checked only for sequence, previous_hash linkage
- * and a well-formed event_hash (a wrong hash then breaks the next record's link).
+ * Like verifyAuditChain, over the lines of a package: full records are recomputed; a redacted range is
+ * checked for its sequence numbers, its previous_hash linkage and a well-formed last_event_hash (a wrong
+ * hash then breaks the next line's link). Only the previous line's hash is kept while reading.
  */
 export function verifyAuditChainWithRedactions(
-  events: ReadonlyArray<StoredAuditEvent | RedactedAuditEvent>
+  lines: Iterable<StoredAuditEvent | RedactedAuditRange>
 ): AuditChainVerifyResult & { disclosedCount: number; redactedCount: number } {
   let prev = GENESIS_AUDIT_HASH;
+  let next = 1;
   let disclosedCount = 0;
   let redactedCount = 0;
-  for (const [i, ev] of events.entries()) {
-    let error: string | null;
-    if ("redacted" in ev) {
-      error =
-        ev.sequence !== i + 1
-          ? `SEQUENCE_GAP_OR_REORDER at expected=${i + 1}, got=${ev.sequence}`
-          : !timingSafeEqualHex(ev.previous_hash, prev)
-            ? `PREVIOUS_HASH_MISMATCH at sequence=${ev.sequence}`
-            : !HEX64.test(ev.event_hash)
-              ? `REDACTED_EVENT_HASH_MALFORMED at sequence=${ev.sequence}`
-              : null;
+  let rangeCount = 0;
+  const fail = (error: string) => ({ valid: false, checkedCount: next - 1, rootHash: prev, error, disclosedCount, redactedCount });
+  for (const line of lines) {
+    if ("redacted_range" in line) {
+      const error = checkRange(line, next, prev);
+      if (error) return fail(error);
+      rangeCount += 1;
+      redactedCount += line.last_sequence - line.first_sequence + 1;
+      prev = line.last_event_hash;
+      next = line.last_sequence + 1;
     } else {
-      error = checkFullEvent(ev, i + 1, prev);
+      const error = checkFullEvent(line, next, prev);
+      if (error) return fail(error);
+      disclosedCount += 1;
+      prev = line.event_hash;
+      next += 1;
     }
-    if (error) return { valid: false, checkedCount: i, rootHash: prev, error, disclosedCount, redactedCount };
-    prev = ev.event_hash;
-    if ("redacted" in ev) redactedCount += 1;
-    else disclosedCount += 1;
   }
-  return { valid: true, checkedCount: events.length, rootHash: prev, disclosedCount, redactedCount };
+  if (rangeCount > disclosedCount + 1 + AUDIT_CHAIN_POINT_SPLITS) {
+    return fail(`TOO_MANY_REDACTED_RANGES: ${rangeCount} ranges for ${disclosedCount} full records`);
+  }
+  return { valid: true, checkedCount: next - 1, rootHash: prev, disclosedCount, redactedCount };
 }

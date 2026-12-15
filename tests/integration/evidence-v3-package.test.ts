@@ -4,8 +4,39 @@ import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import { contractAuditEventIds } from "../../src/evidence/contract-audit-scope.ts";
 import { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
+import { appendAuditEvent, GENESIS_AUDIT_HASH } from "../../src/evidence/audit-chain.ts";
+import type { TimestampProvider } from "../../src/evidence/tsa.ts";
+import { finalizeContractIfAllSigned } from "../../src/contracts/workflow.ts";
 import { zipSync } from "fflate";
-import { addFrozenContract, callApi, sessionFor, createFrozenContract, createTestEnv, loadEvidenceZip, registerSignerPasskey, signAllParties } from "../helpers/app-fixture.ts";
+import {
+  addFrozenContract,
+  addTenant,
+  callApi,
+  confirmIntentWithPasskey,
+  sessionFor,
+  createFrozenContract,
+  createTestEnv,
+  loadEvidenceZip,
+  registerSignerPasskey,
+  sealedPackageId,
+  signAllParties,
+  type TestEnv,
+} from "../helpers/app-fixture.ts";
+import { createTestTsa } from "../helpers/test-tsa.ts";
+
+type AuditLine = Record<string, unknown>;
+const RANGE_KEYS = ["first_sequence", "last_event_hash", "last_sequence", "previous_hash", "redacted_range"];
+
+function auditLines(files: Record<string, Uint8Array>): AuditLine[] {
+  return Buffer.from(files["audit-events.jsonl"]!).toString("utf8").trim().split("\n").map((l) => JSON.parse(l) as AuditLine);
+}
+
+const isRange = (l: AuditLine) => l["redacted_range"] === true;
+
+/** An organization-wide record (a login): never part of a contract's records. */
+function appendLogin(env: TestEnv, tenantId: string): void {
+  appendAuditEvent(env.db, { tenantId, actorId: null, actorRole: "owner", eventType: "USER_LOGIN", objectType: "session", objectId: crypto.randomUUID() });
+}
 
 const CONSENT_FILES = [
   "intent.json",
@@ -80,12 +111,12 @@ describe("Evidence package v3", () => {
         expect(raw.includes(s)).toBe(false);
       }
       const own = contractAuditEventIds(env.db, a.tenantId, a.contractId);
-      const lines = raw.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
-      expect(lines.some((l) => l["redacted"] === true)).toBe(true);
+      const lines = auditLines(files);
+      expect(lines.some(isRange)).toBe(true);
       const secrets = ["別件の契約", "別件商事", "別件 太郎", "other@example.jp"];
       for (const l of lines) {
-        if (l["redacted"] === true) {
-          expect(Object.keys(l).sort()).toEqual(["event_hash", "previous_hash", "redacted", "sequence"]);
+        if (isRange(l)) {
+          expect(Object.keys(l).sort()).toEqual(RANGE_KEYS);
         } else {
           expect(own.has(String(l["id"]))).toBe(true);
           // metadata lives inside the CBOR, which the raw text search cannot see
@@ -104,8 +135,7 @@ describe("Evidence package v3", () => {
         .all(...bObjectIds) as Array<{ sequence: number }>).map((r) => r.sequence);
       expect(bSeqs.length).toBeGreaterThan(0);
       for (const seq of bSeqs) {
-        const l = lines.find((x) => x["sequence"] === seq)!;
-        expect(Object.keys(l).sort()).toEqual(["event_hash", "previous_hash", "redacted", "sequence"]);
+        expect(lines.some((l) => isRange(l) && Number(l["first_sequence"]) <= seq && seq <= Number(l["last_sequence"]))).toBe(true);
       }
 
       const report = await verifyEvidencePackageOffline({ zipBytes }, {});
@@ -122,10 +152,23 @@ describe("Evidence package v3", () => {
         return zipSync({ ...files, "audit-events.jsonl": Buffer.from(ls.map((l) => JSON.stringify(l)).join("\n") + "\n") });
       };
       const flip = (h: unknown) => (String(h)[0] === "a" ? "b" : "a") + String(h).slice(1);
-      const t1 = rewrite((ls) => { const r = ls.find((l) => l["redacted"])!; r["event_hash"] = flip(r["event_hash"]); });
-      expect((await verifyEvidencePackageOffline({ zipBytes: t1 }, {})).checks.auditChain.status).toBe("invalid");
-      const t2 = rewrite((ls) => { ls.find((l) => !l["redacted"])!["event_type"] = "CONTRACT_CANCELLED"; });
+      const t2 = rewrite((ls) => { ls.find((l) => !isRange(l))!["event_type"] = "CONTRACT_CANCELLED"; });
       expect((await verifyEvidencePackageOffline({ zipBytes: t2 }, {})).checks.auditChain.status).toBe("invalid");
+      // Any of a range's hashes or numbers changed, in every range of the package
+      for (const [i] of lines.entries()) {
+        if (!isRange(lines[i]!)) continue;
+        const tamperings: Array<(r: AuditLine) => void> = [
+          (r) => { r["previous_hash"] = flip(r["previous_hash"]); },
+          (r) => { r["last_event_hash"] = flip(r["last_event_hash"]); },
+          (r) => { r["first_sequence"] = Number(r["first_sequence"]) + 1; },
+          (r) => { r["last_sequence"] = Number(r["last_sequence"]) + 1; },
+          (r) => { r["last_sequence"] = Number(r["last_sequence"]) - 1; },
+        ];
+        for (const tamper of tamperings) {
+          const t = rewrite((ls) => tamper(ls[i]!));
+          expect((await verifyEvidencePackageOffline({ zipBytes: t }, {})).checks.auditChain.status).toBe("invalid");
+        }
+      }
     } finally {
       env.close();
     }
@@ -148,6 +191,138 @@ describe("Evidence package v3", () => {
         events: Array<{ event_type: string }>;
       };
       expect(body.events.map((e) => e.event_type)).toContain("INVITATION_ISSUED");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("collapses other contracts' events into ranges", async () => {
+    const env = await createTestEnv("evidence-v4-ranges");
+    try {
+      const a = await createFrozenContract(env, {
+        parties: [
+          { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" },
+          { displayName: "鈴木 一郎", organizationName: "第三者株式会社", email: "suzuki@example.jp" },
+        ],
+      });
+      const b = await addFrozenContract(env, {
+        tenantId: a.tenantId,
+        ownerUserId: a.ownerUserId,
+        parties: [
+          { displayName: "別件 太郎", organizationName: "別件商事", email: "other@example.jp" },
+          { displayName: "別件 次郎", organizationName: "別件商事", email: "other2@example.jp" },
+        ],
+      });
+      // The two contracts take turns at every step, with a login between each.
+      const auths = { a: [] as Awaited<ReturnType<typeof registerSignerPasskey>>[], b: [] as Awaited<ReturnType<typeof registerSignerPasskey>>[] };
+      for (const i of [0, 1]) {
+        auths.a.push(await registerSignerPasskey(env, a.signers[i]!.inviteToken));
+        appendLogin(env, a.tenantId);
+        auths.b.push(await registerSignerPasskey(env, b.signers[i]!.inviteToken));
+        appendLogin(env, a.tenantId);
+      }
+      for (const i of [0, 1]) {
+        await confirmIntentWithPasskey(env, a.signers[i]!.inviteToken, auths.a[i]!);
+        appendLogin(env, a.tenantId);
+        await confirmIntentWithPasskey(env, b.signers[i]!.inviteToken, auths.b[i]!);
+        appendLogin(env, a.tenantId);
+      }
+      for (const fc of [a, b]) {
+        const { files, zipBytes } = loadEvidenceZip(env, sealedPackageId(env, fc.contractId));
+        const lines = auditLines(files);
+        const ranges = lines.filter(isRange).length;
+        const full = lines.length - ranges;
+        expect(ranges).toBeGreaterThan(4);
+        expect(ranges).toBeLessThanOrEqual(full + 1);
+        const report = await verifyEvidencePackageOffline({ zipBytes }, {});
+        expect(report.checks.auditChain.status).toBe("valid");
+        expect(report.checks.auditChain.disclosedCount).toBe(full);
+        expect(lines.length).toBeLessThan(report.checks.auditChain.eventCount);
+      }
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the contract's records first, in a row and last all verify", async () => {
+    const env = await createTestEnv("evidence-v4-ranges-edges");
+    try {
+      // A tenant made without any audit record, so the contract's own record is the first of the log
+      const { tenantId, ownerUserId } = addTenant(env, "株式会社テスト", "owner@example.jp");
+      const fc = await addFrozenContract(env, {
+        tenantId,
+        ownerUserId,
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      appendLogin(env, tenantId);
+      appendLogin(env, tenantId);
+      const { files, zipBytes } = loadEvidenceZip(env, await signAllParties(env, fc));
+      const lines = auditLines(files);
+      expect(isRange(lines[0]!)).toBe(false);
+      expect(lines[0]!["sequence"]).toBe(1);
+      expect(lines[0]!["previous_hash"]).toBe(GENESIS_AUDIT_HASH);
+      expect(isRange(lines[1]!)).toBe(false);
+      expect(lines[1]!["sequence"]).toBe(2);
+      expect(isRange(lines.at(-1)!)).toBe(false);
+      expect(lines.filter(isRange)).toHaveLength(1);
+      const report = await verifyEvidencePackageOffline({ zipBytes }, {});
+      expect(report.checks.auditChain.status).toBe("valid");
+      expect(report.checks.auditChain.redactedCount).toBe(2);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("ends a range where the TSA commitment points into other contracts' records", async () => {
+    const tsa = await createTestTsa();
+    let duringSubmit = () => {};
+    const provider: TimestampProvider = {
+      providerId: tsa.provider.providerId,
+      async submit(tsq) {
+        duringSubmit();
+        return tsa.provider.submit(tsq);
+      },
+    };
+    const env = await createTestEnv("evidence-v4-ranges-tsa", { tsa: { provider, trustedRootPems: [tsa.rootPem] } });
+    try {
+      env.db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1 WHERE id = 1").run(new Date().toISOString());
+      const fc = await createFrozenContract(env, {
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      // The first seal fails when it writes the ZIP; the contract is signed, its certificate issued.
+      const store = env.deps.blobStore;
+      const put = store.putBlob.bind(store);
+      store.putBlob = (...args: Parameters<typeof put>) => {
+        if (args[1].contentType === "application/zip") throw new Error("DISK_FULL");
+        return put(...args);
+      };
+      const auth = await registerSignerPasskey(env, fc.signers[0]!.inviteToken);
+      const first = await confirmIntentWithPasskey(env, fc.signers[0]!.inviteToken, auth);
+      expect(first.confirmed.finalizeError).toBe("FINALIZE_FAILED");
+      store.putBlob = put;
+      // Retried later: logins came after the contract's last record, and more while the TSA answers.
+      appendLogin(env, fc.tenantId);
+      appendLogin(env, fc.tenantId);
+      duringSubmit = () => {
+        duringSubmit = () => {};
+        appendLogin(env, fc.tenantId);
+        appendLogin(env, fc.tenantId);
+      };
+      expect((await finalizeContractIfAllSigned(env.deps, fc.contractId)).completed).toBe(true);
+      const pkg = loadEvidenceZip(env, sealedPackageId(env, fc.contractId));
+      const files = pkg.files;
+      const root = (JSON.parse(Buffer.from(files["tsa/meta.json"]!).toString("utf8")) as { coreInput: { auditChainRoot: string } })
+        .coreInput.auditChainRoot;
+      const lines = auditLines(files);
+      const at = lines.findIndex((l) => isRange(l) && l["last_event_hash"] === root);
+      expect(at).toBeGreaterThan(-1);
+      expect(Number(lines[at]!["last_sequence"]) - Number(lines[at]!["first_sequence"])).toBe(1);
+      // The run of logins goes on after the point, in a range of its own
+      expect(isRange(lines[at + 1]!)).toBe(true);
+      expect(Number(lines[at + 1]!["last_sequence"]) - Number(lines[at + 1]!["first_sequence"])).toBe(1);
+      const report = await verifyEvidencePackageOffline({ zipBytes: pkg.zipBytes }, { trustedTsaRootPem: tsa.rootPem });
+      expect(report.checks.auditChain.status).toBe("valid");
+      expect(report.checks.tsaTimestamp.status).toBe("valid");
     } finally {
       env.close();
     }

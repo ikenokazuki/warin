@@ -7,7 +7,7 @@ import { sha256Hex, sha384Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
 import { listDocTimestamps, MAX_TIMESTAMP_STEPS, rebuildTimestampedPdf, rebuildTimestampSteps } from "../pdf/doc-timestamp.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import type { StampFieldRecord } from "../pdf/render.ts";
-import { verifyAuditChainWithRedactions, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
+import { verifyAuditChainWithRedactions, type RedactedAuditRange, type StoredAuditEvent } from "./audit-chain.ts";
 import {
   checkBitcoinAnchor,
   notProvidedAnchorCheck,
@@ -259,12 +259,12 @@ export async function verifyEvidencePackageOffline(
 
   // 6. Audit Chain verification
   const auditRaw = Buffer.from(files["audit-events.jsonl"]!).toString("utf8").trim();
-  const parsedAuditEvents: Array<StoredAuditEvent | RedactedAuditEvent> = auditRaw
+  const parsedAuditEvents: Array<StoredAuditEvent | RedactedAuditRange> = auditRaw
     ? auditRaw.split("\n").map((line) => {
         const obj = JSON.parse(line) as (Omit<StoredAuditEvent, "event_cbor"> & {
           event_cbor_b64: string;
-        }) | RedactedAuditEvent;
-        if ("redacted" in obj) return obj;
+        }) | RedactedAuditRange;
+        if ("redacted_range" in obj) return obj;
         return {
           ...obj,
           event_cbor: new Uint8Array(Buffer.from(obj.event_cbor_b64, "base64")),
