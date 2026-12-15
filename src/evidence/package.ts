@@ -6,7 +6,7 @@ import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
 import { enqueueBitcoinAnchor } from "./bitcoin/anchor-store.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
-import { appendAuditEvent, verifyAuditChain, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
+import { appendAuditEvent, verifyAuditChain, type RedactedAuditRange, type StoredAuditEvent } from "./audit-chain.ts";
 import { contractAuditEventIds } from "./contract-audit-scope.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
 import { getPdfTimestamp } from "./long-term.ts";
@@ -119,6 +119,60 @@ export interface SealedEvidencePackage {
 interface SignerConsentEvidence {
   manifest: SignerConsentManifest;
   files: Record<string, Uint8Array>;
+}
+
+/**
+ * Passes every record on (to the chain check) and writes the package's lines to `out`: the contract's own
+ * records in full, each run of other records as one range. A range also ends at each of `chainPoints`.
+ */
+function* exportAuditLines(
+  rows: Iterable<StoredAuditEvent>,
+  own: ReadonlySet<string>,
+  chainPoints: ReadonlySet<string>,
+  out: string[]
+): Generator<StoredAuditEvent> {
+  let range: RedactedAuditRange | null = null;
+  for (const ev of rows) {
+    yield ev;
+    if (!own.has(ev.id)) {
+      if (range) {
+        range.last_sequence = ev.sequence;
+        range.last_event_hash = ev.event_hash;
+      } else {
+        range = { redacted_range: true, first_sequence: ev.sequence, last_sequence: ev.sequence, previous_hash: ev.previous_hash, last_event_hash: ev.event_hash };
+      }
+      if (chainPoints.has(ev.event_hash)) {
+        out.push(JSON.stringify(range));
+        range = null;
+      }
+      continue;
+    }
+    if (range) out.push(JSON.stringify(range));
+    range = null;
+    out.push(
+      JSON.stringify({
+        sequence: ev.sequence,
+        id: ev.id,
+        tenant_id: ev.tenant_id,
+        schema_version: ev.schema_version,
+        actor_id: ev.actor_id,
+        actor_role: ev.actor_role,
+        auth_method: ev.auth_method,
+        event_type: ev.event_type,
+        object_type: ev.object_type,
+        object_id: ev.object_id,
+        document_version: ev.document_version,
+        document_sha256: ev.document_sha256,
+        intent_event_id: ev.intent_event_id,
+        time_source: ev.time_source,
+        event_cbor_b64: Buffer.from(ev.event_cbor).toString("base64"),
+        previous_hash: ev.previous_hash,
+        event_hash: ev.event_hash,
+        created_at: ev.created_at,
+      })
+    );
+  }
+  if (range) out.push(JSON.stringify(range));
 }
 
 /** Loads the raw passkey consent of the signer's consumed intent; every field must be present. */
@@ -392,10 +446,12 @@ export async function sealEvidencePackage(
   ).map((r) => r.id);
   const consentBySigner = new Map(signerIdsInOrder.map((id) => [id, loadSignerConsentEvidence(db, id)]));
 
-  const auditEventsPre = db
-    .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
-    .all(contract.tenant_id) as StoredAuditEvent[];
-  const auditPreCheck = verifyAuditChain(auditEventsPre);
+  // Read the organization's log one record at a time: it grows with every contract.
+  const auditRows = () =>
+    db
+      .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
+      .iterate(contract.tenant_id) as IterableIterator<StoredAuditEvent>;
+  const auditPreCheck = verifyAuditChain(auditRows());
   if (!auditPreCheck.valid) {
     throw new Error(`AUDIT_CHAIN_BROKEN_BEFORE_SEAL: ${auditPreCheck.error}`);
   }
@@ -461,17 +517,16 @@ export async function sealEvidencePackage(
     identity_assurance_method: string;
   }>;
 
-  // Re-fetch audit chain AFTER certificate issuance & TSA logging so manifest points to exact exported audit root
-  const allAuditEvents = db
-    .query("SELECT * FROM audit_events WHERE tenant_id = ?1 ORDER BY sequence ASC")
-    .all(contract.tenant_id) as StoredAuditEvent[];
-  const auditVerified = verifyAuditChain(allAuditEvents);
+  // Re-read the chain AFTER certificate issuance & TSA logging so manifest points to exact exported audit root.
+  // Root hash and commitment cover the full chain; other contracts' records are exported as ranges.
+  const ownAuditIds = contractAuditEventIds(db, contract.tenant_id, opts.contractId);
+  const auditLines: string[] = [];
+  const auditVerified = verifyAuditChain(
+    exportAuditLines(auditRows(), ownAuditIds, new Set([auditPreCheck.rootHash, cert.canonicalPayload.auditChain.rootHash]), auditLines)
+  );
   if (!auditVerified.valid) {
     throw new Error(`AUDIT_CHAIN_INVALID: ${auditVerified.error}`);
   }
-
-  // Root hash and commitment cover the full chain; only the exported lines of other contracts' records are redacted.
-  const ownAuditIds = contractAuditEventIds(db, contract.tenant_id, opts.contractId);
 
   // Step 4 (27.9): Build the Evidence Manifest
   const manifest: EvidenceManifest = {
@@ -547,7 +602,7 @@ export async function sealEvidencePackage(
     audit_chain: {
       root_hash: auditVerified.rootHash,
       event_count: auditVerified.checkedCount,
-      disclosed_event_count: allAuditEvents.filter((ev) => ownAuditIds.has(ev.id)).length,
+      disclosed_event_count: ownAuditIds.size,
     },
     tsa: {
       attached: tsaReceipt?.status === "attached" && tsaReceipt.token_blob !== null,
@@ -592,37 +647,7 @@ export async function sealEvidencePackage(
     "completion-certificate.pdf": cert.certificatePdfBytes,
     "completion-certificate.json": cert.canonicalJsonBytes,
     "evidence.cbor": manifestCbor,
-    "audit-events.jsonl": Buffer.from(
-      allAuditEvents
-        .map((ev) =>
-          JSON.stringify(
-            !ownAuditIds.has(ev.id)
-              ? ({ sequence: ev.sequence, previous_hash: ev.previous_hash, event_hash: ev.event_hash, redacted: true } satisfies RedactedAuditEvent)
-              : {
-                sequence: ev.sequence,
-                id: ev.id,
-                tenant_id: ev.tenant_id,
-                schema_version: ev.schema_version,
-                actor_id: ev.actor_id,
-                actor_role: ev.actor_role,
-                auth_method: ev.auth_method,
-                event_type: ev.event_type,
-                object_type: ev.object_type,
-                object_id: ev.object_id,
-                document_version: ev.document_version,
-                document_sha256: ev.document_sha256,
-                intent_event_id: ev.intent_event_id,
-                time_source: ev.time_source,
-                event_cbor_b64: Buffer.from(ev.event_cbor).toString("base64"),
-                previous_hash: ev.previous_hash,
-                event_hash: ev.event_hash,
-                created_at: ev.created_at,
-              }
-          )
-        )
-        .join("\n") + "\n",
-      "utf8"
-    ),
+    "audit-events.jsonl": Buffer.from(auditLines.join("\n") + "\n", "utf8"),
     "verification-report.json": Buffer.from(JSON.stringify(initialReport, null, 2), "utf8"),
   };
 

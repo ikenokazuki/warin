@@ -6,8 +6,10 @@ import { Database } from "bun:sqlite";
 import { createOnlineDatabaseBackup, openDatabase } from "../../src/db/database.ts";
 import {
   appendAuditEvent,
+  GENESIS_AUDIT_HASH,
   verifyAuditChain,
   verifyAuditChainWithRedactions,
+  type RedactedAuditRange,
   type StoredAuditEvent,
 } from "../../src/evidence/audit-chain.ts";
 
@@ -114,26 +116,60 @@ describe("Phase A Unit: SQLite Migrations, Append-Only Audit Chain, and Online B
     }
   });
 
-  test("verifies a chain with redacted records", () => {
+  test("verifies a chain with redacted ranges", () => {
     const db = openDatabase(":memory:");
     db.query("INSERT INTO tenants (id, name, created_at) VALUES ('t', 'T', ?1)").run(new Date().toISOString());
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 7; i++) {
       appendAuditEvent(db, { tenantId: "t", actorId: null, actorRole: "owner", eventType: "CONTRACT_CREATED", objectType: "contract", objectId: `c${i}` });
     }
     const evs = db.query("SELECT * FROM audit_events ORDER BY sequence").all() as StoredAuditEvent[];
-    const red = (e: StoredAuditEvent) => ({ sequence: e.sequence, previous_hash: e.previous_hash, event_hash: e.event_hash, redacted: true as const });
-    const mixed = [evs[0]!, red(evs[1]!), evs[2]!, red(evs[3]!), evs[4]!];
-    const r = verifyAuditChainWithRedactions(mixed);
+    const range = (a: number, b: number): RedactedAuditRange => ({
+      redacted_range: true,
+      first_sequence: a,
+      last_sequence: b,
+      previous_hash: evs[a - 1]!.previous_hash,
+      last_event_hash: evs[b - 1]!.event_hash,
+    });
+    // A range first (from the genesis hash), full records in a row, a range in the middle, a range last.
+    const lines = [range(1, 2), evs[2]!, evs[3]!, range(5, 5), evs[5]!, range(7, 7)];
+    expect(lines[0]).toMatchObject({ previous_hash: GENESIS_AUDIT_HASH });
+    const r = verifyAuditChainWithRedactions(lines);
     expect(r.valid).toBe(true);
+    expect(r.checkedCount).toBe(7);
     expect(r.disclosedCount).toBe(3);
-    expect(r.redactedCount).toBe(2);
+    expect(r.redactedCount).toBe(4);
     expect(r.rootHash).toBe(verifyAuditChain(evs).rootHash);
+    expect(verifyAuditChainWithRedactions([range(1, 7)]).valid).toBe(true);
 
-    const bad = [...mixed];
-    const h = evs[1]!.event_hash;
-    bad[1] = { ...red(evs[1]!), event_hash: (h[0] === "a" ? "b" : "a") + h.slice(1) };
-    const rb = verifyAuditChainWithRedactions(bad);
-    expect(rb.valid).toBe(false);
-    expect(rb.error).toBe("PREVIOUS_HASH_MISMATCH at sequence=3");
+    const flip = (h: string) => (h[0] === "a" ? "b" : "a") + h.slice(1);
+    const tampered = (i: number, patch: Partial<RedactedAuditRange>) =>
+      verifyAuditChainWithRedactions(lines.map((l, j) => (j === i ? { ...(l as RedactedAuditRange), ...patch } : l)));
+    expect(tampered(3, { previous_hash: flip(evs[3]!.event_hash) }).error).toBe("PREVIOUS_HASH_MISMATCH at sequence=5");
+    expect(tampered(0, { last_event_hash: flip(evs[1]!.event_hash) }).error).toBe("PREVIOUS_HASH_MISMATCH at sequence=3");
+    expect(tampered(5, { last_event_hash: flip(evs[6]!.event_hash) }).rootHash).not.toBe(r.rootHash);
+    expect(tampered(3, { first_sequence: 4 }).error).toBe("SEQUENCE_GAP_OR_REORDER at expected=5, got=4");
+    expect(tampered(0, { last_sequence: 1 }).error).toBe("SEQUENCE_GAP_OR_REORDER at expected=2, got=3");
+    expect(tampered(0, { last_sequence: 0 }).error).toBe("REDACTED_RANGE_MALFORMED at sequence=1");
+    expect(tampered(0, { last_event_hash: "x".repeat(64) }).error).toBe("REDACTED_EVENT_HASH_MALFORMED at sequence=2");
+  });
+
+  test("refuses more ranges than one per gap between full records plus the chain points", () => {
+    const db = openDatabase(":memory:");
+    db.query("INSERT INTO tenants (id, name, created_at) VALUES ('t', 'T', ?1)").run(new Date().toISOString());
+    for (let i = 0; i < 6; i++) {
+      appendAuditEvent(db, { tenantId: "t", actorId: null, actorRole: "owner", eventType: "USER_LOGIN", objectType: "session", objectId: `s${i}` });
+    }
+    const evs = db.query("SELECT * FROM audit_events ORDER BY sequence").all() as StoredAuditEvent[];
+    const one = (e: StoredAuditEvent): RedactedAuditRange => ({
+      redacted_range: true,
+      first_sequence: e.sequence,
+      last_sequence: e.sequence,
+      previous_hash: e.previous_hash,
+      last_event_hash: e.event_hash,
+    });
+    // 1 full record: 2 gaps, plus 2 splits at chain points.
+    const allowed = [one(evs[0]!), one(evs[1]!), one(evs[2]!), one(evs[3]!), evs[4]!, one(evs[5]!)];
+    expect(verifyAuditChainWithRedactions(allowed.slice(0, 5)).valid).toBe(true);
+    expect(verifyAuditChainWithRedactions(allowed).error).toBe("TOO_MANY_REDACTED_RANGES: 5 ranges for 1 full records");
   });
 });
