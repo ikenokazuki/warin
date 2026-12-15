@@ -4,7 +4,7 @@ import type {
   RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { z } from "zod";
-import { lookupActiveInvite } from "../../auth/invitations.ts";
+import { lookupActiveInvite, lookupSignedInvite } from "../../auth/invitations.ts";
 import { listActiveSignerGroupCredentials } from "../../auth/webauthn.ts";
 import {
   confirmSigningIntent,
@@ -17,6 +17,7 @@ import {
   verifyPqEnroll,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
+import { inviteStatusOf } from "../../contracts/signer-portal.ts";
 import { formatContentDisposition, HttpError } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
@@ -36,6 +37,8 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
 
   r.get("/:token", (c) => {
     const token = c.req.param("token");
+    const signed = lookupSignedInvite(services.db, token);
+    if (signed) return c.json({ mode: "status", status: inviteStatusOf(services.db, signed.contractSignerId) });
     const invite = lookupActiveInvite(services.db, token);
 
     const info = services.db
@@ -73,6 +76,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       .all(invite.contractId, info["current_version"] as number);
 
     return c.json({
+      mode: "sign",
       contractId: info["contract_id"],
       title: info["title"],
       counterpartyName: info["counterparty_name"],
