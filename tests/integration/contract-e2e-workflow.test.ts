@@ -372,6 +372,11 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       });
       expect(certV2.certificateVersion).toBe(2);
       expect(certV2.canonicalPayload.supersedesCertificateId).toBe(certV1Row.id);
+      // One consent time per party: the signer's signature is the consent, so there is no separate signing time.
+      for (const p of certV2.canonicalPayload.parties) {
+        expect(p.agreedServerRecordedAt).toMatch(/Z$/);
+        expect("serverSignedAt" in p).toBe(false);
+      }
 
       // 8. Electronic Bookkeeping Act search, CSV, and bulk ZIP export
       const searchRes = searchContracts(db, {

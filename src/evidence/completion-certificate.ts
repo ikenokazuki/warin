@@ -31,7 +31,6 @@ export interface CompletionCertificateParty {
   /** signerKeyFingerprint of the passkey and the ML-DSA-65 key ("" if none), as passed to the verifier's --signer-fingerprint. */
   signerKeyFingerprint: string;
   agreedServerRecordedAt: string;
-  serverSignedAt: string;
   intentEventId: string;
 }
 
@@ -162,7 +161,7 @@ async function renderCertificatePdf(payload: CompletionCertificatePayload): Prom
       8.5
     );
     writeLine(
-      `   Auth: ${p.authMethod} | Agreed (Server UTC): ${p.agreedServerRecordedAt} | Signed (Server UTC): ${p.serverSignedAt}`,
+      `   Auth: ${p.authMethod} | Agreed (Server UTC): ${p.agreedServerRecordedAt}`,
       8.5
     );
     writeLine(
@@ -414,7 +413,6 @@ export async function issueCompletionCertificate(
           ? signerKeyFingerprint(new Uint8Array(intent.public_key), new Uint8Array(intent.mldsa65_public_key))
           : "",
       agreedServerRecordedAt: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
-      serverSignedAt: s.signed_at ?? intent?.confirmed_at ?? "",
       intentEventId: intent?.id ?? "",
     };
   });
