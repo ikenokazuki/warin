@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { SignerApiError, signerApiFetch } from "../lib/signer-api.ts";
+import { bitcoinStatusLabel } from "../lib/bitcoin-text.ts";
 import { signerStatusLines } from "../lib/signer-status.ts";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
@@ -47,7 +48,7 @@ function ContractCard({ c }: { c: PortalContract }) {
               {d.tsa.label ? `（${d.tsa.label}）` : ""}
             </p>
           )}
-          {d.bitcoinStatus && <p>Bitcoin への記録: {d.bitcoinStatus}</p>}
+          {d.bitcoinStatus && <p>Bitcoin の記録の状態: {bitcoinStatusLabel(d.bitcoinStatus)}</p>}
         </>
       )}
     </li>
