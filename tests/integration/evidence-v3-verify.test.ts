@@ -401,7 +401,7 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
   test("entries that inflate past the cap together, and too many entries, are left unchecked at once by the API and the verifier", async () => {
     // Two real deflate bombs, each under the cap alone: about 130 KiB on disk.
     const zeros = new Uint8Array(Math.floor(MAX_EVIDENCE_UNCOMPRESSED_BYTES / 2) + 1);
-    const bomb = zipSync({ "document.pdf": zeros, "document-frozen.pdf": zeros }, { level: 1 });
+    const bomb = zipSync({ "document.pdf": zeros, "completion-certificate.pdf": zeros }, { level: 1 });
     expect(bomb.length).toBeLessThan(512 * 1024);
     const t0 = performance.now();
     refused(await verifyEvidencePackageOffline({ zipBytes: bomb }, {}, {}, {}, serverCap));

@@ -29,13 +29,13 @@ import {
 export const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
 
 /**
- * The most a package Warin makes can hold once inflated: the frozen and the final PDF, each allowed twice the upload limit
- * (freezing writes object streams out as plain objects; the final one adds stamps and a document timestamp), plus one
- * package limit for the rest: the completion certificate (about 3 MiB with its font), the consents and the audit log
- * (about 200 bytes per redacted record).
+ * The most a package Warin makes can hold once inflated: the final PDF, allowed twice the upload limit (freezing writes
+ * object streams out as plain objects; the final one adds stamps and a document timestamp; the frozen PDF is its prefix),
+ * plus one package limit for the rest: the completion certificate (about 3 MiB with its font), the consents and the
+ * audit log.
  */
 export const MAX_EVIDENCE_UNCOMPRESSED_BYTES =
-  4 * APP_PROTOCOL_CONSTANTS.MAX_PDF_BYTES + APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
+  2 * APP_PROTOCOL_CONSTANTS.MAX_PDF_BYTES + APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
 /** 10 files plus 9 per signer: over 1,000 signers. */
 export const MAX_EVIDENCE_ENTRIES = 10_000;
 
@@ -197,7 +197,6 @@ export async function verifyEvidencePackageOffline(
 
   const requiredFiles = [
     "document.pdf",
-    "document-frozen.pdf",
     "completion-certificate.pdf",
     "completion-certificate.json",
     "evidence.cbor",
@@ -230,21 +229,26 @@ export async function verifyEvidencePackageOffline(
   const pdfBytes = files["document.pdf"]!;
   const pdfSha256 = sha256Hex(pdfBytes);
   const pdfSha384 = sha384Hex(pdfBytes);
-  const frozenPdfBytes = files["document-frozen.pdf"]!;
+  // The frozen PDF is not stored: every later step is an incremental update, so it is the start of document.pdf.
+  const frozenPdfBytes = pdfBytes.subarray(0, manifest.frozen_pdf.size_bytes);
   const frozenPdfSha256 = sha256Hex(frozenPdfBytes);
+  const frozenOk =
+    timingSafeEqualHex(frozenPdfSha256, manifest.frozen_pdf.sha256) && frozenPdfBytes.length === manifest.frozen_pdf.size_bytes;
   const docHashOk =
     timingSafeEqualHex(pdfSha256, manifest.final_pdf.sha256) &&
     timingSafeEqualHex(pdfSha384, manifest.final_pdf.sha384) &&
     pdfBytes.length === manifest.final_pdf.size_bytes &&
-    timingSafeEqualHex(frozenPdfSha256, manifest.frozen_pdf.sha256) &&
-    frozenPdfBytes.length === manifest.frozen_pdf.size_bytes;
+    frozenOk;
 
   const documentHash: VerificationItemResult = docHashOk
     ? { status: "valid", detail: `Final and frozen PDF hashes match (${pdfBytes.length} bytes final)` }
     : { status: "invalid", detail: "Final or frozen PDF hash/size mismatch against Evidence Manifest" };
 
   // 2. The final PDF must be exactly the frozen PDF plus the stamps each signer consented to
-  const finalPdfRendering = await checkFinalPdfRendering(files, manifest, frozenPdfBytes, pdfSha256);
+  // Rendered only from the genuine frozen PDF: from any other start it would rebuild a forged document.pdf itself.
+  const finalPdfRendering: VerificationItemResult = frozenOk
+    ? await checkFinalPdfRendering(files, manifest, frozenPdfBytes, pdfSha256)
+    : { status: "invalid", detail: "FROZEN_PDF_MISMATCH: the start of document.pdf is not the frozen PDF in the manifest" };
 
   // 5. Completion Certificate JSON & PDF verification
   const certJsonSha = sha256Hex(files["completion-certificate.json"]!);

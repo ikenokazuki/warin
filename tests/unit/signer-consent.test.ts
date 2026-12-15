@@ -112,11 +112,6 @@ describe("Passkey consent verification (offline)", () => {
       expect({ name, consent: report.checks.signerConsents[0]?.status }).toEqual({ name, consent: "invalid" });
       expect(report.overallStatus).toBe("invalid");
     }
-    const frozenTampered = rezip((f) => {
-      f["document-frozen.pdf"] = flipMiddleByte(f["document-frozen.pdf"]!);
-    });
-    const frozenReport = await verifyEvidencePackageOffline({ zipBytes: frozenTampered }, {});
-    expect(frozenReport.overallStatus).toBe("invalid");
   });
 
   test("a package with one signer removed is invalid even with the remaining fingerprint", async () => {
