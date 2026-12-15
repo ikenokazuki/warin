@@ -31,6 +31,10 @@ async function main(): Promise<void> {
   const server = Bun.serve({
     hostname: config.host,
     port: config.port,
+    // Bun's default, made explicit. It closes a connection on which no byte arrives for 10 s; an upload that keeps
+    // sending is not cut (a 32 MiB verify request at 5 Mbit/s, 53 s, succeeds). 4 s or less would also close uploads
+    // still arriving (measured on Bun 1.4.0). There is no limit on a request's total time (docs/THREAT_MODEL.md).
+    idleTimeout: 10,
     fetch: (req, srv) => app.fetch(req, { peerIp: srv.requestIP(req)?.address }),
   });
 
