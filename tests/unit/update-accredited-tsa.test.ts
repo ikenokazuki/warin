@@ -10,17 +10,18 @@ describe("update-accredited-tsa", () => {
   test("parses the ministry page", () => {
     const html = readFileSync(join(import.meta.dir, "../fixtures/mic/timestamp-page.html"), "utf8");
     const rows = parseMicTimestampPage(html);
+    const z = (n: string) => `https://www.soumu.go.jp/main_content/${n}.zip`;
     expect(rows).toEqual([
+      { name: "セイコータイムスタンプサービス", provider: "セイコーソリューションズ株式会社", zipUrls: [z("001080141")] },
       {
-        name: "試験タイムスタンプサービス",
-        provider: "試験株式会社",
-        zipUrl: "https://www.soumu.go.jp/files/test-service-a.zip",
+        name: "タイムスタンプサービス DiaStamp",
+        provider: "三菱電機デジタルイノベーション株式会社",
+        zipUrls: [z("001080142"), z("001017600")],
       },
-      {
-        name: "別の試験サービス",
-        provider: "別の試験株式会社",
-        zipUrl: "https://example.invalid/files/test-service-b.zip",
-      },
+      { name: "アマノタイムスタンプサービス3161", provider: "アマノ株式会社", zipUrls: [z("001087275")] },
+      { name: "認定タイムスタンプ byGMO", provider: "GMOグローバルサイン株式会社", zipUrls: [z("001087276")] },
+      { name: "タイムスタンプサービス iScign", provider: "サイエンスパーク株式会社", zipUrls: [z("001087277")] },
+      { name: "ウイングアークタイムスタンプサービス", provider: "ウイングアーク1st株式会社", zipUrls: [z("001087278")] },
     ]);
   });
 

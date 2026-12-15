@@ -133,6 +133,7 @@ export function mergeAccreditedList(previous: AccreditedTsaList, fetched: Fetche
   const seen = new Set(fetched.services.flatMap((s) => s.certificates.map((c) => c.sha256)));
   const services: AccreditedTsaService[] = fetched.services.map((s) => {
     const certificates: AccreditedCert[] = s.certificates.map((c) => {
+      // A certificate listed again after it was closed keeps its first date and reopens, so the gap counts as listed.
       return { ...c, firstListed: prevCerts.get(c.sha256)?.firstListed ?? fetched.listDate, lastListed: null };
     });
     const old = previous.services.find((p) => p.id === s.id);
