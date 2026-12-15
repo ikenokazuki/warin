@@ -4,6 +4,7 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { apiFetch } from "../lib/api.ts";
 import { withoutPrfResults } from "../lib/pq-consent-key.ts";
 import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
+import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
 /** Screen 10: Electronic Bookkeeping Act Search & Export */
 export function SearchPage() {
@@ -135,10 +136,260 @@ export function AuditLogPage() {
   );
 }
 
-/** Screen 12: DigiCert TSA and Bitcoin anchoring consent, backup management */
+type TsaKind = "accredited" | "custom" | "digicert";
+type TsaAuthMethod = "none" | "basic" | "client_cert";
+
+interface TsaSettingsView {
+  settings: {
+    kind: TsaKind;
+    accreditedServiceId: string | null;
+    displayName: string;
+    endpoint: string;
+    authMethod: TsaAuthMethod;
+    trustedRootPem: string | null;
+    enabled: boolean;
+    adminConsentedAt: string | null;
+  };
+  secrets: { basicAuth: boolean; clientCert: boolean; clientKey: boolean };
+  accreditedServices: Array<{ id: string; name: string; provider: string }>;
+  accreditedListDate: string;
+  notice: string;
+}
+
+interface TsaTestResult {
+  status: "valid" | "invalid" | "indeterminate" | "failed";
+  reason?: string;
+  genTime: string | null;
+  signerSubject: string | null;
+  signerNotAfter: string | null;
+  label: string | null;
+  listMaybeStale: boolean;
+}
+
+const DIGICERT_ENDPOINT = "http://timestamp.digicert.com";
+const TSA_KINDS: Array<[TsaKind, string]> = [
+  ["accredited", "認定 TSA（総務大臣の認定を受けた時刻認証業務）"],
+  ["custom", "独自の TSA"],
+  ["digicert", "DigiCert（認定でない TSA）"],
+];
+const TSA_AUTH_METHODS: Array<[TsaAuthMethod, string]> = [
+  ["none", "なし"],
+  ["basic", "Basic 認証"],
+  ["client_cert", "クライアント証明書"],
+];
+const inlineLabel = { display: "flex", gap: 8, alignItems: "center" } as const;
+const inlineInput = { width: "auto", margin: 0 } as const;
+
+function reauthAware(e: unknown, fallback: string): string {
+  const m = e instanceof Error ? e.message : "";
+  return m.includes("REAUTH_REQUIRED")
+    ? "安全のため、ログインし直してから保存してください（ログインから 5 分以内に限り保存できます）。"
+    : m || fallback;
+}
+
+function secretLine(name: string, found: boolean) {
+  return (
+    <li key={name}>
+      <span className="mono">{name}</span>: {found ? "見つかりました" : "見つかりません"}
+    </li>
+  );
+}
+
+/** One RFC 3161 TSA: an accredited service, a custom TSA or DigiCert. Secrets stay in files on the server. */
+function TsaSettingsCard({ data, onSaved }: { data: TsaSettingsView; onSaved: () => Promise<void> }) {
+  const s = data.settings;
+  const [kind, setKind] = useState<TsaKind>(s.kind);
+  const [serviceId, setServiceId] = useState(s.accreditedServiceId ?? "");
+  const [displayName, setDisplayName] = useState(s.kind === "custom" ? s.displayName : "");
+  const [endpoint, setEndpoint] = useState(s.endpoint);
+  const [authMethod, setAuthMethod] = useState<TsaAuthMethod>(s.authMethod);
+  const [rootPem, setRootPem] = useState(s.trustedRootPem ?? "");
+  const [enabled, setEnabled] = useState(s.enabled);
+  const [consented, setConsented] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [test, setTest] = useState<TsaTestResult | null>(null);
+
+  const chooseKind = (k: TsaKind) => {
+    setKind(k);
+    if (k === "digicert") setEndpoint(DIGICERT_ENDPOINT);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setStatus("");
+    try {
+      await apiFetch("/settings/timestamp", {
+        method: "PUT",
+        body: JSON.stringify({
+          kind,
+          ...(kind === "accredited" ? { accreditedServiceId: serviceId } : {}),
+          ...(kind === "custom" ? { displayName, trustedRootPem: rootPem } : {}),
+          endpoint,
+          authMethod,
+          enabled,
+          consented,
+        }),
+      });
+      setStatus("TSA の設定を保存しました。");
+      setTest(null);
+      await onSaved();
+    } catch (e2) {
+      setStatus(reauthAware(e2, "TSA の設定を保存できませんでした"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTest = async () => {
+    setBusy(true);
+    setStatus("");
+    setTest(null);
+    try {
+      setTest(await apiFetch<TsaTestResult>("/settings/timestamp/test", { method: "POST" }));
+    } catch (e2) {
+      setStatus(e2 instanceof Error ? e2.message : "接続を試せませんでした");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card">
+      <h3 id="tsa-heading">タイムスタンプ（TSA）</h3>
+      <p>{data.notice}</p>
+      <p>
+        現在の状態: <strong>{s.enabled && s.adminConsentedAt ? "有効" : "無効"}</strong>（{s.displayName}）
+      </p>
+      <form aria-labelledby="tsa-heading" onSubmit={(e) => void handleSave(e)}>
+        <fieldset style={{ border: 0, padding: 0, margin: "0 0 12px" }}>
+          <legend style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>種類</legend>
+          {TSA_KINDS.map(([value, text]) => (
+            <label key={value} style={inlineLabel}>
+              <input type="radio" name="tsa-kind" style={inlineInput} checked={kind === value} onChange={() => chooseKind(value)} />
+              {text}
+            </label>
+          ))}
+        </fieldset>
+
+        {kind === "accredited" && (
+          <>
+            <label htmlFor="tsa-service">サービス（認定の一覧の日付: {data.accreditedListDate}）</label>
+            <select id="tsa-service" name="tsa-service" value={serviceId} onChange={(e) => setServiceId(e.target.value)} required>
+              <option value="">選んでください</option>
+              {data.accreditedServices.map((sv) => (
+                <option key={sv.id} value={sv.id}>
+                  {sv.name}（{sv.provider}）
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+
+        {kind === "custom" && (
+          <>
+            <label htmlFor="tsa-name">表示名（100 文字まで）</label>
+            <input id="tsa-name" name="tsa-name" value={displayName} maxLength={100} onChange={(e) => setDisplayName(e.target.value)} />
+          </>
+        )}
+
+        <label htmlFor="tsa-endpoint">接続先 URL（http または https）</label>
+        <input
+          id="tsa-endpoint"
+          name="tsa-endpoint"
+          type="url"
+          value={endpoint}
+          maxLength={2048}
+          required
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          onChange={(e) => setEndpoint(e.target.value)}
+        />
+
+        <fieldset style={{ border: 0, padding: 0, margin: "0 0 12px" }}>
+          <legend style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>認証方式</legend>
+          {TSA_AUTH_METHODS.map(([value, text]) => (
+            <label key={value} style={inlineLabel}>
+              <input type="radio" name="tsa-auth" style={inlineInput} checked={authMethod === value} onChange={() => setAuthMethod(value)} />
+              {text}
+            </label>
+          ))}
+        </fieldset>
+
+        {authMethod !== "none" && (
+          <div className="notice">
+            秘密のファイル（サーバーのシークレットのフォルダに置きます。画面からは入れられず、ここにも表示しません）
+            <ul>
+              {authMethod === "basic"
+                ? secretLine("tsa-basic-auth", data.secrets.basicAuth)
+                : [secretLine("tsa-client-cert", data.secrets.clientCert), secretLine("tsa-client-key", data.secrets.clientKey)]}
+            </ul>
+          </div>
+        )}
+
+        {kind === "custom" && (
+          <>
+            <label htmlFor="tsa-root">ルート証明書（PEM）</label>
+            <textarea
+              id="tsa-root"
+              name="tsa-root"
+              rows={6}
+              className="mono"
+              value={rootPem}
+              required
+              spellCheck={false}
+              onChange={(e) => setRootPem(e.target.value)}
+            />
+          </>
+        )}
+
+        <label style={inlineLabel}>
+          <input type="checkbox" name="tsa-consent" style={inlineInput} checked={consented} required={enabled} onChange={(e) => setConsented(e.target.checked)} />
+          外へ送る先は、設定した TSA と、その証明書が示す失効の情報のサーバーです。送るのはハッシュだけで、PDF の本文や個人情報は送りません。これに同意します。
+        </label>
+        <label style={inlineLabel}>
+          <input type="checkbox" name="tsa-enabled" style={inlineInput} checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          有効にする
+        </label>
+
+        <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            設定を保存する
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void handleTest()}>
+            接続を試す
+          </button>
+        </div>
+      </form>
+
+      <div role="status" style={{ marginTop: 12 }}>
+        {status && <p>{status}</p>}
+        {test &&
+          (test.status === "valid" ? (
+            <div className="notice">
+              <p>接続できました。{test.label}</p>
+              {test.genTime && <p>時刻: {formatJapanTime(test.genTime)}</p>}
+              {test.signerSubject && <p>TSA の証明書: {test.signerSubject}</p>}
+              {test.signerNotAfter && <p>証明書の期限: {formatJapanTime(test.signerNotAfter)}</p>}
+              {test.listMaybeStale && <p>一覧が古い可能性があります（一覧の日付: {data.accreditedListDate}）</p>}
+            </div>
+          ) : (
+            <div className="notice notice-error">
+              {test.status === "failed" ? "TSA からタイムスタンプを取れませんでした" : "取ったタイムスタンプを確かめられませんでした"}
+              （{test.reason}）
+            </div>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+/** Screen 12: TSA and Bitcoin anchoring consent, backup management */
 export function AdminSettingsPage() {
   const data = useLoaderData() as {
-    tsa: { provider: { enabled: number; endpoint: string; admin_consented_at: string | null }; disclaimer: string };
+    tsa: TsaSettingsView;
     bitcoin: {
       enabled: boolean;
       calendars: string[];
@@ -151,20 +402,6 @@ export function AdminSettingsPage() {
   const [err, setErr] = useState("");
   const [restoreReport, setRestoreReport] = useState<string>("");
   const [passkeyResult, setPasskeyResult] = useState("");
-
-  const handleToggleTsa = async (enable: boolean) => {
-    setErr("");
-    try {
-      await apiFetch("/settings/timestamp", {
-        method: "PUT",
-        body: JSON.stringify({ enabled: enable, consented: enable, consentVersion: "v1" }),
-      });
-      setMsg(`DigiCert TSA 設定を更新しました (enabled=${enable})`);
-      await revalidator.revalidate();
-    } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : "設定更新エラー");
-    }
-  };
 
   const handleToggleBitcoin = async (enable: boolean) => {
     setErr("");
@@ -221,19 +458,7 @@ export function AdminSettingsPage() {
       {err && <div className="notice notice-error">{err}</div>}
       {msg && <div className="notice">{msg}</div>}
 
-      <div className="card">
-        <h3>DigiCert TSA 設定（同意ベース）</h3>
-        <p>{data.tsa.disclaimer}</p>
-        <p>現在の状態: <strong>{data.tsa.provider?.enabled === 1 ? "有効" : "無効"}</strong> ({data.tsa.provider?.endpoint})</p>
-        <div style={{ display: "flex", gap: 10 }}>
-          <button type="button" className="btn btn-primary" onClick={() => void handleToggleTsa(true)}>
-            同意して DigiCert TSA を有効化
-          </button>
-          <button type="button" className="btn" onClick={() => void handleToggleTsa(false)}>
-            無効化する
-          </button>
-        </div>
-      </div>
+      <TsaSettingsCard data={data.tsa} onSaved={() => revalidator.revalidate()} />
 
       <div className="card">
         <h3>Bitcoin への記録（OpenTimestamps）</h3>

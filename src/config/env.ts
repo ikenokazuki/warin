@@ -7,8 +7,6 @@ export const APP_PROTOCOL_CONSTANTS = {
   AUDIT_SCHEMA_VERSION: 1,
   EVIDENCE_MANIFEST_PROTOCOL_VERSION: "jp-contract-evidence-v4",
   COMPLETION_CERT_SCHEMA_VERSION: 2,
-  DEFAULT_TSA_PROVIDER_ID: "digicert",
-  DEFAULT_TSA_ENDPOINT: "http://timestamp.digicert.com",
   MAX_PDF_BYTES: 25 * 1024 * 1024,
   MAX_EVIDENCE_PACKAGE_BYTES: 32 * 1024 * 1024,
   MAX_JSON_BODY_BYTES: 2 * 1024 * 1024,
@@ -27,6 +25,8 @@ export interface AppRuntimeConfig {
   evidenceDir: string;
   backupsDir: string;
   dataMwkFile: string;
+  /** Folder of the TSA secret files (tsa-basic-auth, tsa-client-cert, tsa-client-key); they never enter the DB. */
+  tsaSecretsDir: string;
   rpId: string;
   expectedOrigin: string;
   rpName: string;
@@ -58,6 +58,7 @@ export function loadAppConfig(overrides?: Partial<AppRuntimeConfig>): AppRuntime
     evidenceDir: overrides?.evidenceDir ?? process.env["EVIDENCE_DIR"] ?? `${dataDir}/evidence`,
     backupsDir: overrides?.backupsDir ?? process.env["BACKUPS_DIR"] ?? `${dataDir}/backups`,
     dataMwkFile: overrides?.dataMwkFile ?? process.env["DATA_MWK_FILE"] ?? "/run/secrets/data-mwk",
+    tsaSecretsDir: overrides?.tsaSecretsDir ?? process.env["TSA_SECRETS_DIR"] ?? "/run/secrets",
     rpId,
     expectedOrigin,
     rpName: overrides?.rpName ?? process.env["RP_NAME"] ?? "Japanese Self-Hosted Contract Infra",

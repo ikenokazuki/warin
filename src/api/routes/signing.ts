@@ -20,6 +20,7 @@ import {
 import { inviteStatusOf } from "../../contracts/signer-portal.ts";
 import { formatContentDisposition, HttpError } from "../middleware/security.ts";
 import { verifyAndStartSignerSession } from "./signer-portal.ts";
+import { tsaContextOf } from "../../evidence/tsa-settings.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
 function toWorkflowDeps(services: ApiServices): WorkflowDeps {
@@ -30,6 +31,7 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
     rpId: services.config.rpId,
     expectedOrigin: services.config.expectedOrigin,
     rpName: services.config.rpName,
+    tsa: tsaContextOf(services),
   };
 }
 

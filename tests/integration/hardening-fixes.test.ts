@@ -27,11 +27,8 @@ import {
 import { issueSignatureInvite } from "../../src/auth/invitations.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { issueCompletionCertificate } from "../../src/evidence/completion-certificate.ts";
-import {
-  buildSaltedCoreCommitment,
-  requestAndRecordTimestamp,
-  type TimestampProvider,
-} from "../../src/evidence/tsa.ts";
+import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "../../src/evidence/tsa.ts";
+import { resolveActiveTsa } from "../../src/evidence/tsa-settings.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { enrollSignerPqKey, pqConsentSignatureB64, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
@@ -54,17 +51,8 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       const blobStore = new EncryptedBlobStore(join(dir, "blobs"), dataMwk, 1);
 
       const { rootPem, provider } = await createTestTsa();
-      let failNext = true;
-      const flakyProvider: TimestampProvider = {
-        providerId: "digicert",
-        async submit(tsqDer, endpoint) {
-          if (failNext) {
-            failNext = false;
-            throw new Error("TSA_HTTP_503");
-          }
-          return provider.submit(tsqDer, endpoint);
-        },
-      };
+      provider.failNext(1);
+      const tsaOverrides = { provider, trustedRootPems: [rootPem] };
 
       const cfg = loadAppConfig({
         dataDir: dir,
@@ -83,8 +71,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         blobStore,
         dataMwk32: dataMwk,
         setupToken: TEST_SETUP_TOKEN,
-        tsaProvider: flakyProvider,
-        tsaTrustedRootPem: rootPem,
+        tsa: tsaOverrides,
       });
 
       const initRes = await app.fetch(
@@ -119,9 +106,9 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       );
       const { contractId } = (await createRes.json()) as { contractId: string };
 
-      db.query(
-        "UPDATE timestamp_provider_settings SET enabled = 1, admin_consented_at = ?1, consent_version = 'v1' WHERE provider_id = 'digicert'"
-      ).run(new Date().toISOString());
+      db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1, consent_version = 'tsa-v1' WHERE id = 1").run(
+        new Date().toISOString()
+      );
 
       const commitment = buildSaltedCoreCommitment({
         contractId,
@@ -135,10 +122,9 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
       const failedReceipt = await requestAndRecordTimestamp(db, {
         contractId,
         commitment,
-        provider: flakyProvider,
-        trustedRootPem: rootPem,
+        active: resolveActiveTsa(db, { dataDir: dir, secretsDir: join(dir, "secrets"), overrides: tsaOverrides })!,
       });
-      expect(failedReceipt!.status).toBe("failed");
+      expect(failedReceipt.status).toBe("failed");
 
       // Retry via HTTP API -> attaches valid RFC 3161 response
       const retryRes = await app.fetch(
@@ -238,6 +224,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         rpId: "127.0.0.1",
         expectedOrigin: "http://127.0.0.1",
         rpName: "Seq Corp",
+        tsa: { dataDir: dir, secretsDir: join(dir, "secrets") },
       };
 
       // Setup Contract A (2 signers) and Contract B (1 signer)
@@ -741,6 +728,7 @@ describe("Integration: TSA Verify/Retry, Stages Contract Scoping, Sequence Enfor
         rpId: cfg.rpId,
         expectedOrigin: cfg.expectedOrigin,
         rpName: cfg.rpName,
+        tsa: { dataDir: dir, secretsDir: join(dir, "secrets") },
       };
       const app = createApp({
         config: cfg,

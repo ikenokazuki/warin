@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as asn1js from "asn1js";
 import { unzipSync } from "fflate";
@@ -10,6 +10,7 @@ import {
   type AccreditedTsaList,
   type FetchedAccreditedList,
 } from "./evidence/accredited-tsa.ts";
+import { bundledTsaRootPems, dnString } from "./evidence/tsa.ts";
 
 export const MIC_TIMESTAMP_PAGE_URL =
   "https://www.soumu.go.jp/main_sosiki/joho_tsusin/top/ninshou-law/timestamp.html";
@@ -35,21 +36,6 @@ export function parseMicTimestampPage(
     out.push({ name: cells[0], provider: cells[1], zipUrl: new URL(href, baseUrl).href });
   }
   return out;
-}
-
-const DN_NAMES: Record<string, string> = {
-  "2.5.4.3": "CN",
-  "2.5.4.6": "C",
-  "2.5.4.7": "L",
-  "2.5.4.8": "ST",
-  "2.5.4.10": "O",
-  "2.5.4.11": "OU",
-};
-
-function dnString(name: pkijs.RelativeDistinguishedNames): string {
-  return name.typesAndValues
-    .map((t) => `${DN_NAMES[t.type] ?? t.type}=${String((t.value.valueBlock as { value?: unknown }).value ?? "")}`)
-    .join(", ");
 }
 
 function certInfo(der: Uint8Array) {
@@ -140,10 +126,7 @@ async function main(): Promise<void> {
   const rows = parseMicTimestampPage(decodeHtml(page.bytes, page.contentType));
   if (rows.length === 0) throw new Error("no services found on the ministry page; the page layout may have changed");
 
-  const dir = join(import.meta.dir, "evidence/trust-anchors");
-  const rootPems = readdirSync(dir)
-    .filter((f) => f.endsWith(".pem"))
-    .map((f) => readFileSync(join(dir, f), "utf8"));
+  const rootPems = bundledTsaRootPems();
 
   const today = new Date().toISOString().slice(0, 10);
   const allDers: Uint8Array[] = [];

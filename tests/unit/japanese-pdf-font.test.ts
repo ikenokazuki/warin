@@ -39,6 +39,7 @@ describe("Unit: Bundled Japanese TTF Font in Completion Certificates", () => {
         rpId: "example.jp",
         expectedOrigin: "https://example.jp",
         rpName: "Test",
+        tsa: { dataDir: dir, secretsDir: join(dir, "secrets") },
       };
 
       const { tenantId, ownerUserId } = await initializeTenantAndOwner(deps, {

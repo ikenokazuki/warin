@@ -10,6 +10,7 @@ import { appendAuditEvent, verifyAuditChain, type RedactedAuditEvent, type Store
 import { contractAuditEventIds } from "./contract-audit-scope.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
 import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "./tsa.ts";
+import { resolveActiveTsa, type TsaContext } from "./tsa-settings.ts";
 
 /** Passkey consent of one signer; the files live under signer-consents/<seq6>-<signer_id>/. */
 export interface SignerConsentManifest {
@@ -256,6 +257,7 @@ export async function sealEvidencePackage(
     contractId: string;
     actorUserId: string;
     actorRole: string;
+    tsa: TsaContext;
   }
 ): Promise<SealedEvidencePackage> {
   const contract = db
@@ -374,7 +376,7 @@ export async function sealEvidencePackage(
     throw new Error(`AUDIT_CHAIN_BROKEN_BEFORE_SEAL: ${auditPreCheck.error}`);
   }
 
-  // Step 1 & 2 (27.9): Build salted Evidence Core Commitment & optionally submit to configured RFC 3161 TSA (DigiCert)
+  // Step 1 & 2 (27.9): Build salted Evidence Core Commitment & optionally submit to the configured RFC 3161 TSA
   const commitment = buildSaltedCoreCommitment({
     contractId: opts.contractId,
     documentVersion: contract.current_version,
@@ -384,10 +386,10 @@ export async function sealEvidencePackage(
     auditChainRoot: auditPreCheck.rootHash,
   });
 
-  const tsaReceipt = await requestAndRecordTimestamp(db, {
-    contractId: opts.contractId,
-    commitment,
-  });
+  const activeTsa = resolveActiveTsa(db, opts.tsa);
+  const tsaReceipt = activeTsa
+    ? await requestAndRecordTimestamp(db, { contractId: opts.contractId, commitment, active: activeTsa })
+    : null;
   if (tsaReceipt) {
     appendAuditEvent(db, {
       tenantId: contract.tenant_id,

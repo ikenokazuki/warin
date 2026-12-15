@@ -28,6 +28,7 @@ import type { EvidenceManifest } from "../../evidence/package.ts";
 import { issueCompletionCertificate } from "../../evidence/completion-certificate.ts";
 import { sanitizeSvg } from "../../pdf/stamps.ts";
 import { formatContentDisposition, HttpError, requireSession } from "../middleware/security.ts";
+import { tsaContextOf } from "../../evidence/tsa-settings.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 import { getBitcoinAnchorSummary } from "../../evidence/bitcoin/anchor-store.ts";
 
@@ -39,6 +40,7 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
     rpId: services.config.rpId,
     expectedOrigin: services.config.expectedOrigin,
     rpName: services.config.rpName,
+    tsa: tsaContextOf(services),
   };
 }
 

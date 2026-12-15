@@ -121,8 +121,9 @@ describe("Bitcoin anchor setting", () => {
       const { fc, session } = await ownerWithContract(env);
       expect((await setBitcoin(env, session, { enabled: true, consented: true })).status).toBe(200);
       await signAllParties(env, fc);
-      await sealEvidencePackage(env.db, env.deps.blobStore, { contractId: fc.contractId, actorUserId: fc.ownerUserId, actorRole: "owner" });
-      await sealEvidencePackage(env.db, env.deps.blobStore, { contractId: fc.contractId, actorUserId: fc.ownerUserId, actorRole: "owner" });
+      const seal = { contractId: fc.contractId, actorUserId: fc.ownerUserId, actorRole: "owner", tsa: env.deps.tsa };
+      await sealEvidencePackage(env.db, env.deps.blobStore, seal);
+      await sealEvidencePackage(env.db, env.deps.blobStore, seal);
       expect(anchorRows(env)).toHaveLength(1);
     } finally {
       env.close();
