@@ -15,6 +15,8 @@ import {
   withoutPrfResults,
 } from "../lib/pq-consent-key.ts";
 import { localDateIso } from "../lib/dates.ts";
+import { SignerApiError, signerFetch } from "../lib/signer-api.ts";
+import { signerStatusLines, type SignerInviteStatus } from "../lib/signer-status.ts";
 import { passkeySetupActions, prfReportedUnavailable, type PasskeyState } from "../lib/passkey-setup.ts";
 import {
   isStampLikeFieldType,
@@ -119,7 +121,75 @@ function buildInitialOwnFields(info: SignerInviteInfo): UiStampField[] {
 }
 
 /** Screen 7: Accountless External Signer Landing, Self-Stamping & Identity Declaration */
+/** The dashboard URL with a copy button; shown to signers who have signed. */
+function DashboardUrlNote() {
+  const url = `${window.location.origin}/signer`;
+  return (
+    <section aria-labelledby="signer-dashboard-heading" style={{ marginTop: 14 }}>
+      <h3 id="signer-dashboard-heading" style={{ fontSize: 15 }}>署名した方のダッシュボード</h3>
+      <p className="mono" style={{ wordBreak: "break-all" }}>{url}</p>
+      <CopyButton text={url} label="URL をコピー" />
+      <p style={{ fontSize: 12, color: "var(--text-muted)" }}>ブックマークしておくと、次からはここから入れます。</p>
+    </section>
+  );
+}
+
+/** The invite URL of a signer who already signed: status only; files need the passkey. */
+function SignerStatusPage({ status }: { status: SignerInviteStatus }) {
+  const { token } = useParams();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const lines = signerStatusLines(status);
+
+  const enter = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const opts = await signerFetch<{
+        challengeId: string;
+        options: Parameters<typeof startAuthentication>[0]["optionsJSON"];
+      }>(`/sign/${token}/portal/options`, { method: "POST" });
+      const response = await startAuthentication({ optionsJSON: opts.options });
+      await signerFetch(`/sign/${token}/portal/verify`, {
+        method: "POST",
+        body: JSON.stringify({ challengeId: opts.challengeId, response }),
+      });
+      navigate("/signer");
+    } catch (e) {
+      setErr(
+        e instanceof SignerApiError && e.code === "NO_SIGNER_PASSKEY"
+          ? "パスキーが登録されていません。発行者に再設定を依頼してください。"
+          : "パスキーでの確認に失敗しました。もう一度お試しください。"
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="container" style={{ maxWidth: 680 }}>
+      <div className="card">
+        <h2>{status.title}</h2>
+        <p>{lines.own}</p>
+        <p>{lines.contract}</p>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void enter()}>
+          パスキーでダッシュボードへ
+        </button>
+        {err && <div className="notice notice-error" role="alert" style={{ marginTop: 10 }}>{err}</div>}
+        <DashboardUrlNote />
+      </div>
+    </div>
+  );
+}
+
 export function SignerLandingPage() {
+  const info = useLoaderData() as { mode?: string; status?: SignerInviteStatus };
+  if (info.mode === "status" && info.status) return <SignerStatusPage status={info.status} />;
+  return <SignerSigningPage />;
+}
+
+function SignerSigningPage() {
   const { token } = useParams();
   const info = useLoaderData() as SignerInviteInfo;
   const navigate = useNavigate();
@@ -876,6 +946,8 @@ export function SignerCompletedPage() {
             </p>
           </section>
         )}
+
+        <DashboardUrlNote />
 
         {isOperatorSession && (
           <div style={{ display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap" }}>

@@ -42,12 +42,25 @@ describe("Copyable messages", () => {
     expect(noChat).not.toContain("チャット");
   });
 
+  test("completion notice has the signer dashboard URL", () => {
+    const msg = buildCompletionNoticeMessage({
+      contractTitle: "業務委託契約",
+      finalPdfSha256: "b".repeat(64),
+      frozenPdfSha256: frozen,
+      evidenceZipSha256: "c".repeat(64),
+      dashboardUrl: "https://example.jp/signer",
+      signers: [],
+    });
+    expect(msg).toContain("■ 署名した方のダッシュボード（パスキーで入れます）:\n  https://example.jp/signer");
+  });
+
   test("completion notice contains hashes and fingerprints but no zip attachment wording", () => {
     const msg = buildCompletionNoticeMessage({
       contractTitle: "業務委託契約",
       finalPdfSha256: "b".repeat(64),
       frozenPdfSha256: frozen,
       evidenceZipSha256: "c".repeat(64),
+      dashboardUrl: "https://example.jp/signer",
       signers: [
         { displayName: "佐藤 花子", email: "sato@example.jp", confirmedAt: "2026-12-13T01:00:00.000Z", signerKeyFingerprint: "0123456789abcdef".repeat(4) },
         { displayName: "鈴木 一郎", email: "suzuki@example.jp", confirmedAt: "2026-12-13T02:00:00.000Z", signerKeyFingerprint: "fedcba9876543210".repeat(4) },

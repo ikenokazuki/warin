@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 
 export const pageErrors: string[] = [];
@@ -92,10 +92,10 @@ export async function forgetCsrf(page: Page): Promise<void> {
   });
 }
 
-export async function addAuthenticator(page: Page, { prf }: { prf: boolean }): Promise<void> {
+export async function addAuthenticator(page: Page, { prf }: { prf: boolean }): Promise<{ cdp: CDPSession; authenticatorId: string }> {
   const c = await page.context().newCDPSession(page);
   await c.send("WebAuthn.enable");
-  await c.send("WebAuthn.addVirtualAuthenticator", {
+  const { authenticatorId } = await c.send("WebAuthn.addVirtualAuthenticator", {
     options: {
       protocol: "ctap2",
       transport: "internal",
@@ -106,6 +106,7 @@ export async function addAuthenticator(page: Page, { prf }: { prf: boolean }): P
       hasPrf: prf,
     },
   });
+  return { cdp: c, authenticatorId };
 }
 
 /** A one-page A4 PDF made on the spot, so no document file lives in the repository. */
