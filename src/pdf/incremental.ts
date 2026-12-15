@@ -107,7 +107,7 @@ export function parsePdfXrefChain(pdf: Buffer): XrefState {
     }
     if (cursor === latestStartXref) {
       const info = trailerDict.match(/\/Info\s+\d+\s+\d+\s+R/)?.[0];
-      const id = trailerDict.match(/\/ID\s*\[[^\]]*\]/)?.[0];
+      const id = arrayEntryAt(trailerDict, "ID")?.text;
       trailerExtra = [info, id].filter(Boolean).join(" ");
     }
     if (!latestRootRef) {
@@ -138,19 +138,27 @@ export function getPageObjectNumbers(
   const pagesMatch = catalog.dict.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
   if (!pagesMatch || !pagesMatch[1]) throw new Error("/Pages ref not found in Catalog");
   const result: number[] = [];
+  // A node listed twice would make the walk exponential (shared kids at every level); a page tree never does that.
+  const seen = new Set<number>();
+  // The nodes of a page tree are separate objects, so their dictionaries together fit in the file; more means they overlap.
+  let dictBytes = 0;
 
   const visit = (nodeNum: number, depth: number) => {
     if (depth > 16) throw new Error("Page tree too deep");
+    if (seen.has(nodeNum)) throw new Error(`Page tree revisits object ${nodeNum}`);
+    seen.add(nodeNum);
     const offset = objects.get(nodeNum);
     if (offset === undefined) throw new Error(`Missing PDF object ${nodeNum}`);
     const node = readIndirectObjectDict(text, offset);
+    dictBytes += node.dict.length;
+    if (dictBytes > text.length) throw new Error("Page tree dictionaries overlap");
     if (/\/Type\s*\/Page\b/.test(node.dict) && !/\/Type\s*\/Pages\b/.test(node.dict)) {
       result.push(nodeNum);
       return;
     }
-    const kidsMatch = node.dict.match(/\/Kids\s*\[([^\]]*)\]/);
-    if (!kidsMatch || !kidsMatch[1]) throw new Error("/Kids not found in Pages node");
-    for (const m of kidsMatch[1].matchAll(/(\d+)\s+\d+\s+R/g)) {
+    const kids = arrayEntryAt(node.dict, "Kids");
+    if (!kids?.inner) throw new Error("/Kids not found in Pages node");
+    for (const m of kids.inner.matchAll(/\b(\d{1,10})\s{1,32}\d{1,5}\s{1,32}R/g)) {
       visit(Number(m[1]), depth + 1);
     }
   };
@@ -159,13 +167,24 @@ export function getPageObjectNumbers(
   return result;
 }
 
+/**
+ * The first `/Key [ ... ]` in a dict: its whole text, its inner text and where "[" and "]" are. Found with search and
+ * indexOf, so it stays linear on untrusted input (a regex `[^\]]*` rescans to the end for every unclosed "[").
+ */
+function arrayEntryAt(dict: string, key: string): { text: string; inner: string; open: number; close: number } | null {
+  const at = dict.search(new RegExp(`\\/${key}\\s*\\[`));
+  const open = at === -1 ? -1 : dict.indexOf("[", at);
+  const close = open === -1 ? -1 : dict.indexOf("]", open);
+  if (close === -1) return null;
+  return { text: dict.slice(at, close + 1), inner: dict.slice(open + 1, close), open, close };
+}
+
 function upsertArrayEntryInDict(dict: string, key: string, refToAdd: string): string {
-  const keyRegex = new RegExp(`(\\/${key}\\s*\\[)([^\\]]*)(\\])`);
-  const match = dict.match(keyRegex);
-  if (match) {
-    const inner = match[2]!.trim();
+  const entry = arrayEntryAt(dict, key);
+  if (entry) {
+    const inner = entry.inner.trim();
     const updated = inner ? `${inner} ${refToAdd}` : refToAdd;
-    return dict.replace(keyRegex, `$1 ${updated} $3`);
+    return `${dict.slice(0, entry.open + 1)} ${updated} ${dict.slice(entry.close)}`;
   }
   return dict.slice(0, -2) + ` /${key} [ ${refToAdd} ] >>`;
 }

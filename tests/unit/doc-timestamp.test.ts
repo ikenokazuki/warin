@@ -7,6 +7,7 @@ import {
   appendDss,
   listDocTimestamps,
   rebuildTimestampedPdf,
+  rebuildTimestampSteps,
 } from "../../src/pdf/doc-timestamp.ts";
 import {
   buildIncrementalPdfAppend,
@@ -156,5 +157,138 @@ describe("document timestamp", () => {
   test("refuses a token larger than the reservation", async () => {
     const big = async () => new Uint8Array(DOC_TIMESTAMP_RESERVED_BYTES + 1);
     await expect(appendDocTimestamp(await makePdf(), big)).rejects.toThrow("DOC_TIMESTAMP_TOO_LARGE");
+  });
+});
+
+/** A classic-xref PDF whose object i + 1 is bodies[i], with extra trailer text. */
+function rawPdf(bodies: string[], trailerExtra = ""): Uint8Array {
+  let s = "%PDF-1.7\n";
+  const offsets = bodies.map((body, i) => {
+    const at = s.length;
+    s += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return at;
+  });
+  const xrefAt = s.length;
+  s += `xref\n0 ${bodies.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
+  s += `trailer\n<< /Size ${bodies.length + 1} /Root 1 0 R${trailerExtra} >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(s, "latin1"));
+}
+
+/** Runs f and returns how long it took and what it threw, if anything. */
+async function timed(f: () => unknown): Promise<{ ms: number; error: unknown }> {
+  const t = performance.now();
+  let error: unknown = null;
+  try {
+    await f();
+  } catch (err) {
+    error = err;
+  }
+  return { ms: performance.now() - t, error };
+}
+
+const catalog = "<< /Type /Catalog /Pages 2 0 R >>";
+const opened = (pdf: Uint8Array) => {
+  const buf = Buffer.from(pdf);
+  return { state: parsePdfXrefChain(buf), text: buf.toString("latin1") };
+};
+
+describe("hostile PDF structure stays cheap to read", () => {
+  test("a page tree that lists a node twice is refused at once", () => {
+    // Shared kids at every level would make the walk exponential.
+    const { state, text } = opened(rawPdf([catalog, "<< /Type /Pages /Kids [ 3 0 R 3 0 R ] /Count 2 >>", "<< /Type /Page /Parent 2 0 R >>"]));
+    expect(() => getPageObjectNumbers(text, state.objects, 1)).toThrow("Page tree revisits object 3");
+  });
+
+  test("page dictionaries nested inside each other are refused in linear time", async () => {
+    // Kids lists 20,000 pages; each page's dictionary holds the next, so every one runs to the end of the file.
+    const k = 20_000;
+    let s = "%PDF-1.7\n";
+    const offsets: number[] = [s.length];
+    s += `1 0 obj\n${catalog}\nendobj\n`;
+    offsets.push(s.length);
+    s += `2 0 obj\n<< /Type /Pages /Kids [ ${Array.from({ length: k }, (_, i) => `${i + 3} 0 R`).join(" ")} ] >>\nendobj\n`;
+    for (let i = 0; i < k; i++) {
+      offsets.push(s.length);
+      s += `${i + 3} 0 obj << /Type /Page /X `;
+    }
+    s += `${" >>".repeat(k)}\n`;
+    const xrefAt = s.length;
+    s += `xref\n0 ${k + 3}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
+    s += `trailer\n<< /Size ${k + 3} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+    const { state, text } = opened(new Uint8Array(Buffer.from(s, "latin1")));
+    const { ms, error } = await timed(() => getPageObjectNumbers(text, state.objects, 1));
+    expect(String(error)).toContain("Page tree dictionaries overlap");
+    expect(ms).toBeLessThan(2000);
+  });
+
+  test("many unclosed /Kids arrays are read in linear time", async () => {
+    const { state, text } = opened(rawPdf([catalog, `<< /Type /Pages ${"/Kids[".repeat(60_000)} >>`]));
+    const { ms, error } = await timed(() => getPageObjectNumbers(text, state.objects, 1));
+    expect(String(error)).toContain("/Kids not found");
+    expect(ms).toBeLessThan(2000);
+  });
+
+  test("many unclosed /Annots arrays on the page do not slow down the document timestamp", async () => {
+    const pdf = rawPdf([catalog, "<< /Type /Pages /Kids [ 3 0 R ] /Count 1 >>", `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] ${"/Annots[".repeat(50_000)} >>`]);
+    let out: Uint8Array = new Uint8Array();
+    const { ms, error } = await timed(async () => {
+      out = await appendDocTimestamp(pdf, async () => Uint8Array.of(0x30, 0x00));
+    });
+    expect(error).toBeNull();
+    expect(listDocTimestamps(out)).toHaveLength(1);
+    expect(ms).toBeLessThan(2000);
+  });
+
+  test("many unclosed /ID arrays in the trailer are read in linear time", async () => {
+    const pdf = rawPdf([catalog, "<< /Type /Pages /Kids [ ] /Count 0 >>"], ` ${"/ID[".repeat(60_000)}`);
+    let trailerExtra = "unread";
+    const { ms } = await timed(() => {
+      trailerExtra = parsePdfXrefChain(Buffer.from(pdf)).trailerExtra;
+    });
+    expect(trailerExtra).toBe("");
+    expect(ms).toBeLessThan(2000);
+  });
+
+  test("a long run of digits in the DSS arrays is read in linear time", async () => {
+    const pdf = rawPdf([`<< /Type /Catalog /Pages 2 0 R /DSS << /Certs [ ${"1".repeat(150_000)} ] >> >>`, "<< /Type /Pages /Kids [ ] /Count 0 >>"]);
+    const { ms, error } = await timed(() => appendDss(pdf, { certs: [], ocsps: [], crls: [] }));
+    expect(error).toBeNull();
+    expect(ms).toBeLessThan(2000);
+  });
+
+  test("an unclosed indirect DSS array is refused in linear time", async () => {
+    const pdf = rawPdf([
+      "<< /Type /Catalog /Pages 2 0 R /DSS 3 0 R >>",
+      "<< /Type /Pages /Kids [ ] /Count 0 >>",
+      "<< /Type /DSS /Certs 4 0 R >>",
+      "[".repeat(100_000),
+    ]);
+    const { ms, error } = await timed(() => appendDss(pdf, { certs: [], ocsps: [], crls: [] }));
+    expect(error).not.toBeNull();
+    expect(ms).toBeLessThan(2000);
+  });
+
+  test("a DSS that lists one stream more times than the PDF could hold is refused", async () => {
+    const base = await makePdf();
+    const stamped = Buffer.from(await appendDocTimestamp(base, async () => Uint8Array.of(0x30, 0x00)));
+    const state = parsePdfXrefChain(stamped);
+    const text = stamped.toString("latin1");
+    const rootNum = parseRefNum(state.rootRef);
+    const root = readIndirectObjectDict(text, state.objects.get(rootNum)!).dict;
+    const big = Buffer.alloc(1024 * 1024, 0x41);
+    const [streamNum, dssNum] = [state.size, state.size + 1];
+    const crafted = buildIncrementalPdfAppend(
+      stamped,
+      state,
+      state.size + 2,
+      [
+        { objNum: streamNum, rawBody: Buffer.concat([Buffer.from(`<< /Length ${big.length} >>\nstream\n`), big, Buffer.from("\nendstream")]) },
+        { objNum: dssNum, rawBody: Buffer.from(`<< /Type /DSS /Certs [ ${`${streamNum} 0 R `.repeat(50)}] >>`) },
+        { objNum: rootNum, rawBody: Buffer.from(root.replace(/>>\s*$/, ` /DSS ${dssNum} 0 R >>`), "latin1") },
+      ],
+      state.trailerExtra
+    );
+    const { error } = await timed(() => rebuildTimestampSteps(base, new Uint8Array(crafted)));
+    expect(String(error)).toContain("DSS_STREAMS_EXCEED_PDF");
   });
 });
