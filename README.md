@@ -51,7 +51,7 @@ GitHub Container Registry (GHCR) から配布済みイメージを取得でき�
 
 ```bash
 # 配布イメージを取得（バージョン指定推奨）
-podman pull ghcr.io/ikenokazuki/warin:v0.4.1
+podman pull ghcr.io/ikenokazuki/warin:v0.5.0
 # または最新安定版:
 podman pull ghcr.io/ikenokazuki/warin:latest
 
@@ -80,16 +80,16 @@ podman run -d --name warin \
   -v "$HOME/contract-data:/data:Z" \
   -e EXPECTED_ORIGIN=https://contract.example.jp \
   -e RP_ID=contract.example.jp \
-  ghcr.io/ikenokazuki/warin:v0.4.1
+  ghcr.io/ikenokazuki/warin:v0.5.0
 ```
 
 > **補足**: コンテナは UID/GID 10001 の 1 プロセスで動き、capability を持ちません。データディレクトリは `scripts/podman-init-data.sh` が UID 10001 の持ち物にします。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
 
 > **初期設定**: 起動後の画面で行う初期設定（組織と最初の管理者の登録）には、サーバーの起動ログに出る使い捨てのトークンが要ります（「setup token」の行。例: `podman logs warin`、Quadlet で動かしているときは `journalctl --user -u japanese-contract`）。トークンはメモリにだけあり、起動のたびに変わります。管理者のパスキーを登録する前に中断したとき（別のブラウザで開いた・時間切れなど）は、サイトを開くと初期設定の画面に案内されます。ログに出ているトークン（起動し直したときは新しいトークン）を入れると、パスキーの登録から再開できます。有効な管理者のパスキーがあるあいだの起動では出ません。管理者がパスキーをすべて失くしたときの手順は [docs/OPERATIONS.md](docs/OPERATIONS.md) の「管理者のパスキーを失くしたとき」にあります。
 
-### 3.4 v0.4.0 からの更新
+### 3.4 v0.4.x からの更新
 
-イメージを新しい版に入れ替えて起動し直すだけです（DB の変更はありません）。
+イメージを新しい版に入れ替えて起動し直すだけです。起動時に DB から使わなくなった TOTP の表が消されます（v0.5.0 から管理者のログインはパスキーだけで、TOTP と復旧コードは廃止しました）。管理画面の「パスキーを追加」で、別の端末にもパスキーを作っておくことを勧めます。
 
 ### 3.5 v0.3.x からの更新
 
