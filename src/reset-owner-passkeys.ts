@@ -6,11 +6,12 @@ import { appendAuditEvent } from "./evidence/audit-chain.ts";
 /**
  * For an administrator who lost every passkey: revokes the organization users' passkeys and sessions (signers'
  * passkeys stay). Setup then becomes resumable (setupStage), so the next start prints a setup token.
- * Run by the operator inside the container; only the operator can also read that token in the log.
+ * The operator runs it with the app stopped (docs/OPERATIONS.md): a running server could finish a login or a passkey
+ * registration that was in flight after this commit, and would keep the token it was started with.
  */
 export function resetOwnerPasskeys(db: Database, now = new Date()): { passkeys: number; sessions: number } {
   const nowIso = now.toISOString();
-  // IMMEDIATE: the running server may write at the same time; take the write lock before reading the audit chain.
+  // IMMEDIATE: should a server still be running on the DB, take the write lock before reading the audit chain.
   return db
     .transaction(() => {
       const tenant = db.query("SELECT id FROM tenants LIMIT 1").get() as { id: string } | null;
@@ -43,7 +44,7 @@ if (import.meta.main) {
     const { passkeys, sessions } = resetOwnerPasskeys(db);
     console.log(
       `管理者のパスキー ${passkeys} 件とログイン中のセッション ${sessions} 件を無効にしました。\n` +
-        "コンテナを再起動すると、起動ログに初期設定のトークン（「setup token」の行）が出ます。" +
+        "アプリを起動すると、起動ログに初期設定のトークン（「setup token」の行）が出ます。" +
         "サイトの初期設定の画面でそのトークンを入れ、新しいパスキーを登録してください。"
     );
   } catch (err) {

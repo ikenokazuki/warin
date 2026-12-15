@@ -18,17 +18,20 @@
 
 管理者のログインはパスキーだけです。同期するパスキー（iCloud キーチェーン、Google パスワードマネージャーなど）を使うと、端末を失くしても別の端末からログインできます。すべてのパスキーを失くしたときは、運営者が次の手順で登録し直させます。
 
-1. コンテナの中でコマンドを動かし、管理者のパスキーとログイン中のセッションを無効にする（署名者のパスキーには触れません）。
+1. アプリを止める（例: `podman stop warin`、Quadlet なら `systemctl --user stop japanese-contract`）。動かしたままだと、処理中のログインやパスキーの登録がコマンドのあとに通ってしまうことがあります。
+2. 同じイメージに同じデータディレクトリを付けてコマンドを 1 回動かし、管理者のパスキーとログイン中のセッションを無効にする（署名者のパスキーには触れません。`DATA_MWK` は要りません）。
 
    ```sh
-   podman exec warin /usr/local/bin/bun run /app/src/reset-owner-passkeys.ts
+   podman run --rm --network none -v "$HOME/contract-data:/data:Z" \
+     --entrypoint /usr/local/bin/bun localhost/japanese-contract:local \
+     run /app/src/reset-owner-passkeys.ts
    ```
 
-   Quadlet で動かしているときのコンテナ名は、既定では `systemd-japanese-contract` です。
-2. コンテナを再起動する（例: `podman restart warin`、Quadlet なら `systemctl --user restart japanese-contract`）。
-3. 起動ログの「setup token」の行のトークンをサイトの初期設定の画面に入れ、新しいパスキーを登録する（初期設定の再開と同じ手順です。4. の 5 を参照）。
+   イメージとデータディレクトリは、アプリを動かしているときと同じものにしてください。
+3. アプリを起動する（例: `podman start warin`、Quadlet なら `systemctl --user start japanese-contract`）。
+4. 起動ログの「setup token」の行のトークンをサイトの初期設定の画面に入れ、新しいパスキーを登録する（初期設定の再開と同じ手順です。4. の 5 を参照）。
 
-無効にしたことは監査記録に `USER_PASSKEYS_RESET` として、再開は `SETUP_RESUMED` として残ります。コマンドを動かせるのも、起動ログを読めるのも運営者だけなので、外からこの手順を始めることはできません。
+無効にしたことは監査記録に `USER_PASSKEYS_RESET` として、再開は `SETUP_RESUMED` として残ります。コマンドを動かせるのも、起動ログを読めるのも運営者だけなので、外からこの手順を始めることはできません。トークンを入れると管理者のセッションになるので、起動ログを読める人は運営者だけにしておいてください。
 
 ## 4. v0.2.x からの更新（DB の作り直し）
 

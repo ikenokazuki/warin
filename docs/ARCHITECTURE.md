@@ -61,7 +61,7 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
 - サーバーは assertion と ML-DSA 署名の両方を検証し、同意を記録する。この記録がその署名者の署名の完了になる（署名者は `SIGNED`、招待は使用済み）。
 - 署名の順番は強制しない。署名者の並び（甲・乙）は表示用に残す。
 - 同意できるのは署名者ごとに最新の署名意思だけ。新しい署名意思を作ると、同意していない古い署名意思の押印設定の写しを消し、古い方での同意は `INTENT_SUPERSEDED` で断る。
-- 署名者の本人確認はパスキー（`userVerification: "required"`）だけで行う。管理者のログインもパスキーだけ（すべて失くしたときは運営者が `src/reset-owner-passkeys.ts` で無効にし、初期設定の再開で登録し直す。docs/OPERATIONS.md）。
+- 署名者の本人確認はパスキー（`userVerification: "required"`）だけで行う。管理者のログインもパスキーだけ（すべて失くしたときは運営者がアプリを止めて `src/reset-owner-passkeys.ts` で無効にし、初期設定の再開で登録し直す。docs/OPERATIONS.md）。
 
 ### 3.4 鍵の指紋
 
