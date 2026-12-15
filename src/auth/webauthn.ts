@@ -208,6 +208,9 @@ export async function verifyAndStoreWebAuthnRegistration(
     nowMs?: number;
   }
 ): Promise<{ credentialRecordId: string; credentialId: string; userVerified: boolean }> {
+  // The PRF output is the seed of the signer's ML-DSA key: it must never reach the server (as for consent and enroll).
+  const ext = opts.response.clientExtensionResults as { prf?: { results?: unknown } } | undefined;
+  if (ext?.prf?.results !== undefined) throw new Error("PRF_OUTPUT_MUST_NOT_BE_SENT");
   const nowMs = opts.nowMs ?? Date.now();
   const ch = consumeValidChallenge(db, {
     challengeId: opts.challengeId,

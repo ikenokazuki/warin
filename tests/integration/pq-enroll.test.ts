@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { createPqEnrollChallenge, verifyPqEnroll } from "../../src/contracts/workflow.ts";
+import {
+  createInviteSignerWebAuthnRegOptions,
+  createPqEnrollChallenge,
+  declareSignerIdentityAndReview,
+  verifyPqEnroll,
+} from "../../src/contracts/workflow.ts";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import { signerKeyFingerprint } from "../../src/crypto/pqc/mldsa.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
@@ -18,7 +23,7 @@ import {
   TEST_RP_ID,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
-import type { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
+import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 
@@ -167,6 +172,34 @@ describe("enrolling the signer's ML-DSA-65 key", () => {
       expect(res.status).toBe(400);
       expect(((await res.json()) as { error: string }).error).toBe("PRF_OUTPUT_MUST_NOT_BE_SENT");
       expect(credentialRows(env)).toEqual(before);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("prf output in the registration response is rejected and nothing is stored", async () => {
+    const env = await createTestEnv("pq-register-prf");
+    try {
+      const signer = await oneSignerContract(env);
+      declareSignerIdentityAndReview(env.deps, {
+        inviteToken: signer.inviteToken,
+        declaredName: "乙 太郎",
+        declaredOrganization: "乙株式会社",
+        declaredTitle: "担当",
+      });
+      const auth = new TestVirtualAuthenticator();
+      await auth.init();
+      const reg = await createInviteSignerWebAuthnRegOptions(env.deps, signer.inviteToken);
+      const response = await auth.register(reg.options.challenge, TEST_ORIGIN, TEST_RP_ID);
+      const res = await callApi(env.app, `/sign/${signer.inviteToken}/webauthn/register/verify`, {
+        body: {
+          challengeId: reg.challengeId,
+          response: { ...response, clientExtensionResults: { prf: { enabled: true, results: { first: "AAAA" } } } },
+        },
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("PRF_OUTPUT_MUST_NOT_BE_SENT");
+      expect(credentialRows(env)).toEqual([]);
     } finally {
       env.close();
     }
