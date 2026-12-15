@@ -45,6 +45,14 @@ export function getTsaSettings(db: Database): TsaSettings {
   };
 }
 
+/**
+ * Every root ever registered for a custom TSA (table tsa_custom_roots, append-only), for checking what is already sealed:
+ * a token from an earlier custom TSA still verifies after the kind changes or the root is replaced.
+ */
+export function registeredCustomTsaRootPems(db: Database): string[] {
+  return (db.query("SELECT pem FROM tsa_custom_roots ORDER BY id").all() as Array<{ pem: string }>).map((r) => r.pem);
+}
+
 /** TSA credentials, read from files only; never stored, returned or logged. */
 export interface TsaSecrets {
   basicAuth?: { user: string; password: string };

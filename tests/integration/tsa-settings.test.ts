@@ -4,7 +4,19 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
-import { addUser, callApi, createTestEnv, initHttpSession, sessionFor, type HttpSession, type TestEnv } from "../helpers/app-fixture.ts";
+import { sha256Hex } from "../../src/crypto/hashing.ts";
+import {
+  addUser,
+  callApi,
+  createFrozenContract,
+  createTestEnv,
+  initHttpSession,
+  loadEvidenceZip,
+  sessionFor,
+  signAllParties,
+  type HttpSession,
+  type TestEnv,
+} from "../helpers/app-fixture.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
 
 const PASSWORD = "p4ss-W0rd-xyz-secret";
@@ -201,6 +213,46 @@ describe("TSA settings API", () => {
       const operatorId = addUser(env, session.tenantId, "operator", "operator@example.jp");
       res = await callApi(env.app, "/settings/timestamp/test", { method: "POST", session: sessionFor(env, session.tenantId, operatorId) });
       expect(res.status).toBe(403);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("what a custom TSA sealed stays valid in the app after the kind changes and after its root is replaced", async () => {
+    const tsa = await createTestTsa();
+    const env = await createTestEnv("tsa-custom-roots", { tsa: { provider: tsa.provider } });
+    try {
+      const fc = await createFrozenContract(env, { parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }] });
+      const session = sessionFor(env, fc.tenantId, fc.ownerUserId);
+      expect((await put(env, session, custom({ trustedRootPem: tsa.rootPem, authMethod: "none" }))).status).toBe(200);
+      const { zipBytes } = loadEvidenceZip(env, await signAllParties(env, fc));
+      const receipt = env.db.query("SELECT id, status FROM timestamp_receipts WHERE contract_id = ?1").get(fc.contractId) as { id: string; status: string };
+      expect(receipt.status).toBe("attached");
+
+      // The public verify page, the receipt check and the backup restore check.
+      const statuses = async () => {
+        const body = { packageZipBase64: Buffer.from(zipBytes).toString("base64"), packageSha256: sha256Hex(zipBytes) };
+        const pkg = (await (await callApi(env.app, "/verify/package", { body })).json()) as { overallStatus: string; checks: { tsaTimestamp: { status: string } } };
+        const again = (await (await callApi(env.app, `/timestamps/${receipt.id}/verify`, { session })).json()) as { status: string };
+        const backup = new Uint8Array(await (await callApi(env.app, "/backup/create", { method: "POST", session })).arrayBuffer());
+        const restore = (await (
+          await callApi(env.app, "/backup/restore/validate", { session, body: { backupZipBase64: Buffer.from(backup).toString("base64") } })
+        ).json()) as { valid: boolean; errors: string[] };
+        return { pkg: [pkg.checks.tsaTimestamp.status, pkg.overallStatus], receipt: again.status, restore: restore.errors };
+      };
+      const allValid = { pkg: ["valid", "valid"], receipt: "valid", restore: [] };
+      expect(await statuses()).toEqual(allValid);
+
+      const digicert = { kind: "digicert", endpoint: "http://timestamp.digicert.com", authMethod: "none", enabled: false, consented: false };
+      expect((await put(env, session, digicert)).status).toBe(200);
+      expect(await statuses()).toEqual(allValid);
+
+      const replaced = await createTestTsa();
+      expect((await put(env, session, custom({ trustedRootPem: replaced.rootPem, authMethod: "none" }))).status).toBe(200);
+      expect(await statuses()).toEqual(allValid);
+      // Saving the same root again keeps one copy of it.
+      expect((await put(env, session, custom({ trustedRootPem: replaced.rootPem, authMethod: "none" }))).status).toBe(200);
+      expect(env.db.query("SELECT pem FROM tsa_custom_roots ORDER BY id").all()).toEqual([{ pem: tsa.rootPem }, { pem: replaced.rootPem }]);
     } finally {
       env.close();
     }

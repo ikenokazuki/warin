@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { sha256Hex } from "../crypto/hashing.ts";
 import { createOnlineDatabaseBackup, openDatabase } from "../db/database.ts";
 import { verifyAuditChain, type StoredAuditEvent } from "../evidence/audit-chain.ts";
+import { registeredCustomTsaRootPems } from "../evidence/tsa-settings.ts";
 import { verifyEvidencePackageOffline } from "../evidence/verifier.ts";
 import { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 
@@ -178,7 +179,7 @@ export async function validateAndRestoreBackup(opts: {
             contentType: "application/zip",
           }
         );
-        const ver = await verifyEvidencePackageOffline({ zipBytes });
+        const ver = await verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPems: registeredCustomTsaRootPems(db) });
         if (ver.overallStatus === "invalid") {
           errors.push(`EVIDENCE_PACKAGE_INVALID: ${pkg.id}`);
         } else {
