@@ -145,10 +145,9 @@ export async function validateAndRestoreBackup(opts: {
     dbIntegrityOk = check?.integrity_check === "ok";
     if (!dbIntegrityOk) errors.push("SQLITE_INTEGRITY_CHECK_FAILED");
 
-    const auditEvents = db
-      .query("SELECT * FROM audit_events ORDER BY sequence ASC")
-      .all() as StoredAuditEvent[];
-    const auditRes = verifyAuditChain(auditEvents);
+    const auditRes = verifyAuditChain(
+      db.query("SELECT * FROM audit_events ORDER BY sequence ASC").iterate() as IterableIterator<StoredAuditEvent>
+    );
     auditChainValid = auditRes.valid;
     if (!auditChainValid) errors.push(`AUDIT_CHAIN_INVALID: ${auditRes.error}`);
 
