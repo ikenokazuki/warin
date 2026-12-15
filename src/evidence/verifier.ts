@@ -36,7 +36,7 @@ export const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
  */
 export const MAX_EVIDENCE_UNCOMPRESSED_BYTES =
   2 * APP_PROTOCOL_CONSTANTS.MAX_PDF_BYTES + APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
-/** 10 files plus 9 per signer: over 1,000 signers. */
+/** 9 files plus 9 per signer: over 1,000 signers. */
 export const MAX_EVIDENCE_ENTRIES = 10_000;
 
 export type TrustBundleVerifyStatus = "valid" | "invalid" | "indeterminate";
@@ -230,10 +230,12 @@ export async function verifyEvidencePackageOffline(
   const pdfSha256 = sha256Hex(pdfBytes);
   const pdfSha384 = sha384Hex(pdfBytes);
   // The frozen PDF is not stored: every later step is an incremental update, so it is the start of document.pdf.
-  const frozenPdfBytes = pdfBytes.subarray(0, manifest.frozen_pdf.size_bytes);
+  // The size comes from the manifest: CBOR gives one of 2^53 or more as a BigInt, which subarray would throw on.
+  const frozenSize: unknown = manifest.frozen_pdf.size_bytes;
+  const frozenSizeOk = Number.isSafeInteger(frozenSize) && (frozenSize as number) > 0 && (frozenSize as number) <= pdfBytes.length;
+  const frozenPdfBytes = frozenSizeOk ? pdfBytes.subarray(0, frozenSize as number) : new Uint8Array(0);
   const frozenPdfSha256 = sha256Hex(frozenPdfBytes);
-  const frozenOk =
-    timingSafeEqualHex(frozenPdfSha256, manifest.frozen_pdf.sha256) && frozenPdfBytes.length === manifest.frozen_pdf.size_bytes;
+  const frozenOk = frozenSizeOk && timingSafeEqualHex(frozenPdfSha256, manifest.frozen_pdf.sha256);
   const docHashOk =
     timingSafeEqualHex(pdfSha256, manifest.final_pdf.sha256) &&
     timingSafeEqualHex(pdfSha384, manifest.final_pdf.sha384) &&
