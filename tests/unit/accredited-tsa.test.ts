@@ -6,6 +6,7 @@ import {
   accreditationLabel,
   classifyAccreditation,
   loadAccreditedTsaList,
+  loadBundledAccreditedTsaList,
   mergeAccreditedList,
   type AccreditedTsaList,
 } from "../../src/evidence/accredited-tsa.ts";
@@ -84,14 +85,15 @@ describe("loadAccreditedTsaList", () => {
   test("uses the newer list", () => {
     const dir = mkdtempSync(join(tmpdir(), "accr-"));
     try {
-      expect(loadAccreditedTsaList(dir).listDate).toBe("2000-01-01");
+      const bundledDate = loadBundledAccreditedTsaList().listDate;
+      expect(loadAccreditedTsaList(dir).listDate).toBe(bundledDate);
       const file = join(dir, "accredited-tsa.json");
-      writeFileSync(file, JSON.stringify({ listDate: "2026-12-15", sourceUrl: "u", services: [] }));
-      expect(loadAccreditedTsaList(dir).listDate).toBe("2026-12-15");
+      writeFileSync(file, JSON.stringify({ listDate: "9999-12-31", sourceUrl: "u", services: [] }));
+      expect(loadAccreditedTsaList(dir).listDate).toBe("9999-12-31");
       writeFileSync(file, "{ broken");
-      expect(loadAccreditedTsaList(dir).listDate).toBe("2000-01-01");
-      writeFileSync(file, JSON.stringify({ listDate: "2026-12-15", services: "x" }));
-      expect(loadAccreditedTsaList(dir).listDate).toBe("2000-01-01");
+      expect(loadAccreditedTsaList(dir).listDate).toBe(bundledDate);
+      writeFileSync(file, JSON.stringify({ listDate: "9999-12-31", services: "x" }));
+      expect(loadAccreditedTsaList(dir).listDate).toBe(bundledDate);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

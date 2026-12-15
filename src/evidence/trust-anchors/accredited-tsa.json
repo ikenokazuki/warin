@@ -1,1 +1,965 @@
-{"listDate":"2000-01-01","sourceUrl":"https://www.soumu.go.jp/main_sosiki/joho_tsusin/top/ninshou-law/timestamp.html","services":[]}
+{
+  "listDate": "2026-12-15",
+  "sourceUrl": "https://www.soumu.go.jp/main_sosiki/joho_tsusin/top/ninshou-law/timestamp.html",
+  "services": [
+    {
+      "id": "ab67633ed5df",
+      "name": "セイコータイムスタンプサービス",
+      "provider": "セイコーソリューションズ株式会社",
+      "certificates": [
+        {
+          "sha256": "740e937f3a2388f8f3e0d6fb7b452f806c85ebb04b563a863300df623df6e800",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W01-102",
+          "notAfter": "2033-12-30",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "071443cbb0367f5e591cc4b9643f1bf1e098ad62864735c10f31a5611b89f981",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W02-102",
+          "notAfter": "2033-12-30",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "5ce4475187d6d567a423d1ac56e30c226cf2b282d66235b2eb5ae33cc3abb0a0",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2Y01-102",
+          "notAfter": "2033-12-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "d7641d667481f01ca68ec75001475fb3335c12ffa7832933da5bb5a8e4cad655",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW01-102",
+          "notAfter": "2033-12-31",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "4eae75bd2f16086aff7249290ad0dc927c606c62134d40a62bb0b031444c4a82",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW02-102",
+          "notAfter": "2033-12-31",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "944d5dac84c363db472f6ebf62119758cffbe3eb4c8bc226879dbdbd2351ea44",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GY01-102",
+          "notAfter": "2033-12-19",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "932953ed52085c93abfae0f438c812808123ecea91bfe6f90215e2f342e58e49",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W03-101",
+          "notAfter": "2034-09-04",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "0e4c2d0228bd0f28a9226f267b2603778eb97ffc26b83dcd4e35cbeb22a88ccc",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W04-101",
+          "notAfter": "2034-09-04",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6b4b8424fbd723ca6250d2631962de010ff7bc72413f3b7545e354f35ac76cd5",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2Y02-101",
+          "notAfter": "2034-09-04",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "d3da23ec99a1d8f679cffbf34c6bfbcaed72df43dcbf1de9621e2722c682f226",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW03-101",
+          "notAfter": "2034-09-05",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "8682c1e299c8106a82d23ea3ddbadeb33a9071ee7b859d23ebf8cad25c0e81e3",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW04-101",
+          "notAfter": "2034-09-05",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "e54774395496627858ae9600b0f5c17a9734e6bf320f8ccfb9b700981f2d01a1",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GY02-101",
+          "notAfter": "2034-09-05",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6b28dd5b6c8467e39bf66f1e001e292bf24c975f68f6d06e5af735c0454ec1e8",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W01-104",
+          "notAfter": "2034-12-09",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "1071bf2d7207bbed216cddd380e4629a8e5bdf105f93fdc8902f5ec7dad76332",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W01-201",
+          "notAfter": "2034-12-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "5f59b792246d21fbf488ca3e970defb298b5ff0f8e9e79a32816147cbf78104a",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W02-104",
+          "notAfter": "2034-12-09",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "1477d2313131e56160956b5887eb9e2e03ad237f8e4e7d05ac4fdf8483de57df",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W02-201",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "21e82afe66fa7703fdd5009ce01ba94895058c788163c09cd00711936b95b76b",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W03-102",
+          "notAfter": "2034-12-09",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "5c03b99a59811875b67145b4bd3d8f9a63dddd73b5b78f76da5098117c3b410d",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W03-201",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6b2d9ae4624d2f00b3261c59d761414a8bc4cedcda753c0ed4cba1fee96ddd4f",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W04-102",
+          "notAfter": "2034-12-09",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "cdbe3525cc74d8b37082767d32b7f78f309c429f575b591cb082f355ec9e8aca",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W04-201",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "e0dc68450f58efb2a15cddb102798f818cbac6440d860283a5bb6622f69414cf",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2Y01-104",
+          "notAfter": "2034-12-09",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "169efb93382fe0a33d0167fa3f9e776c10e4fa366f5723df4b30b4af9a4c79fa",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2Y01-201",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "3570e9f9a8367d957ae376057bf1e37b7455cae8f5615ab6e08a67bac8511b26",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2Y02-102",
+          "notAfter": "2034-12-09",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "94476ae2ff675e61312a4743a9cf5950e025c0661081c2da41f9b5a4c6c726c8",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2Y02-201",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "bc63a5fc8371bd897f99de81b6db171418cecf02a490bfe6f3fbce86576a85de",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW01-104",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "fd2fd1bd75ee3769077ee52367729706fbe9b094e80f1a19d97399386e7c1393",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW02-104",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "201c28ac6b9ae892d9f1778463114c941a5d84c84f9c9acfcd23712437132eb5",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW03-102",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "efa5be434c6840650d49d5841841975cd8303c85c3882e7f882f82cf81423ddb",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW04-102",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "89d404de289f15c39d5542ada9631c29fa696d1d76707e9c220f3d03384ed6f8",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GY01-104",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "f1a1b09f49f8eda26518a8b265e3d882e73cab16bfc52e802d5046f7b4007199",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GY02-102",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6c71e817fecd1fc913f622ecc237e1e9c508530a8fd83369d7a1694cd29c9ef2",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W02-105",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "9b3f24bc8affbf6dc58682cf2ed5f8813fa75f2253282fce29ef612e7c63673c",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2W04-103",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "f9f655daeeb6191f8f73d9605c6fd73eb2f2c2b8ca1a1e70ef7c84be04768e0a",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A2Y02-103",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "504737417f7dc62693ecdad70946123d3d7f87482d9cb5c7e38c3b2ff6c424ff",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W02-202",
+          "notAfter": "2035-09-07",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "78f6f04af9ce6055b06ef3e6b66963f1675efcc5a5a69401ee7893afb84520a4",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W04-202",
+          "notAfter": "2035-09-07",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "fc313a8d3bd4d3d79886a055445c34b365c2d29744169d6e04274d8381bb0ee5",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3Y02-202",
+          "notAfter": "2035-09-07",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "0ba22e82ab0125cd4607b53b360afacf17148aadac003455653245f25b5d9f30",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW02-105",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "deda6c96a4d43218335350976326dd49f8dfc2ef6dfddfafca0fc0defce70b12",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GW04-103",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "90e4212eff920a4c40a33d76f82e5be22c59a2f1784b4b7c1470b453a6207b93",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited GY02-103",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "7cc7aa08d8ccca1b75bd2c25e27875ac3e388dc35813b639a2722ebb03823ce9",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W01-202",
+          "notAfter": "2036-01-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6021ee1fa00bfe098317c7e889b7b196119e1a6f767dc1c0dcef5dda615ed47b",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W03-202",
+          "notAfter": "2036-01-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "71fe174ef43683b8eb5a3e2950d5ae1458c395e885156fcbdad3b40d0aaccb7b",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3Y01-202",
+          "notAfter": "2036-01-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "fac13e1881307cc4fbdb5e59baa3cb60f5d14cd8973b4471a2cdbb46abbc29a4",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W01-203",
+          "notAfter": "2036-08-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "e5e369b9449594fc7626b2da4e186796a477f32f870a1d31d50734d4dc8ee63d",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3Y01-203",
+          "notAfter": "2036-08-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "01c0eed34fc74e5c0f072b7ae43972cd98e4ee724cee926d22fd83815ebcb3e7",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W02-203",
+          "notAfter": "2036-09-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "829b4da4f6cdc7aaded8ed1abeab4e49f4140c7e22a469dac038fe9a89422670",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W04-203",
+          "notAfter": "2036-09-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "46040572c240495aa8a644b4f9b8407b0f65c0a70077919ba2b12b82c851c796",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3Y02-203",
+          "notAfter": "2036-09-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "c922e7a3a5865a6e057a8392e2c544466353201c2440c71ea5603ff6b38a0a3c",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W03-203",
+          "notAfter": "2037-01-17",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "21f68ec83696279fe2f01f6462f655087eae9a19f813421a7e5bff740a078291",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W01-204",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "c594699e362cae46d362c45f97c00c6a0009d597f870d22a2919a280ef04667f",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W02-204",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "3c7d77a0a9c0fbd2a5af01f5c4b98f5585c618bc4d61e11f4945220f261ac4ab",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W03-204",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "45d4f24f33f78e6122ededfa9bfbf04f3744adae4ff24065842e702372b58cf5",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3W04-204",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "790a23d1f9e9e5c522e5672cd09ef8afdf5839539f050ba4878af7ba6c4e7461",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3Y01-204",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "8bc177ac5f6d44c5e63f6a0983937c894622711879b59feb1387741bf9d5c650",
+          "subject": "C=JP, ST=Chiba, L=Chiba, O=Seiko Solutions Inc., OU=Seiko Timestamp Authority, CN=Seiko Timestamp Service. Accredited A3Y02-204",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        }
+      ]
+    },
+    {
+      "id": "45334cbf5a6e",
+      "name": "タイムスタンプサービス DiaStamp",
+      "provider": "三菱電機デジタルイノベーション株式会社",
+      "certificates": [
+        {
+          "sha256": "3a8461a2ace4a0e2c72c1d5357dcbdb45027a4ca2a64de0636e516e71aa6b81f",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Digital Innovation Corporation, OU=DiaStamp Authority, CN=Timestamp Service DiaStamp A2E01-108",
+          "notAfter": "2037-02-23",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "728141ec93f141c7f10934fddef3471ff9cc73b9693886d0cced2c17ff408927",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Digital Innovation Corporation, OU=DiaStamp Authority, CN=Timestamp Service DiaStamp A2E02-108",
+          "notAfter": "2037-02-23",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "ace3c62d7c852536bb0fd7fc5329d3ea5c98556e4aaad72a0437c255fc5dc984",
+          "subject": "C=JP, ST=Tokyo, L=Minato-Ku, O=Mitsubishi Electric Digital Innovation Corporation, OU=DiaStamp Authority, CN=Timestamp Service DiaStamp A2W03-109",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "e32afd2e80cd4e41d28648e74f34f2e8b4bfdd176f1e04a47b92991133ef3dc6",
+          "subject": "C=JP, ST=Tokyo, L=Minato-Ku, O=Mitsubishi Electric Digital Innovation Corporation, OU=DiaStamp Authority, CN=Timestamp Service DiaStamp A2W04-109",
+          "notAfter": "2037-08-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "8525f6fea86700308de4f04a84d3da19023aa88fc0a3b9e51d2bb6ebe498d5f9",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2E03-105",
+          "notAfter": "2033-07-09",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6940c4011dfa0617c33320b6a1a4a64bafd4ea0195965e09f7d05cd78e283e87",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2E04-105",
+          "notAfter": "2034-02-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "e71bb87a93d0767379fb551ed5730d5f743893b28c6cb8273e23d0479d7f9ddc",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2E03-106",
+          "notAfter": "2034-07-17",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "ce97882996eb7e8e276f78f7a86e03f3be20d0648287f050291adc0c2cdf7fe4",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2E04-106",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "282579e7c52d2c69193f0a359b025d5d0229948fa0aea74e433437ca6edc4601",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2E03-107",
+          "notAfter": "2035-05-04",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "c019777bc45b3b51918cdbf0c06d92fef911e8359a029c16675729310e05e0a0",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2W01-106",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "3b065e36d8e39965620b210a15eae49104d8a866db2d543263c553c59ef9658c",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2W02-106",
+          "notAfter": "2034-12-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "2d316a24d881cd75d4c479d96ba9f3461d91d5ab99599e27ac5b3d94dae193bf",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2E04-107",
+          "notAfter": "2036-01-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "d7b43365a177d40466fb6a587c917d337a9b8bd2d0464e02b5494dc78d8fbf5a",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2W01-107",
+          "notAfter": "2036-01-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "8d0c1580af6451b9f83aaaaf4992d8b16dbe220ef4739bfa760b910e119722cc",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Information Network Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2W02-107",
+          "notAfter": "2036-01-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "d6e1e4a9b2fa21900c63117c0be2af5e942ecf205f208edadc8d0cb00ea66cc2",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Digital Innovation Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2W03-108",
+          "notAfter": "2036-08-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "a17e2dd797ca0d6b330a9a78dc39bdc5b7a9e67d3994cb8a354ba82ec78f579d",
+          "subject": "C=JP, ST=Tokyo, L=Minato City, O=Mitsubishi Electric Digital Innovation Corporation, OU=MIND Timestamp Authority, CN=MIND Timestamp Service DiaStamp A2W04-108",
+          "notAfter": "2036-08-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        }
+      ]
+    },
+    {
+      "id": "d83bc4245ae3",
+      "name": "アマノタイムスタンプサービス3161",
+      "provider": "アマノ株式会社",
+      "certificates": [
+        {
+          "sha256": "9bb1d5559f3fa06409783c7a8865eb39d4fa6eaf95779a559e6b0769aee0351a",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:9ACA-848C-8B2A, CN=AMANO-TSU-T2P1-1",
+          "notAfter": "2034-01-15",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "a073692386f767576365564fbd04cc0d3d2cbea4b061034c8ef7924844f5fc2c",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:1720-8531-E357, CN=AMANO-TSU-T2P2-1",
+          "notAfter": "2034-01-15",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "ae68bc124600a93878584d1f63ab81f7be695b51008d987dbc7763e80f0c5e44",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:C5DD-8453-6DA7, CN=AMANO-TSU-T2P3-1",
+          "notAfter": "2034-01-15",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "fc65613984f1f762aa4b41cc387d819e6f52f1b3ecfc426bef938e290a8ef89f",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:8A5B-7459-1643, CN=AMANO-TSU-T2T1-1",
+          "notAfter": "2034-01-15",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "b016420ab1e38ca9f2fe164f14a440a6455e2bb03252ec1b106d55d8bd735838",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:9ACA-848C-8B2A, CN=AMANO-TSU-T2P1-2",
+          "notAfter": "2034-12-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "744e50960db7eb9059afc307f9f3b37ff9dd78b19904ff78a0e4c569a64050ac",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:1720-8531-E357, CN=AMANO-TSU-T2P2-2",
+          "notAfter": "2034-12-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "e0abdebcb89a3924fd3938c0c400c14f45aea5d88360e064d28a540099a36c37",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:C5DD-8453-6DA7, CN=AMANO-TSU-T2P3-2",
+          "notAfter": "2034-12-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "57bf314f404ba6afc495ab6a820db396e1ae961590d6c591ba6f93c3d0b0d574",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:8A5B-7459-1643, CN=AMANO-TSU-T2T1-2",
+          "notAfter": "2034-12-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "f4fdb813282092e82affd19413665d010b228482a5e66e19f1a60ddd12c260a7",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:D420-2845-7C98, CN=AMANO-TSU-T2P4-1",
+          "notAfter": "2035-05-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "c1892011f6ecefde1651b634e65099a193cc99c5de9d9028f5da3814d8fc7185",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:7BA3-2881-3D22, CN=AMANO-TSU-T2P5-1",
+          "notAfter": "2035-05-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "319722d1e63fccb8ecbfad435747fd0943f9848ecfd65f1e5f61404ab496711a",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:0E4F-85C3-6336, CN=AMANO-TSU-T2P7-1",
+          "notAfter": "2035-05-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "a15dce4a417bdc5ce785a8e799bb287b3905455a2fac4421a9cc2c3277b655cc",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:9ACA-848C-8B2A, CN=AMANO-TSU-T2P1-3",
+          "notAfter": "2035-10-26",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "472f3e3f2cc26eead24e30f89f6cbb937ba0574ad182a6df6c45622c10b55ded",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:1720-8531-E357, CN=AMANO-TSU-T2P2-3",
+          "notAfter": "2035-10-26",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "27c8592607611e3a3ae290648cec4cad22bf9d5b93c43e3368af9372d8914265",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:C5DD-8453-6DA7, CN=AMANO-TSU-T2P3-3",
+          "notAfter": "2035-10-26",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "66e4a94f299fdb94827002ec1864e0454f3374cae7eb9bdcc43367a89bf94b15",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:D420-2845-7C98, CN=AMANO-TSU-T2P4-2",
+          "notAfter": "2036-03-26",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "9324d1d7615fd4afd1e6f38ef52550c7659b24d42e645503b21f9c4f33aa6197",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:7BA3-2881-3D22, CN=AMANO-TSU-T2P5-2",
+          "notAfter": "2036-03-26",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "b27fdbc79288be08dd67b7cb168330e72c38efe2ce93ee23862c580586278331",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:0E4F-85C3-6336, CN=AMANO-TSU-T2P7-2",
+          "notAfter": "2036-03-26",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "f43ec45902098b2c3f5f7cb0ffad47e2b5b358f094b068ee9d14df07cea4d12a",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:302C-05E0-D947, CN=AMANO-TSU-T2P1-4",
+          "notAfter": "2036-06-18",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6da5e3611110b9e523063ffcd14ca3b96c285b0cf694e9f55a5f2d141baec68b",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:592C-05E0-D947, CN=AMANO-TSU-T2P2-4",
+          "notAfter": "2036-06-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "2e43988b11a1a726cb9a9917c5a181b6c1de692d99b50a228975a60a6bba1e29",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:5B2C-05E0-D947, CN=AMANO-TSU-T2P3-4",
+          "notAfter": "2036-06-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "f39cd355cd509c492ee7b2b09db653c35044e30142414a6f8eb75d57c1338292",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:9ACA-848C-8B2A, CN=AMANO-TSU-T2P1-5",
+          "notAfter": "2036-09-25",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "54b7ee79d316f4efd1387f4729b1118fa20928feb29ac0085d1690c959b664f0",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:1720-8531-E357, CN=AMANO-TSU-T2P2-5",
+          "notAfter": "2036-09-25",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "9176ca532bfba8d46b0b04a71a043bc1959028faa3f7868a73a70e9e15261068",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:BD30-05E0-D947, CN=AMANO-TSU-T2P11-1",
+          "notAfter": "2037-02-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "d5e9487a10f8055762a576ad1502daf3b3c573a4a1fc7107db5d06aac706db60",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:C5DD-8453-6DA7, CN=AMANO-TSU-T2P3-5",
+          "notAfter": "2037-02-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "7b02fc30616d07bdf936322ac740b8defe717b723141e64ee64465b9bcfcd452",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:D420-2845-7C98, CN=AMANO-TSU-T2P4-3",
+          "notAfter": "2037-02-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "d2acff18f4a9c1c906213708fff6d36e7c59782bdb4fe4ba001a9367e522b5ef",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:7BA3-2881-3D22, CN=AMANO-TSU-T2P5-3",
+          "notAfter": "2037-02-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "2f3ce566b0cf44e3dd0f9b1defe48005a38a357929fcc9b190dec2346cf09e5e",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:0E4F-85C3-6336, CN=AMANO-TSU-T2P7-3",
+          "notAfter": "2037-02-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "43b5e9d97432794930df05c73dcf73abd31ed575c3ebcc9627172cc41599f7c0",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:5B2C-05E0-D947, CN=AMANO-TSU-T2P10-1",
+          "notAfter": "2037-05-30",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "ef27a638f9e04a3ee5c0f3c908b5c23e0bec659ea853aed626160c9d1325b814",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:302C-05E0-D947, CN=AMANO-TSU-T2P8-1",
+          "notAfter": "2037-05-30",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "46218c49b3b162aebc0444520ab7ab2225110f165987db53083d07992bb6d2fa",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:592C-05E0-D947, CN=AMANO-TSU-T2P9-1",
+          "notAfter": "2037-05-30",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "27c7a2ebc6b763b3f505bbb745e0628843aa430fa22bcfa880a7e8b71a09d215",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:0B21-05E0-D947, CN=AMANO-TSU-T2R1-2",
+          "notAfter": "2037-08-12",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "edcbcbbea80dc5b8b1d4e85d0110379a32cfbe6fbadb2a2ce111406fdda321a2",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:9221-05E0-D947, CN=AMANO-TSU-T2R2-2",
+          "notAfter": "2037-08-12",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "ac692a6df887f58036ab62b982d80444e4282aaa992e169ed6a99def2c51e3c1",
+          "subject": "C=JP, ST=Kanagawa, L=Yokohama, O=AMANO Corporation, OU=e-timing TSA, OU=nShield TSS ESN:8D21-05E0-D947, CN=AMANO-TSU-T2R3-2",
+          "notAfter": "2037-08-12",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        }
+      ]
+    },
+    {
+      "id": "b64704b6c644",
+      "name": "認定タイムスタンプ byGMO",
+      "provider": "GMOグローバルサイン株式会社",
+      "certificates": [
+        {
+          "sha256": "748b21acc0cd2941f7742db92c059c580e95dc3a07bd93d5f841ca18ede97707",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT01P1-001",
+          "notAfter": "2034-12-03",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "39a899931b35dcca861c9c21f4cf50de4a98ec4f136abacb388bbd0624a8d876",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT02P2-001",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "739962df23589edee09e5ec00f92b562b48349642e19a6828e73325e29f7274f",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P1-001",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "a755d78b34690c651f9495ee3280a4d2610cb0b757819c36d5848afc77997b67",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P2-001",
+          "notAfter": "2034-12-21",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "12b1ebde59bec749c7ee29c2955377d74675210e2dc1c3b1470608939039f413",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT01P1-002",
+          "notAfter": "2035-10-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "22d9a42d6df4362290aef06babdd1a7d09a5ee7514acf46c827ee7eb05f2b590",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT02P2-002",
+          "notAfter": "2035-10-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "fa8b4d361767266accf144c7de7ecc4a1d31d924033161b77d66a974b1fcdbb0",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P1-002",
+          "notAfter": "2035-10-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "271103b57c65bdc2f8ed6f86be31df057817203aea4b13f6b909e94bca46af9f",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P2-002",
+          "notAfter": "2035-10-27",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "f9f6c4b43046d85b9c44014e8945dc24e22ed3a6a7d3e1a57a80ded82e90d9ef",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT01P1-003",
+          "notAfter": "2036-09-14",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "e439bc2f1e924d4aa89040674a66e96e0e7ca33654bb4e32f3ff08ba8ca64293",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT02P2-003",
+          "notAfter": "2036-09-14",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "369b792f789864fdb3224dafce6e05c473d5a8c322d2f5c151b9daafaff9c0ee",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P1-003",
+          "notAfter": "2036-09-14",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "3c3ed6b9271f82a8da2c6a98f7ec2e4b1ec9a2a4a5de6116e948e6a5db5b4799",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P2-003",
+          "notAfter": "2036-09-14",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "0ce799f8301e6e9d5774091c78f874aaeafd99db760c5702c9c03c85960572dc",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT01P1-004",
+          "notAfter": "2037-10-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "65b9df95537699bc5daa58c5368591ed93a4e83603f393edec4acb08c5f60773",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT02P2-004",
+          "notAfter": "2037-10-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "249c171c39ea8f2853be732264cd0f9844b10a465148a2817ccb2d0ee7565f72",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P1-004",
+          "notAfter": "2037-10-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "0a185d2c95aac48fb2ba22aed18ff88c05613ad60daaa56b39e710928c423390",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT03P2-004",
+          "notAfter": "2037-10-08",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "73e6c26fff16b650f33ef8990332c0cd79723bfce9ee2a7225202a4a8afee944",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT04P-001",
+          "notAfter": "2037-10-12",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "23d6ca154441eca2e02acf54eec9ce9291dc9ff38dfd1abc2e6db18e8142f282",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT05P-001",
+          "notAfter": "2037-10-12",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "7679d77e3026cff9c15e894483b8771f81885775009eff5f7c5a1943d3aed326",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT06P-001",
+          "notAfter": "2037-10-12",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "28e324f4cd98cf9568d6db67d1db7b761f228a9d2427e5cf8973ffb0b51f4e58",
+          "subject": "C=JP, O=GMO GlobalSign K.K., OU=GlobalSign Japan Timestamp Authority, CN=GlobalSign Japan Accredited Timestamping AT07P-001",
+          "notAfter": "2037-10-12",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        }
+      ]
+    },
+    {
+      "id": "cefb4c208422",
+      "name": "タイムスタンプサービス iScign",
+      "provider": "サイエンスパーク株式会社",
+      "certificates": [
+        {
+          "sha256": "edce6a07ee6c914a409a2a3bcd116c76fb269b87bde391f4197eb27b817e6435",
+          "subject": "C=JP, ST=Kanagawa, L=Zama-City, O=SCIENCEPARK Corporation, OU=iScign Timestamp Authority, CN=iScign Accredited Timestamping SP23U1-001",
+          "notAfter": "2036-09-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "22d68c5e6f34e0d50e1f217a44adc2eb2480e7c91031edd48f4e9da9480d9b92",
+          "subject": "C=JP, ST=Kanagawa, L=Zama-City, O=SCIENCEPARK Corporation, OU=iScign Timestamp Authority, CN=iScign Accredited Timestamping SP23U2-001",
+          "notAfter": "2036-09-13",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "8e9c2c1bfb7bde78286ae4e0e1c4ab34df4a942c27da5f38f7a3e77e64d3805a",
+          "subject": "C=JP, ST=Kanagawa, L=Zama-City, O=SCIENCEPARK Corporation, OU=iScign Timestamp Authority, CN=iScign Accredited Timestamping SP23U1-002",
+          "notAfter": "2037-10-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "d47a359bf8f96daa63fb572c7097e055c756d6ad5de780a147b663852ca47e1a",
+          "subject": "C=JP, ST=Kanagawa, L=Zama-City, O=SCIENCEPARK Corporation, OU=iScign Timestamp Authority, CN=iScign Accredited Timestamping SP23U2-002",
+          "notAfter": "2037-10-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        }
+      ]
+    },
+    {
+      "id": "85ad8d885ce9",
+      "name": "ウイングアークタイムスタンプサービス",
+      "provider": "ウイングアーク1st株式会社",
+      "certificates": [
+        {
+          "sha256": "eda92bab9615e835097daceab328ab34625ca0bbae58ed7cedfb746418089deb",
+          "subject": "C=JP, ST=Tokyo, L=Minato-ku, O=WingArc1st Inc., OU=Digital Trust Service, CN=Trustee Timestamping F1-202506",
+          "notAfter": "2036-09-14",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "70406662a07e0935e3323cb2f09e728612e1283e2ab43282637ce2a2dd83e291",
+          "subject": "C=JP, ST=Tokyo, L=Minato-ku, O=WingArc1st Inc., OU=Digital Trust Service, CN=Trustee Timestamping T1-202506",
+          "notAfter": "2036-09-14",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "6ae2d0c6d6c19e452601397c0984bf8158efb3292ddd68004c2f54d7b05656c9",
+          "subject": "C=JP, ST=Tokyo, L=Minato-ku, O=WingArc1st Inc., OU=Digital Trust Service, CN=Trustee Timestamping F1-202606",
+          "notAfter": "2037-10-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        },
+        {
+          "sha256": "8dcf16af44a02b35acc0379c0cbe2099c41192d1fbe917a1209d2d87d43107b8",
+          "subject": "C=JP, ST=Tokyo, L=Minato-ku, O=WingArc1st Inc., OU=Digital Trust Service, CN=Trustee Timestamping T1-202606",
+          "notAfter": "2037-10-10",
+          "firstListed": "2026-12-15",
+          "lastListed": null
+        }
+      ]
+    }
+  ]
+}
