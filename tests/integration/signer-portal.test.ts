@@ -3,6 +3,7 @@ import { createSignerSession, revokeSignerSession, verifySignerSession } from ".
 import { resetSignerPasskeys } from "../../src/contracts/workflow.ts";
 import { uuidv7 } from "../../src/crypto/hashing.ts";
 import {
+  callApi,
   confirmIntentWithPasskey,
   createFrozenContract,
   createTestEnv,
@@ -275,6 +276,30 @@ describe("login from the dashboard URL", () => {
     try {
       const res = await post(env, "/signer-portal/login/options", {});
       expect(res.status).toBe(200);
+    } finally {
+      env.close();
+    }
+  });
+});
+
+describe("passkey reset", () => {
+  test("the issuer's reset ends the signer's open sessions", async () => {
+    const { env, fc, auth } = await setup();
+    try {
+      const res = await inviteLogin(env, fc.signers[0]!.inviteToken, auth);
+      const cookie = cookieOf(res);
+      expect((await get(env, "/signer-portal/session", { Cookie: cookie })).status).toBe(200);
+
+      const admin = sessionFor(env, fc.tenantId, fc.ownerUserId);
+      const reset = await callApi(env.app, `/contracts/${fc.contractId}/signers/${fc.signers[0]!.contractSignerId}/passkeys/reset`, {
+        method: "POST",
+        session: admin,
+        body: {},
+      });
+      expect(reset.status).toBe(200);
+
+      expect((await get(env, "/signer-portal/session", { Cookie: cookie })).status).toBe(401);
+      expect(verifySignerSession(env.db, decodeURIComponent(cookie.split("=")[1]!))).toBeNull();
     } finally {
       env.close();
     }
