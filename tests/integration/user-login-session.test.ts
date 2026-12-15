@@ -94,3 +94,42 @@ describe("administrator login is passkey-only", () => {
     }
   });
 });
+
+describe("adding an administrator passkey", () => {
+  const makeStale = (env: TestEnv, session: HttpSession) =>
+    env.db
+      .query("UPDATE sessions SET last_reauth_at = ?1 WHERE user_id = ?2")
+      .run(new Date(Date.now() - 10 * 60_000).toISOString(), session.ownerUserId);
+
+  test("a second passkey needs a recent re-login, and works after one", async () => {
+    const env = await createTestEnv("add-passkey-reauth");
+    try {
+      const owner = await initHttpSession(env.app);
+      const first = await registerUserPasskey(env, owner);
+      makeStale(env, owner);
+      const refused = await callApi(env.app, "/auth/webauthn/register/options", { session: owner, body: {} });
+      expect(refused.status).toBe(400);
+      expect(((await refused.json()) as { error: string }).error).toBe("REAUTH_REQUIRED");
+
+      const fresh = await loginWithPasskey(env, owner, "owner@example.jp", first);
+      await registerUserPasskey(env, fresh);
+      const active = env.db
+        .query("SELECT COUNT(*) AS n FROM webauthn_credentials WHERE user_id = ?1 AND revoked_at IS NULL")
+        .get(owner.ownerUserId) as { n: number };
+      expect(active.n).toBe(2);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the first passkey needs no re-login", async () => {
+    const env = await createTestEnv("add-passkey-first");
+    try {
+      const owner = await initHttpSession(env.app);
+      makeStale(env, owner);
+      await registerUserPasskey(env, owner);
+    } finally {
+      env.close();
+    }
+  });
+});

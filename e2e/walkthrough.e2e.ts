@@ -423,6 +423,10 @@ test.describe.serial("通し試験", () => {
           await check("Bitcoin（管理画面）: 無効にすると「無効」に戻る", false, e instanceof Error ? e.message : String(e));
         }
         if (enableError !== undefined) throw enableError;
+        await check(
+          "管理画面: 管理者のパスキーを追加するボタンがある",
+          await owner.getByRole("button", { name: "パスキーを追加" }).isVisible()
+        );
       });
 
       await test.step("12. favicon とログアウト", async () => {

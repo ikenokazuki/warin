@@ -7,6 +7,7 @@ import type {
 import { z } from "zod";
 import {
   createSession,
+  requireRecentReauth,
   revokeSessionById,
 } from "../../auth/sessions.ts";
 import {
@@ -51,6 +52,11 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.post("/webauthn/register/options", async (c) => {
     const session = requireSession(c);
+    // A stolen session must not add a lasting passkey: adding to an account that already has one needs a fresh login.
+    const hasPasskey = services.db
+      .query("SELECT 1 FROM webauthn_credentials WHERE user_id = ?1 AND revoked_at IS NULL LIMIT 1")
+      .get(session.userId);
+    if (hasPasskey) requireRecentReauth(session);
     const user = services.db
       .query("SELECT id, display_name, email_normalized FROM users WHERE id = ?1")
       .get(session.userId) as {
