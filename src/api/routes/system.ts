@@ -291,6 +291,13 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     if (body.kind === "custom" && !body.trustedRootPem) {
       throw new HttpError(400, "TSA_ROOT_REQUIRED", "独自の TSA にはルート証明書（PEM）が必要です");
     }
+    if (body.authMethod !== "none" && new URL(body.endpoint).protocol !== "https:") {
+      throw new HttpError(
+        400,
+        "TSA_HTTPS_REQUIRED",
+        "認証を使う TSA の接続先は https の URL にしてください（http ではパスワードや証明書のやり取りが暗号化されません）"
+      );
+    }
     let displayName = "DigiCert";
     if (body.kind === "accredited") {
       const service = accreditedListOf().services.find((s) => s.id === body.accreditedServiceId);
