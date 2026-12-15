@@ -19,6 +19,20 @@ const MAX_EVIDENCE_RECORD_BYTES = 1024 * 1024;
 export const VERIFY_TOO_LARGE_MESSAGE =
   "この ZIP は大きいため、この画面では確かめられません。コマンドの検証器（cli/verify.ts）で確かめてください。";
 
+let verifyBusy = false;
+
+/**
+ * One package at a time: one can inflate up to MAX_EVIDENCE_UNCOMPRESSED_BYTES and take seconds of CPU.
+ * Returns the release, or null while another request holds the slot.
+ */
+export function claimVerifySlot(): (() => void) | null {
+  if (verifyBusy) return null;
+  verifyBusy = true;
+  return () => {
+    verifyBusy = false;
+  };
+}
+
 /** Decodes base64 within a byte limit; a string too long for the limit is refused before it is decoded. */
 function decodeCapped(b64: string, maxBytes: number, code: string, message: string): Uint8Array {
   if (b64.length > Math.ceil(maxBytes / 3) * 4) throw new HttpError(413, code, message);
@@ -29,6 +43,23 @@ function decodeCapped(b64: string, maxBytes: number, code: string, message: stri
 
 export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppEnv> {
   const r = new Hono<HonoAppEnv>();
+
+  // A second request is refused, not queued: queued bodies would still be held in memory together.
+  r.use("/verify/package", async (c, next) => {
+    const release = claimVerifySlot();
+    if (!release) {
+      return c.json(
+        { error: "VERIFY_BUSY", message: "ほかの検証を処理中です。少し待ってからもう一度お試しください。" },
+        503,
+        { "Retry-After": "5" }
+      );
+    }
+    try {
+      await next();
+    } finally {
+      release();
+    }
+  });
 
   r.post("/verify/package", async (c) => {
     const body = z

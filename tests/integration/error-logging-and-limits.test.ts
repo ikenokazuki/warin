@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
+import { zipSync } from "fflate";
+import { claimVerifySlot } from "../../src/api/routes/verify.ts";
 import { callApi, createTestEnv } from "../helpers/app-fixture.ts";
 
 describe("server errors are logged", () => {
@@ -92,6 +94,34 @@ describe("package verification is rate limited", () => {
       const res = await callApi(env.app, "/verify/package", { body: {} });
       expect(res.status).toBe(429);
       expect(((await res.json()) as { error: string }).error).toBe("RATE_LIMIT_EXCEEDED");
+    } finally {
+      env.close();
+    }
+  });
+});
+
+describe("package verification runs one at a time", () => {
+  test("a request that arrives while another holds the slot gets 503 VERIFY_BUSY, and the slot is freed after each request", async () => {
+    const env = await createTestEnv("verify-busy");
+    const body = { packageZipBase64: Buffer.from(zipSync({ "x.txt": new Uint8Array(1) })).toString("base64") };
+    try {
+      const release = claimVerifySlot(); // another request is verifying
+      expect(release).not.toBeNull();
+      const busy = await callApi(env.app, "/verify/package", { body });
+      release!();
+      expect(busy.status).toBe(503);
+      expect(busy.headers.get("Retry-After")).toBe("5");
+      const json = (await busy.json()) as { error: string; message: string };
+      expect(json.error).toBe("VERIFY_BUSY");
+      expect(json.message).toBe("ほかの検証を処理中です。少し待ってからもう一度お試しください。");
+
+      // A refused body and a verified one both free the slot.
+      expect((await callApi(env.app, "/verify/package", { body: {} })).status).toBe(400);
+      expect((await callApi(env.app, "/verify/package", { body })).status).toBe(200);
+      expect((await callApi(env.app, "/verify/package", { body })).status).toBe(200);
+      const free = claimVerifySlot();
+      expect(free).not.toBeNull();
+      free!();
     } finally {
       env.close();
     }
