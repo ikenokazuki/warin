@@ -153,10 +153,14 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 
 `--ers` を付けると、取り直しの記録の最初のタイムスタンプがその ZIP の SHA-256 を包むこと、各タイムスタンプのチェーン、時刻の並び（前の時刻証明の証明書が切れる前に次が取られているか）を確かめます（`checks.evidenceRecord`）。`--pdf` を付けると、渡した PDF が ZIP の中の完成 PDF の後ろに文書タイムスタンプと検証の情報だけを足したものかを、足した部分を作り直して確かめます（`checks.pdfPrefix`）。どちらも `invalid` のときだけ全体を `invalid` にします。PDF の中の文書タイムスタンプの署名そのものは、この検証プログラムでは確かめません（pyHanko などの PDF の検証の道具で確かめます）。
 
-TSA のトークン（ZIP の中と `.ers`）を確かめる起点は、同梱の証明書（DigiCert のルートと、総務省の一覧の全サービスの TSA の証明書を出す CA）と、`--trust-bundle` の JSON の `trustedTsaRootPem`（PEM の文字列 1 つ。改行は `\n` で書く）だけです。中間証明書を URL から取りに行くことはしません。
+TSA のトークン（ZIP の中と `.ers`）を確かめる起点は、同梱の証明書（DigiCert のルートと、総務省の一覧の全サービスの TSA の証明書を出す CA）と、`--trust-bundle` の JSON の `trustedTsaRootPem`（PEM の文字列 1 つ。改行は `\n` で書く）と `trustedTsaRootPems`（PEM の文字列の配列。運営者が証明書を入れ替えていて、前のものと今のものを両方受け取ったときなど）だけです。中間証明書を URL から取りに行くことはしません。
 
 ```json
 { "trustedTsaRootPem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n" }
+```
+
+```json
+{ "trustedTsaRootPems": ["-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n"] }
 ```
 
 運営者が種類「独自の TSA」で同梱の起点につながらない TSA を使っていたときは、運営者が登録した証明書（ルートとは限らず、中間の証明書のこともあります）を受け取って、こうして渡します。渡さないと ZIP の中のトークンが `TSA_CHAIN_INVALID` になって全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になります（[docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）。画面の検証と `POST /api/v1/verify/package` は、運営者がこれまでに登録した証明書を全部足します（TSA の種類を変えたり証明書を入れ替えたりした後も、前に付けたタイムスタンプを確かめられます）。

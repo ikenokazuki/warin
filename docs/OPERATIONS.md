@@ -194,7 +194,7 @@ Warin の検証（pkijs）は、自己署名でない起点をそのまま受け
   5. アプリを起動する（例: `podman start warin`）。
 
   外したあと、その証明書の下で付けたタイムスタンプは、アプリの中の検証（画面の検証・`POST /api/v1/verify/package`・受領記録の再検証）で `TSA_CHAIN_INVALID` になり、その証拠パッケージは全体が `invalid` になる。バックアップの復元の確認も、そうした証拠パッケージを `EVIDENCE_PACKAGE_INVALID` として通さなくなる。外す前に取ったバックアップを復元すると、証明書は戻る。この操作は監査記録に残らないので、外した日・証明書の指紋・理由を運営の記録に残す。検証プログラム（CLI）は `--trust-bundle` で渡されたものだけを信頼するので、この操作の影響を受けない。
-- 検証プログラム（CLI）が信頼するのは、同梱の起点と `--trust-bundle` で渡された 1 つだけ。登録した証明書を検証する人に渡し、次の形で渡してもらう（README の 4 章）。渡さないと、ZIP の中の TSA のトークンが `TSA_CHAIN_INVALID` になって証拠パッケージは全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になる。
+- 検証プログラム（CLI）が信頼するのは、同梱の起点と `--trust-bundle` で渡されたものだけ（`trustedTsaRootPem` に 1 つ、`trustedTsaRootPems` に配列で複数。証明書を入れ替えたあとは、前のものと今のものを両方渡す）。登録した証明書を検証する人に渡し、次の形で渡してもらう（README の 4 章）。渡さないと、ZIP の中の TSA のトークンが `TSA_CHAIN_INVALID` になって証拠パッケージは全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になる。
 
   ```sh
   # trust.json: {"trustedTsaRootPem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n"}

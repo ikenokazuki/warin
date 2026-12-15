@@ -86,6 +86,15 @@ describe("verifier CLI evidence record and renewed PDF", () => {
       expect(unanchored.stdout).not.toContain("TSA at seal");
       expect(unanchored.stdout).toContain("TSA now:      認定でない TSA");
 
+      // The documented array form of trust.json works the same.
+      const array = write("trust-array.json", JSON.stringify({ trustedTsaRootPems: [r.tsaRootPem] }));
+      const viaArray = spawnSync("bun", ["run", "cli/verify.ts", "--package", zip, "--package-sha256", sha256Hex(r.a.zipBytes), "--trust-bundle", array], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      expect(viaArray.stdout).toContain("Overall Status: VALID");
+      expect(viaArray.stdout).toContain("- TSA Token:    valid");
+
       const other = run(["--ers", write("other.ers", r.b.ers), "--pdf", write("other.pdf", r.b.pdf)]);
       expect(other.status).toBe(1);
       expect(other.stdout).toContain("ZIP_HASH_MISMATCH");
