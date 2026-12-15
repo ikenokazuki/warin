@@ -30,9 +30,20 @@ function derToPem(der: Uint8Array, label: string): string {
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
 }
 
-/** tamper: sign tokens whose content-type attribute or ESS signing-certificate-v2 hash is wrong (verification must refuse them). */
+/**
+ * tamper: sign tokens whose content-type attribute or ESS signing-certificate-v2 hash is wrong (verification must refuse them).
+ * eku: the signer certificate's extended key usage; null leaves it out. Default: critical, id-kp-timeStamping only (RFC 3161 2.3).
+ */
 export async function createTestTsa(
-  opts: { notAfter?: Date; genTime?: () => Date; subjectCn?: string; ocspUrl?: string; crlUrl?: string; tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean } } = {}
+  opts: {
+    notAfter?: Date;
+    genTime?: () => Date;
+    subjectCn?: string;
+    ocspUrl?: string;
+    crlUrl?: string;
+    tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean };
+    eku?: { critical: boolean; purposes: string[] } | null;
+  } = {}
 ): Promise<TestTsa> {
   const alg = {
     name: "RSASSA-PKCS1-v1_5",
@@ -91,12 +102,17 @@ export async function createTestTsa(
       critical: true,
       extnValue: new asn1js.BitString({ valueHex: new Uint8Array([0b10000000]) }).toBER(false),
     }),
-    new pkijs.Extension({
-      extnID: "2.5.29.37",
-      critical: true,
-      extnValue: new pkijs.ExtKeyUsage({ keyPurposes: ["1.3.6.1.5.5.7.3.8"] }).toSchema().toBER(false),
-    }),
   ];
+  const eku = opts.eku === undefined ? { critical: true, purposes: ["1.3.6.1.5.5.7.3.8"] } : opts.eku;
+  if (eku) {
+    tsaCert.extensions.push(
+      new pkijs.Extension({
+        extnID: "2.5.29.37",
+        critical: eku.critical,
+        extnValue: new pkijs.ExtKeyUsage({ keyPurposes: eku.purposes }).toSchema().toBER(false),
+      })
+    );
+  }
   const uri = (value: string) => new pkijs.GeneralName({ type: 6, value });
   if (opts.ocspUrl) {
     tsaCert.extensions.push(
