@@ -585,6 +585,20 @@ function TsaAccreditation({ report }: { report: Record<string, unknown> | null }
   );
 }
 
+/** The final PDF's document timestamp as the manifest records it (shown only when the PDF hashes match). */
+function DocTimestampLine({ report }: { report: Record<string, unknown> | null }) {
+  const d = (report?.["checks"] as { documentHash?: { docTimestamp?: { gen_time: string; accredited: { service_name: string } | null; revocation_status: string } | null } } | undefined)
+    ?.documentHash?.docTimestamp;
+  if (!d) return null;
+  return (
+    <p>
+      完成 PDF の文書タイムスタンプ（マニフェストの記録）: {formatJapanTime(d.gen_time)}・
+      {accreditationText(d.accredited ? { serviceName: d.accredited.service_name } : null)}・
+      {d.revocation_status === "missing" ? "失効の情報なし" : "失効の情報を含めた"}
+    </p>
+  );
+}
+
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [packageSha256, setPackageSha256] = useState("");
@@ -661,6 +675,7 @@ export function VerifyPage() {
         <p>監査記録: 全文 {auditCountsOf(report)!.disclosedCount} 件・伏せた {auditCountsOf(report)!.redactedCount} 件</p>
       )}
       <TsaAccreditation report={report} />
+      <DocTimestampLine report={report} />
       {bitcoinCheckOf(report) && <BitcoinCheckResult check={bitcoinCheckOf(report)!} />}
       {report && <pre className="mono" style={{ marginTop: 16 }}>{JSON.stringify(report, null, 2)}</pre>}
     </div>

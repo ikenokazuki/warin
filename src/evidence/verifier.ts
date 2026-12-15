@@ -61,7 +61,8 @@ export interface EvidenceVerificationReport {
   packageSha256: string | null;
   checks: {
     packageStructure: VerificationItemResult;
-    documentHash: VerificationItemResult;
+    /** docTimestamp: the manifest's record of the final PDF's document timestamp, given only when the hashes match. */
+    documentHash: VerificationItemResult & { docTimestamp?: EvidenceManifest["final_pdf"]["doc_timestamp"] };
     finalPdfRendering: VerificationItemResult;
     completionCertificate: VerificationItemResult;
     auditChain: VerificationItemResult & { eventCount: number; rootHash: string; disclosedCount: number; redactedCount: number };
@@ -170,8 +171,12 @@ export async function verifyEvidencePackageOffline(
     timingSafeEqualHex(frozenPdfSha256, manifest.frozen_pdf.sha256) &&
     frozenPdfBytes.length === manifest.frozen_pdf.size_bytes;
 
-  const documentHash: VerificationItemResult = docHashOk
-    ? { status: "valid", detail: `Final and frozen PDF hashes match (${pdfBytes.length} bytes final)` }
+  const documentHash: EvidenceVerificationReport["checks"]["documentHash"] = docHashOk
+    ? {
+        status: "valid",
+        detail: `Final and frozen PDF hashes match (${pdfBytes.length} bytes final)`,
+        docTimestamp: manifest.final_pdf.doc_timestamp ?? null,
+      }
     : { status: "invalid", detail: "Final or frozen PDF hash/size mismatch against Evidence Manifest" };
 
   // 2. The final PDF must be exactly the frozen PDF plus the stamps each signer consented to

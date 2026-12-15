@@ -26,6 +26,8 @@ export interface BlobContext {
 }
 
 const SAFE_SEGMENT_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+// objectId reaches only the AADs, never a path; "#" names a later final-PDF version (<contractId>#final-v<n>).
+const OBJECT_ID_RE = /^[a-zA-Z0-9_#-]{1,128}$/;
 
 function buildBlobAad(ctx: BlobContext): string {
   return `purpose=blob-data|tenant=${ctx.tenantId}|obj=${ctx.objectId}|ver=${ctx.version}|ct=${ctx.contentType}`;
@@ -70,7 +72,7 @@ export class EncryptedBlobStore {
   }
 
   public putBlob(plaintext: Uint8Array, ctx: BlobContext): StoredBlobRef {
-    if (!SAFE_SEGMENT_RE.test(ctx.tenantId) || !SAFE_SEGMENT_RE.test(ctx.objectId)) {
+    if (!SAFE_SEGMENT_RE.test(ctx.tenantId) || !OBJECT_ID_RE.test(ctx.objectId)) {
       throw new Error("Invalid tenantId or objectId for blob storage");
     }
     const fileId = uuidv7();

@@ -22,8 +22,10 @@ import { bitcoinProofOf, latestFinalPdf, sealedEvidenceZip } from "../../contrac
 import { buildCompletionNoticeMessage, buildInviteMessage } from "../../contracts/messages.ts";
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
+import { accreditationLabel } from "../../evidence/accredited-tsa.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import { CONTRACT_AUDIT_SCOPE_WHERE } from "../../evidence/contract-audit-scope.ts";
+import { getPdfTimestamp } from "../../evidence/long-term.ts";
 import type { EvidenceManifest } from "../../evidence/package.ts";
 import { issueCompletionCertificate } from "../../evidence/completion-certificate.ts";
 import { sanitizeSvg } from "../../pdf/stamps.ts";
@@ -197,6 +199,8 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         "SELECT id, provider_id, status, gen_time, validation_result, failure_code, attempt_count, created_at, tsa_kind, tsa_display_name, accredited_service_name FROM timestamp_receipts WHERE contract_id = ?1 ORDER BY created_at DESC"
       )
       .all(id);
+    // The document timestamp put into the final PDF at completion (version 0).
+    const docTs = getPdfTimestamp(services.db, id, contract["current_version"] as number, 0);
 
     return c.json({
       contract,
@@ -206,6 +210,21 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       certificates,
       evidence,
       timestamps,
+      docTimestamp: docTs
+        ? {
+            genTime: docTs.gen_time,
+            label: accreditationLabel(
+              docTs.accredited_service_id
+                ? {
+                    serviceId: docTs.accredited_service_id,
+                    serviceName: docTs.accredited_service_name ?? "",
+                    listDate: docTs.accredited_list_date ?? "",
+                  }
+                : null
+            ),
+            revocationStatus: docTs.revocation_status,
+          }
+        : null,
       bitcoinAnchor: getBitcoinAnchorSummary(services.db, id, contract["current_version"] as number),
     });
   });
