@@ -2,7 +2,7 @@
 
 企業が契約データ、印影、証跡、運用方法を自ら所有・運用できる、日本向けのオープンソース（Apache License 2.0）自己ホスト型電子契約インフラです。署名は各署名者の端末の鍵だけで行い、サーバーは署名用の鍵も電子証明書も持ちません。
 
-> **English Overview**: **Warin（割印）** is an Apache-2.0, self-hosted, single-container electronic contract infrastructure tailored for Japanese business practices. Every signer signs the same consent twice with keys that never leave their own device: a WebAuthn passkey and a post-quantum `ML-DSA-65` key derived in the browser from the passkey's PRF output. The server holds no signing keys and no certificates and runs as a single non-root process. It adds counterparty interactive self-stamping, a deterministic final PDF that verifiers re-render, opt-in DigiCert RFC 3161 TSA commitments, Electronic Bookkeeping Act search/export helpers, and an independent offline Verifier CLI that only reports `valid` against the ZIP hash from the completion notice or the signers' key fingerprints — with zero mandatory external SaaS/DB/cloud dependencies.
+> **English Overview**: **Warin（割印）** is an Apache-2.0, self-hosted, single-container electronic contract infrastructure tailored for Japanese business practices. Every signer signs the same consent twice with keys that never leave their own device: a WebAuthn passkey and a post-quantum `ML-DSA-65` key derived in the browser from the passkey's PRF output. The server holds no signing keys and no certificates and runs as a single non-root process. It adds counterparty interactive self-stamping, a deterministic final PDF that verifiers re-render, one opt-in RFC 3161 TSA (a service accredited by Japan's Minister for Internal Affairs and Communications, a custom TSA or DigiCert) with a PAdES document timestamp in the final PDF, automatic timestamp renewal and an RFC 4998 evidence record beside the package, a passkey-only dashboard for signers, Electronic Bookkeeping Act search/export helpers, and an independent offline Verifier CLI that only reports `valid` against the ZIP hash from the completion notice or the signers' key fingerprints — with zero mandatory external SaaS/DB/cloud dependencies.
 
 ---
 
@@ -22,6 +22,7 @@
   - 送信者は押印エディタ上で **押印枠の位置と種別のみ** を指定して確定します。
   - 各署名者（自社・相手方）は署名画面（`/sign/:token`）上で自分の押印枠の文字・日付等をリアルタイムに編集し、実際に **自分で押印操作** を行ってから、署名する内容（文書の SHA-256・押印設定・全当事者の連絡先）を画面で確かめ、パスキー（WebAuthn）で同意します。
   - 署名の順番は強制しません（甲・乙の並びは表示用）。全署名者の同意がそろった時点で、確定 PDF に各署名者が同意した印影を 1 回の **PDF Incremental Update**（`/SMask` 透過マスク付き `/Subtype /Stamp` 注釈）で描き、最終 PDF を作ります。同じ入力からは同じバイト列になり、検証プログラムが描き直して照合します。途中で失敗したときは、発行者が詳細画面の「締結の処理をやり直す」でやり直せます。
+- **署名者の入り直しとダッシュボード**: 署名した人が招待 URL を開き直すと、契約名と進み具合（自分の署名の時刻・署名した人数と全体の人数・締結したか・締結の時刻）だけを表示します。完成 PDF・証拠パッケージ・`.ots`・`.ers` は、署名者のダッシュボードからだけ取得できます。ダッシュボードには、招待 URL の画面から、または `/signer` からパスキーで入ります（`/signer` はメールアドレスを入れない名前なしのログインです）。一覧に出るのは、同じ組織で同じメールアドレスの署名者として招待された契約だけで、締結前の契約は状態だけです。
 - **パスキーだけの署名・取引先アカウントレス署名**: 取引先はアカウント登録不要で招待 URL からパスキー登録／署名意思確認に参加します。署名の本人確認はパスキー（WebAuthn、User Verification 必須）だけで、TOTP などの代わりの手段はありません。
   - **対応する環境**: 署名には PRF 拡張が使えるパスキーが必要です（例: Chrome・Edge、iPhone・iPad の Safari など）。使えない端末・ブラウザでは登録の段階で断り、対応する環境を案内します。古典の署名だけで締結することはありません。
   - **連絡先の必須化**: 発行者と全署名者のメールアドレスは必須、チャットの連絡先（サービス名と ID）は任意です。どちらも署名意思（intent）に入り、パスキーの署名の対象になります。
@@ -29,14 +30,17 @@
 - **本人の端末の鍵による署名**: 署名意思（確定 PDF の SHA-256・押印設定の SHA-256・全当事者の連絡先・署名者の鍵の指紋）を JCS で正規化した SHA-256 に、パスキーと `ML-DSA-65` の鍵の両方で署名します。`ML-DSA-65` の鍵はパスキーの PRF の出力から HKDF で種を作ってブラウザの中で生成し、どこにも保存しません。PRF の出力・種・秘密鍵はサーバーに送りません。2 つの署名の生データと公開鍵を Evidence Package に入れ、オフライン Verifier CLI がサーバーなしで検算します。
 - **連絡文のコピー**: メール送信機能（SMTP）は持ちません。招待文と完了通知（Evidence Package ZIP の SHA-256 と署名者の鍵の指紋（パスキーと耐量子の鍵の 2 つの公開鍵の SHA-256）を全桁で記載、時刻は日本時間、ZIP は添付しない）を画面からコピーし、発行者が自分のメール・チャットで送ります。
 - **単一コンテナ・非 root の 1 プロセス**: Bun + Hono + React SPA、WebAuthn（ログインも署名もパスキー）、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK`)、監査チェーンを UID/GID 10001 の 1 プロセスで動かします（capability なし・read-only rootfs）。サーバーは署名用の鍵も電子証明書も持ちません。
-- **第三者 RFC 3161 TSA 連携（DigiCert / オプトイン制）**:
-  - 従来の FreeTSA（サーバー不安定・HTTP 500 発生のため廃止）に代わり、管理者の明示同意時のみ **DigiCert Timestamp Authority** (`http://timestamp.digicert.com`) へ salt 付きハッシュコミットメントのみを送信します（PDF 本文や個人情報は外部送信しません）。
-  - 取得失敗・検証失敗時は契約締結をブロックせず失敗レコード（`failed` / `verification_failed` + エラーコード）を保持し、合意締結証明書および詳細画面から再試行できます。
+- **第三者 RFC 3161 TSA 連携（オプトイン制・接続先は 1 つ）**:
+  - 管理者が明示して同意し有効にしたときだけ、設定した 1 つの TSA にハッシュだけを送ります（PDF 本文や個人情報は送りません）。種類は「認定 TSA（総務省の一覧の 6 サービスから選ぶ）」「独自の TSA」「DigiCert」の 3 つで、認証方式は「なし」「Basic 認証」「クライアント証明書」です。パスワードとクライアント証明書の秘密鍵はファイル（コンテナのシークレット）でだけ渡し、DB と管理画面には置きません（3.4）。
+  - タイムスタンプの署名者の証明書の SHA-256 が総務省の一覧（同梱のものか、運営者が取り込んだ新しいもの）と一致し、ルートまでの検証も通ったときだけ「総務大臣の認定を受けた時刻認証業務（サービス名）によるタイムスタンプ」と表示します。それ以外は「認定でない TSA」です。この表示は一覧との一致という事実だけで、法的な効果を示すものではありません（[docs/LEGAL_SCOPE.md](docs/LEGAL_SCOPE.md)）。
+  - 締結時に、完成 PDF に文書タイムスタンプ（PAdES の DocTimeStamp、`/SubFilter /ETSI.RFC3161`）と検証の情報（DSS: TSA の証明書のチェーンと、取れた失効の情報（OCSP の応答か CRL））を追記で入れ、証拠パッケージ（ZIP）の中にも TSA のトークンを入れます。取得・検証に失敗しても締結は止めず、失敗を監査記録とマニフェストに残します。
+  - 自動の取り直し: 締結済みの全部の契約について、最新のタイムスタンプから 9 年 11 か月か、その TSA の証明書が切れる 1 か月前の早い方で、定期処理が PDF と ZIP の両方の時刻証明を取り直します。PDF は前の版の後ろに DSS と新しい文書タイムスタンプを足した新しい版にし（前の版のバイト列はそのまま先頭に残ります）、ZIP は変えずに横に RFC 4998 の記録（`evidence-contract-<id>.zip.ers`）を置きます。締結時にタイムスタンプが取れなかった契約にも後から付けます。失敗や、120 日以内に期日が来るのに TSA が無効な契約は、管理画面のダッシュボードに出ます（[docs/OPERATIONS.md](docs/OPERATIONS.md) の 8 章）。
+  - 開発時に、DigiCert の文書タイムスタンプ（締結時と取り直しの 2 つ）を入れた PDF を pyHanko で検証し、2 つとも有効と確かめました。**Acrobat での表示は未確認**です。**認定 TSA への実際の接続は未確認**です（接続先と認証は各事業者との契約で決まります）。
 - **Bitcoin への記録（OpenTimestamps、任意・オプトイン）**:
   - 管理者が同意して有効にしたときだけ、締結の完了時に証拠パッケージ（ZIP）の SHA-256 を OpenTimestamps の公開の calendar（3 か所）に送り、Bitcoin のブロックチェーンに記録します。送るのはハッシュだけで、契約の情報は送りません。サーバーはウォレットも鍵も持ちません。
   - 完成した証明（標準の `.ots`）は ZIP の横に保管し、詳細画面からダウンロードできます。記録されたブロックは 2 つの explorer（mempool.space・Blockstream）から取り寄せたヘッダで照合し、確認のリンクを表示します。OpenTimestamps の公式の道具（`ots verify`）や自分の Bitcoin のノードでも、Warin なしで確かめられます。
   - 詳しい説明（ブロックチェーンと OpenTimestamps の仕組み・確かめ方）: [docs/BITCOIN_TIMESTAMP.md](docs/BITCOIN_TIMESTAMP.md)
-- **合意締結証明書・Evidence Package**: 全当事者完了後に、同梱日本語フォント（`BIZUDGothic-Regular.ttf` 全グリフ埋込）を用いた人向け PDF と機械可読 JCS JSON の「合意締結証明書」、および ZIP 形式の Evidence Package（`jp-contract-evidence-v4`）。監査記録はその契約の分だけを全文で入れ、同じ組織の他の契約の記録は番号とハッシュだけに伏せますを生成。運営者の署名による封印はなく、完全性の起点は完了通知の ZIP の SHA-256 と署名者の鍵の指紋です。
+- **合意締結証明書・Evidence Package**: 全当事者完了後に、同梱日本語フォント（`BIZUDGothic-Regular.ttf` 全グリフ埋込）を用いた人向け PDF と機械可読 JCS JSON の「合意締結証明書」、および ZIP 形式の Evidence Package（`jp-contract-evidence-v4`）を作ります。監査記録はその契約の分だけを全文で入れ、同じ組織の他の契約の記録と組織全体の記録（設定の変更・ログインなど）は番号とハッシュだけに伏せます。運営者の署名による封印はなく、完全性の起点は完了通知の ZIP の SHA-256 と署名者の鍵の指紋です。
 - **電子帳簿保存法考慮**: 取引日・取引金額・取引先の範囲/複合検索（AND/OR）、原本上書き・物理削除の禁止、訂正契約関連付け、CSV・ZIP 一括エクスポート。
 
 ---
@@ -51,7 +55,7 @@ GitHub Container Registry (GHCR) から配布済みイメージを取得でき�
 
 ```bash
 # 配布イメージを取得（バージョン指定推奨）
-podman pull ghcr.io/ikenokazuki/warin:v0.5.0
+podman pull ghcr.io/ikenokazuki/warin:v0.6.0
 # または最新安定版:
 podman pull ghcr.io/ikenokazuki/warin:latest
 
@@ -80,22 +84,49 @@ podman run -d --name warin \
   -v "$HOME/contract-data:/data:Z" \
   -e EXPECTED_ORIGIN=https://contract.example.jp \
   -e RP_ID=contract.example.jp \
-  ghcr.io/ikenokazuki/warin:v0.5.0
+  ghcr.io/ikenokazuki/warin:v0.6.0
 ```
 
 > **補足**: コンテナは UID/GID 10001 の 1 プロセスで動き、capability を持ちません。データディレクトリは `scripts/podman-init-data.sh` が UID 10001 の持ち物にします。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
 
 > **初期設定**: 起動後の画面で行う初期設定（組織と最初の管理者の登録）には、サーバーの起動ログに出る使い捨てのトークンが要ります（「setup token」の行。例: `podman logs warin`、Quadlet で動かしているときは `journalctl --user -u japanese-contract`）。トークンはメモリにだけあり、起動のたびに変わります。管理者のパスキーを登録する前に中断したとき（別のブラウザで開いた・時間切れなど）は、サイトを開くと初期設定の画面に案内されます。ログに出ているトークン（起動し直したときは新しいトークン）を入れると、パスキーの登録から再開できます。有効な管理者のパスキーがあるあいだの起動では出ません。管理者がパスキーをすべて失くしたときの手順は [docs/OPERATIONS.md](docs/OPERATIONS.md) の「管理者のパスキーを失くしたとき」にあります。
 
-### 3.4 v0.4.x からの更新
+### 3.4 TSA のシークレット（Basic 認証・クライアント証明書を使うときだけ）
+
+TSA の接続の秘密は、`DATA_MWK` と同じく Podman secret のファイルで渡します。アプリは `TSA_SECRETS_DIR`（既定は `/run/secrets`）の次のファイルを読みます。管理画面には「見つかったか」だけを出し、中身は出しません。
+
+| ファイル名 | 中身 |
+| :--- | :--- |
+| `tsa-basic-auth` | 1 行で `ユーザー名:パスワード`（Basic 認証） |
+| `tsa-client-cert` | クライアント証明書（PEM） |
+| `tsa-client-key` | クライアント証明書の秘密鍵（PEM） |
+
+```bash
+podman secret create tsa-basic-auth ./tsa-basic-auth
+# 3.3 の podman run に足す
+  --secret tsa-basic-auth,type=mount,target=/run/secrets/tsa-basic-auth,uid=10001,gid=10001,mode=0400 \
+```
+
+クライアント証明書のときは `tsa-client-cert` と `tsa-client-key` を同じように作って渡します。認証を使う TSA の接続先は https の URL にしてください（http では保存できません）。設定の手順は [docs/OPERATIONS.md](docs/OPERATIONS.md) の 8 章にあります。
+
+### 3.5 v0.5.x からの更新
+
+イメージを新しい版に入れ替えて起動し直します。起動時に DB へ署名者のセッション・TSA の設定・文書タイムスタンプ・取り直しの表が足されます。
+
+- **TSA は無効になります**。v0.5.x で DigiCert を有効にしていた場合も、管理画面の「タイムスタンプ（TSA）」で種類を選び、同意して有効にし直してください。有効にすると、v0.5.x で締結した契約も含め、文書タイムスタンプや `.ers` の無い締結済みの契約に、定期処理が後から付けます（1 回の処理で 20 件まで）。
+- TSA の手での再試行（`POST /api/v1/timestamps/:id/retry`）は無くなり、自動の取り直しに置き換わりました。
+- 証拠パッケージの形式が `jp-contract-evidence-v4` になりました（監査記録の伏せ字・文書タイムスタンプの欄）。v0.5.x で封印した証拠パッケージ（`jp-contract-evidence-v3`）は、v0.6.0 の検証プログラムでは `UNSUPPORTED_PROTOCOL_VERSION` になります。v0.5.0 のタグの検証プログラムで確かめてください。
+- Basic 認証・クライアント証明書で TSA につなぐときは、3.4 のシークレットを作って起動の設定に足します。
+
+### 3.6 v0.4.x からの更新
 
 イメージを新しい版に入れ替えて起動し直すだけです。起動時に DB から使わなくなった TOTP の表が消されます（v0.5.0 から管理者のログインはパスキーだけで、TOTP と復旧コードは廃止しました）。管理画面の「パスキーを追加」で、別の端末にもパスキーを作っておくことを勧めます。
 
-### 3.5 v0.3.x からの更新
+### 3.7 v0.3.x からの更新
 
 イメージを新しい版に入れ替えて起動し直すだけです。起動時に DB へ Bitcoin への記録の表が足されます（機能は無効のままで、外への通信は増えません）。
 
-### 3.6 v0.2.x からの更新
+### 3.8 v0.2.x からの更新
 
 v0.3.0 は DB と証拠パッケージの形式が変わり、旧版の DB は引き継げません（起動時に断ります）。進行中の契約を締結か取り消しで終え、旧版のデータディレクトリとイメージを残したうえで、新しいデータディレクトリで起動し直してください。signing-kek の secret は不要になります。手順は [docs/OPERATIONS.md](docs/OPERATIONS.md) を参照してください。旧版の証拠パッケージは旧版のタグの検証プログラムで検証します。
 
@@ -110,9 +141,13 @@ bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <完了
 bun run cli/verify.ts --package ./evidence-contract.zip --signer-fingerprint <64 桁> --signer-fingerprint <64 桁>
 # Bitcoin への記録の証明（.ots）も確かめる（--bitcoin-check を付けると mempool.space と Blockstream にブロックの番号を問い合わせて照合）
 bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁> --ots ./evidence-contract.zip.ots --bitcoin-check
+# 取り直しの記録（.ers）と、取り直しでタイムスタンプを足した完成 PDF も確かめる
+bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁> --ers ./evidence-contract.zip.ers --pdf ./contract.pdf
 ```
 
-DB やネットワークに接続せず、署名者ごとのパスキーと `ML-DSA-65` の署名・鍵の指紋・署名意思と確定 PDF の一致、最終 PDF の描き直しの一致、合意締結証明書、監査ハッシュチェーン、RFC 3161 TSA トークン（`DigiCert Trusted Root G4` 同梱）を検証し、`valid` / `invalid` / `indeterminate` を出力します。全体を `valid` にできるのは、完了通知の ZIP の SHA-256 が検証する ZIP と一致するか、全署名者の鍵の指紋を渡したときだけです。どちらも無ければ、中身の確認が全部通っても全体は `indeterminate` になります（項目ごとの結果は表示します）。違う SHA-256 を渡すと `invalid` です。値は SHA-256 の 64 文字で渡し、形式の違うものは受け付けません。画面の検証と `POST /api/v1/verify/package`（`packageSha256`・`trustedSignerKeyFingerprints`）でも同じように渡せます。終了コードは `invalid` のとき 1、それ以外は 0 です。
+DB やネットワークに接続せず、署名者ごとのパスキーと `ML-DSA-65` の署名・鍵の指紋・署名意思と確定 PDF の一致、最終 PDF の描き直しの一致、合意締結証明書、監査ハッシュチェーン、RFC 3161 TSA トークン（同梱のルートは [docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）と「認定」の判定（締結時の判定と、検証する側の一覧での判定。食い違えば両方）を検証し、`valid` / `invalid` / `indeterminate` を出力します。全体を `valid` にできるのは、完了通知の ZIP の SHA-256 が検証する ZIP と一致するか、全署名者の鍵の指紋を渡したときだけです。どちらも無ければ、中身の確認が全部通っても全体は `indeterminate` になります（項目ごとの結果は表示します）。違う SHA-256 を渡すと `invalid` です。値は SHA-256 の 64 文字で渡し、形式の違うものは受け付けません。画面の検証と `POST /api/v1/verify/package`（`packageSha256`・`trustedSignerKeyFingerprints`）でも同じように渡せます。終了コードは `invalid` のとき 1、それ以外は 0 です。
+
+`--ers` を付けると、取り直しの記録の最初のタイムスタンプがその ZIP の SHA-256 を包むこと、各タイムスタンプのチェーン、時刻の並び（前の時刻証明の証明書が切れる前に次が取られているか）を確かめます（`checks.evidenceRecord`）。`--pdf` を付けると、渡した PDF が ZIP の中の完成 PDF の後ろに文書タイムスタンプと検証の情報だけを足したものかを、足した部分を作り直して確かめます（`checks.pdfPrefix`）。どちらも `invalid` のときだけ全体を `invalid` にします。PDF の中の文書タイムスタンプの署名そのものは、この検証プログラムでは確かめません（pyHanko などの PDF の検証の道具で確かめます）。
 
 `--ots` を付けると、Bitcoin への記録の証明がその ZIP のものかを確かめます（`checks.bitcoinAnchor`）。別の ZIP の証明や壊れた証明、照合したブロックがどれも証明と合わないとき（`ALL_MISMATCH`）は全体を `invalid` にしますが、証明が無くても・照合できなくても全体の判定は変わりません。`--ots` だけならネットワークに接続しません。`--bitcoin-check`（既定の 2 つの explorer）か `--bitcoin-esplora <URL>`（自分で選んだ Esplora 形式の API、何度でも）を付けたときだけ、ブロックの番号を問い合わせてヘッダと照合します。
 
@@ -126,10 +161,10 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
    - 署名には PRF 拡張が使えるパスキーが必要です。古い端末・ブラウザや一部のパスワード管理ソフトでは登録の段階で断ります。
 2. **JavaScript を配る運営者は ML-DSA の鍵を抜き取れる**
    - `ML-DSA-65` の鍵は署名者のブラウザで作るため、改変した JavaScript を配れる運営者（またはサーバーを掌握した者）は鍵を抜き取れます。パスキーの署名は端末の中の鍵でしか作れないため、それだけでは同意を偽造できませんが、将来パスキーの署名方式が量子計算機で破られた場合は、抜き取った鍵と合わせて偽造できるおそれがあります。
-3. **PDF リーダーの署名パネルには何も表示されない・日本の総務大臣認定時刻認証業務（認定 TSA）との連携は未実装**
-   - PDF には電子署名を埋め込まず、検証は Verifier CLI と検証画面で行います。
-   - 現行の DigiCert TSA は国際的な一般 RFC 3161 プロバイダであり、日本の総務大臣認定タイムスタンプではありません。時刻証明の署名は耐量子ではなく、取り直し（アーカイブ タイムスタンプ）も未実装です。
-   - Bitcoin への記録（OpenTimestamps）も、日本の総務大臣認定タイムスタンプではありません。
+3. **PDF リーダーでの表示と認定 TSA への接続は未確認・時刻証明は耐量子でない**
+   - PDF に当事者の電子署名は埋め込みません（署名者の署名は証拠パッケージに入れ、検証プログラムと検証画面で確かめます）。TSA を有効にしたときに入る文書タイムスタンプは pyHanko で確かめましたが、Acrobat での表示は未確認です。
+   - 認定 TSA への実際の接続は未確認です。種類「認定 TSA」で信頼するのは同梱のルートだけで、今は一部のサービスの証明書を検証できません（[docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）。
+   - 時刻証明（RFC 3161）の署名は耐量子ではありません。ML-DSA で署名する公開の TSA が無いため、対応を見送っています。ハッシュだけでできた時刻の証明としては、Bitcoin への記録（OpenTimestamps）があります。
 4. **メール配信連携（SMTP / トランザクションメール API）**
    - 自動メール送信機能はありません。招待文・完了通知を画面からコピーするか `mailto:` リンクで、発行者が自分のメール・チャットから送ります。
 5. **多ノード冗長化（HA）および外部 DB / オブジェクトストレージ対応**
@@ -167,15 +202,15 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 | 法令・規格領域 | 本 OSS の現在のアプローチ（実装済み） | 未実装・導入組織側での対応が必要な点 |
 | :--- | :--- | :--- |
 | **電子署名法 第2条・第3条** | ・署名者ごとのパスキー（WebAuthn）認証（TOTP による代替なし）＋ 毎回 1 回限りの JCS 署名意思紐付け<br>・本人の端末の鍵による署名: 確定 PDF・押印設定・全当事者の連絡先を含む署名意思に、パスキーと `ML-DSA-65`（パスキーの PRF からブラウザで作る鍵）の両方で署名し、生データを Evidence Package に保存してオフラインで検算<br>・運営者の鍵・電子証明書は使わない<br>・招待者確認根拠と本人申告名義の分離記録・当事者自身による押印操作 | ・**法的推定効の成立は保証しない**（本人確認実務を含め裁判所の個別判断に依存）<br>・WebAuthn は実名・代表権を単独証明しないため KYC / 運用規程の併用が必須<br>・公開鍵と本人の結び付けは運営側の登録記録による（完了通知の ZIP の SHA-256 か鍵の指紋を別の経路で控えて照合する運用が必要）<br>・運営者は配る JavaScript を改変して ML-DSA の鍵を抜き取れる |
-| **電子帳簿保存法**<br>（電子取引データ保存） | ・取引年月日・金額・取引先の範囲／複合（AND/OR）検索<br>・確定原本の上書き/物理削除禁止（DB トリガー＆API）＋訂正契約の関連付け<br>・合意締結証明書・CSV/ZIP 出力・独立オフライン検証 CLI | ・**総務大臣認定タイムスタンプ付与が未実装**（現 DigiCert TSA は国際一般 RFC 3161 TSA）<br>・そのため現状は導入組織側で **「訂正削除の防止に関する事務処理規程」** の整備・運用と組み合わせる必要あり<br>・法定保存期間（7〜10 年等）のライフサイクル管理は組織運用責務 |
-| **時刻証明・耐量子**<br>（RFC 3161 / FIPS 204） | ・オプトインの DigiCert RFC 3161 補助時刻証明（ハッシュのみ送信）<br>・署名者ごとの `ML-DSA-65` 署名<br>・最終 PDF は検証器が描き直して照合 | ・時刻証明の耐量子化と取り直し（アーカイブ タイムスタンプ）は未実装<br>・独自の認定 TSA 証明書／資格情報登録 UI は未実装 |
+| **電子帳簿保存法**<br>（電子取引データ保存） | ・取引年月日・金額・取引先の範囲／複合（AND/OR）検索<br>・確定原本の上書き/物理削除禁止（DB トリガー＆API）＋訂正契約の関連付け<br>・合意締結証明書・CSV/ZIP 出力・独立オフライン検証 CLI | ・認定 TSA（総務大臣の認定を受けた時刻認証業務）を接続先に設定できるが、実際の接続は未確認。「認定」の表示は総務省の一覧との一致という事実だけで、要件を満たすかの判断はしない<br>・認定 TSA を使わない間は、導入組織側で **「訂正削除の防止に関する事務処理規程」** の整備・運用と組み合わせる必要あり<br>・法定保存期間（7〜10 年等）のライフサイクル管理は組織運用責務 |
+| **時刻証明・耐量子**<br>（RFC 3161 / FIPS 204） | ・オプトインの RFC 3161 時刻証明（接続先は認定 TSA・独自の TSA・DigiCert のどれか 1 つ、ハッシュのみ送信）<br>・完成 PDF の文書タイムスタンプと DSS、自動の取り直し（PDF は追記、ZIP は RFC 4998 の記録）<br>・署名者ごとの `ML-DSA-65` 署名<br>・最終 PDF は検証器が描き直して照合 | ・時刻証明の耐量子化は見送り（ML-DSA で署名する公開の TSA が無い）<br>・Acrobat での表示と認定 TSA への接続は未確認 |
 
 ### 重要な前提・制約
 - **電子署名法第 3 条・電帳法について**: 本 OSS は要件配慮を目指して設計していますが、**法的な推定効の成立や税務上の適法性を単独で保証するものではありません**。導入前に弁護士・税理士等の専門家によるレビューを受けてください。
 - **印影と電子署名の区別**: 印影（丸印・角印・代表者印風等）は PDF 上の視覚表現であり、実印・届出印の真正性や単独での電子署名効力を意味しません。
 - **WebAuthn の限界**: WebAuthn 認証は認証器の所持・ユーザー検証を示すものであり、単独で自然人の実名や法人代表権を証明しません。招待時に登録される確認根拠と区別して記録されます。
 - **同意の署名の限界**: Evidence Package の 2 つの署名は、登録された公開鍵で同意の内容に署名されたことを数学的に示しますが、その公開鍵が本人のものであることは運営側の登録記録に基づきます。サーバー管理者による差し替えへの備えとして、完了通知の ZIP の SHA-256 や署名者の鍵の指紋を当事者側で保存する運用を勧めます。これらで法的効力が保証されるわけではありません。
-- **DigiCert TSA と時刻表記**: TSA 未有効時は第三者時刻証明を行いません。DigiCert TSA（利用同意時のみ有効）は補助的な国際 RFC 3161 TSA であり、**日本の総務大臣認定タイムスタンプではありません**。証明書上の時刻は「サーバー記録時刻」と「TSA `genTime`」を明確に区別します。
+- **TSA と時刻表記**: TSA を有効にしていないときは第三者時刻証明を行いません。署名者の証明書が総務省の一覧に無いタイムスタンプ（DigiCert など）は「認定でない TSA」と表示します。「総務大臣の認定を受けた時刻認証業務（サービス名）によるタイムスタンプ」の表示は、署名者の証明書が総務省の一覧と一致したという事実だけを示します。証明書上の時刻は「当事者が同意したサーバー記録時刻」と「TSA `genTime`」を明確に区別します。
 - **鍵バックアップと単一ホスト管理者の限界**: `DATA_MWK` を紛失するとデータを復号できなくなります。サーバーは署名用の鍵を持ちません。詳細は [THREAT_MODEL.md](docs/THREAT_MODEL.md) を参照してください。
 
 ---
@@ -186,7 +221,7 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 - アーキテクチャ概要: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Evidence Package 仕様: [docs/evidence-format/SPEC.md](docs/evidence-format/SPEC.md)
 - 脅威モデル（鍵管理・境界前提）: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
-- 運用手順（バックアップ・復元・署名者の鍵・管理者のパスキーを失くしたとき・v0.2.x からの更新・Bitcoin への記録）: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- 運用手順（バックアップ・復元・署名者の鍵・管理者のパスキーを失くしたとき・v0.2.x からの更新・Bitcoin への記録・TSA と取り直し）: [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - Bitcoin への記録（OpenTimestamps）の説明書（ブロックチェーンに詳しくない方向け）: [docs/BITCOIN_TIMESTAMP.md](docs/BITCOIN_TIMESTAMP.md)
 - 法的スコープと要件対照表: [docs/LEGAL_SCOPE.md](docs/LEGAL_SCOPE.md)
 - 電子契約の締結等に関する説明書（導入組織が名前・設定を書き入れて、裁判所・取引先などに仕組みを説明するひな形）: [docs/CONTRACT_EXPLANATION_TEMPLATE.md](docs/CONTRACT_EXPLANATION_TEMPLATE.md)

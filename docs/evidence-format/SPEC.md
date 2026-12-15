@@ -1,12 +1,12 @@
 # Evidence Package Public Format Specification (`jp-contract-evidence-v4`)
 
-Every signature in a v4 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`; verify v2 and v3 packages with the release that sealed them. The audit log in a v4 package discloses only the contract's own records; records of other contracts in the same organization appear redacted (sequence and hashes only).
+Every signature in a v4 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`; verify v2 and v3 packages with the release that sealed them. The audit log in a v4 package discloses only the contract's own records; records of other contracts in the same organization and organization-wide records (settings, logins, TSA consent) appear redacted (sequence and hashes only). When a TSA is enabled, the final PDF also carries a PAdES document timestamp and a DSS (section 4 and 6), and an RFC 4998 evidence record kept beside the ZIP renews the package's time proof without changing the ZIP (section 9).
 
 ## 1. Archive Layout (ZIP)
 
 ```text
 evidence-contract-<id>.zip
-├── document.pdf                         # Final PDF: document-frozen.pdf + one incremental update drawing every consented stamp
+├── document.pdf                         # Final PDF: document-frozen.pdf + one incremental update drawing every consented stamp (+ a document timestamp and a DSS when a TSA was enabled)
 ├── document-frozen.pdf                  # Frozen PDF every signer's intent points at
 ├── completion-certificate.pdf           # Human-readable Agreement Completion Certificate
 ├── completion-certificate.json          # RFC 8785 JCS canonical JSON certificate
@@ -68,10 +68,13 @@ evidence-contract-<id>.zip
 
 ## 4. Manifest Fields
 
-- `final_pdf`: `{ filename, size_bytes, sha256, sha384 }` of `document.pdf`.
+- `final_pdf`: `{ filename, size_bytes, sha256, sha384, doc_timestamp_status, doc_timestamp_failure_code, doc_timestamp }` of `document.pdf` (the hashes cover the PDF with its document timestamp).
+  - `doc_timestamp_status`: `attached` (the PDF carries one document timestamp), `failed` (a TSA was enabled but no token that verifies came back; the PDF has none) or `not_requested` (no TSA was enabled).
+  - `doc_timestamp_failure_code`: the failure code when `failed` (the TSA's error or the verify reason), else `null`.
+  - `doc_timestamp`: `{ gen_time, accredited, revocation_status }` when `attached`, else `null`. `accredited` is `{ service_id, service_name, list_date }` when the token's signer certificate was on the accredited list at sealing time, else `null`. `revocation_status` is `included` (revocation data, an OCSP response or a readable CRL, was put into the DSS) or `missing` (only the certificates were); it records what was included, not a judgement that the certificates are good.
 - `frozen_pdf`: `{ size_bytes, sha256 }` of `document-frozen.pdf`.
 - `audit_chain`: `{ root_hash, event_count, disclosed_event_count }` (root and count cover the full chain; records not belonging to this contract are exported redacted).
-- `tsa`: `{ attached, provider_id, status, gen_time, token_sha256, commitment_version, commitment_salt_b64, message_imprint }`.
+- `tsa`: `{ attached, provider_id, status, gen_time, token_sha256, kind, display_name, cert_not_after, accredited, commitment_version, commitment_salt_b64, message_imprint }`. `kind` is the administrator's setting (`accredited`, `custom` or `digicert`) and `display_name` its name; `cert_not_after` is the TSA certificate's expiry; `accredited` is the sealing-time judgement, as in `doc_timestamp`. `kind` `accredited` with `accredited` `null` means the configured service's certificate was not on the list.
 - `signers[].consent` (one per signer):
 
 | Field | Meaning |
@@ -106,10 +109,10 @@ For every signer listed in the manifest, the verifier checks the files under `si
 ## 6. Whole-Package Checks
 
 - **Document hash**: `document.pdf` matches `final_pdf` and `document-frozen.pdf` matches `frozen_pdf`.
-- **Final PDF rendering**: the verifier renders `document-frozen.pdf` again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte. Rendering is deterministic for the same input: stamp images are decoded to RGB (plus an alpha mask when any pixel is not opaque) and compressed with fflate's `zlibSync` at its default level, never with the runtime's zlib, so the bytes do not depend on the Bun or Node build. Use the verifier from the same release tag that produced the package. Each stamp image is at most 1024 px on a side, and one PDF holds at most 1000 stamps and 16 Mi pixels in total; a package beyond these limits is invalid.
+- **Final PDF rendering**: the verifier renders `document-frozen.pdf` again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte. When `document.pdf` carries a document timestamp, the verifier appends the token and the DSS found in it to the rendered PDF exactly as the server writes them and compares that instead; more than one document timestamp in `document.pdf` is invalid. The embedded token's signature is not verified on its own: the PDF's bytes are bound by the manifest hash, and the ZIP SHA-256 from outside binds the manifest. Check the token with a PDF tool such as pyHanko. Rendering is deterministic for the same input: stamp images are decoded to RGB (plus an alpha mask when any pixel is not opaque) and compressed with fflate's `zlibSync` at its default level, never with the runtime's zlib, so the bytes do not depend on the Bun or Node build. Use the verifier from the same release tag that produced the package. Each stamp image is at most 1024 px on a side, and one PDF holds at most 1000 stamps and 16 Mi pixels in total; a package beyond these limits is invalid.
 - **Completion certificate**: the JSON and PDF match the manifest hashes.
 - **Audit chain**: every event links to the previous one and the last hash equals `audit_chain.root_hash`. Disclosed records are recomputed in full; redacted records are checked only for sequence, linkage and a 64-hex `event_hash`. The number of disclosed records equals `disclosed_event_count`.
-- **TSA timestamp (optional)**: the token matches the salted commitment and chains to the pinned root (`DigiCert Trusted Root G4` bundled, or `trustedTsaRootPem`). It proves time, not who signed, so it is not a trust anchor.
+- **TSA timestamp (optional)**: the token matches the salted commitment and chains to a pinned root: every root bundled with the verifier (`src/evidence/trust-anchors/*.pem`; today `DigiCert Trusted Root G4` and `GlobalSign R45 AATL TimeStamping Root CA 2021`), or `trustedTsaRootPem`. It proves time, not who signed, so it is not a trust anchor. For a valid token the result carries the sealing-time accreditation (`accreditedAtSeal`, from the manifest) and, when the verifier has a list, its own judgement (`accreditedNow`); `accreditationMismatch` is true when they differ or the manifest's claim is malformed.
 
 ## 7. External Anchor & 3-State Semantics
 
@@ -147,3 +150,24 @@ Verification steps:
 The result also carries `lowestHeight`, `attestations` (per height and per explorer), `pendingCalendars`, `transaction` (the txid and the `OP_RETURN` value when the proof shows the Bitcoin transaction; the transaction leading to the matched height, or to the lowest height when none matched), `checkedWith`, `links` (explorer pages) and `notes`. Only `invalid` affects the overall status; a missing or unchecked proof never makes a package `invalid` or keeps it from `valid`.
 
 Inputs: the CLI takes `--ots <file>` (no network) and, to fetch headers, `--bitcoin-check` (mempool.space and Blockstream) or `--bitcoin-esplora <http(s) URL>` (repeatable); either without `--ots`, or a non-http(s) URL, exits with status 2. The CLI looks up at most 10 heights. `POST /api/v1/verify/package` takes `otsProofBase64` (413 `OTS_PROOF_TOO_LARGE` above 65,536 bytes) and `bitcoinLookup: true`; the server then asks its fixed explorers about at most 3 heights, and only when Bitcoin anchoring is turned on there (otherwise the note `BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER`).
+
+## 9. Evidence Record (optional, beside the ZIP) and a Renewed Final PDF
+
+When a TSA is enabled, the server renews the time proof of every completed contract before it lapses: at 9 years 11 months after the latest timestamp, or one month before that timestamp's TSA certificate expires, whichever is earlier. The ZIP is never changed.
+
+- **File name**: `<ZIP file name>.ers`, e.g. `evidence-contract-<id>.zip.ers` (download `GET /api/v1/contracts/:id/evidence.ers`, or `GET /api/v1/signer-portal/contracts/:id/evidence.zip.ers` from the signer dashboard).
+- **Format**: an RFC 4998 `EvidenceRecord`, DER: `version` 1, one digest algorithm (SHA-256, parameters absent or NULL), no `cryptoInfos` or `encryptionInfo`, exactly one `ArchiveTimeStampChain`, and each `ArchiveTimeStamp` holding only its `timeStamp` (an RFC 3161 token, no reduced hash tree). One record per ZIP.
+- **Chain**: the first timestamp's message imprint is the ZIP's SHA-256. Each later one is an RFC 4998 section 5.2 timestamp renewal: its imprint is the SHA-256 of the previous `timeStamp`'s DER.
+
+Verification steps (`checks.evidenceRecord`):
+
+1. Parse the record; anything but the form above is `invalid` with `MALFORMED_RECORD: <reason>`.
+2. For each timestamp `i`, verify the token against the expected imprint and the pinned roots. A wrong imprint is `ZIP_HASH_MISMATCH` (i = 0) or `CHAIN_HASH_MISMATCH at i`; any other failure is `TOKEN_INVALID at i`.
+3. Each `genTime` must be later than the previous one (`GEN_TIME_NOT_INCREASING at i`) and earlier than the previous timestamp's TSA certificate expiry; for the first, the expiry of the TSA token inside the ZIP (if it has one) as the verifier itself verified it (`RENEWAL_AFTER_EXPIRY at i`).
+4. `valid` lists every timestamp's `genTime`, certificate expiry and accreditation. A valid record says the chain was unbroken; it does not say the last certificate is still unexpired.
+
+No record is `indeterminate` (`NOT_PROVIDED`), as is a directory package (no ZIP SHA-256). Only `invalid` affects the overall status.
+
+**Renewed final PDF** (`checks.pdfPrefix`): each renewal also appends a DSS and a new document timestamp to the latest final PDF and keeps it as a new version; the earlier versions stay. Given such a PDF, the verifier requires it to start with the ZIP's `document.pdf` byte for byte (`PDF_PREFIX_MISMATCH`), then rebuilds every appended step (a document timestamp written from the token found plus a DSS written from the data found) and requires byte equality (`PDF_APPENDED_CONTENT_NOT_TIMESTAMPS`), so an appended revision cannot change page content. More than 100 appended timestamps is `indeterminate` (`PDF_TOO_MANY_TIMESTAMPS`): the check bounds work on the public endpoint, and such a PDF is unchecked, not proven bad. The tokens of the appended steps are not verified on their own. Only `invalid` affects the overall status.
+
+Inputs: the CLI takes `--ers <file>` and `--pdf <file>`; `POST /api/v1/verify/package` takes `evidenceRecordBase64` (413 `EVIDENCE_RECORD_TOO_LARGE` above 1 MiB) and `pdfBase64`.

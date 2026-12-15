@@ -16,7 +16,10 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
          ├── ML-DSA-65 verification only (@noble/post-quantum/ml-dsa.js)
          ├── SQLite (/data/db/app.sqlite, WAL + foreign_keys=ON + FULL)
          ├── EncryptedBlobStore (/data/blobs, DATA_MWK -> per-object DEK)
-         └── Audit Hash Chain + Final PDF + Completion Certificate + Evidence ZIP
+         ├── Audit Hash Chain + Final PDF + Completion Certificate + Evidence ZIP
+         └── Timers: Bitcoin anchoring (60 s) / timestamp renewal (60 s after start, then 6 h)
+                └── outbound only when an administrator consented: the configured TSA and the
+                    OCSP/CRL URLs in its certificates (TSA secrets read from /run/secrets)
 ```
 
 サーバーは署名用の鍵も電子証明書も持たない。署名するのは各署名者の端末だけである。コンテナは SIGTERM を受けると接続を閉じ、DB を閉じて終了する。
@@ -74,15 +77,18 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
 ## 4. 締結と最終 PDF
 
 1. 全署名者の同意がそろうと、`finalizeContractIfAllSigned` が確定 PDF に各署名者が同意した印影（各署名意思に保存した押印設定の写しのうち、その署名者の欄だけ）を 1 回の追記（Incremental Update）で描き、最終 PDF を作る。描く順番は署名者の並び順、欄の順は `fieldId` の順。同じ入力からは同じバイト列になる。
-2. 同じトランザクションで最終 PDF のハッシュを保存し、契約を `SIGNED` にして `ALL_PARTIES_COMPLETED` を記録する。
-3. 証拠パッケージを封印する（同じ契約で 2 回目以降は、既にあるパッケージを返す）。
-4. 途中で失敗したときは、発行者（owner / admin）が契約の詳細画面の「締結の処理をやり直す」（`POST /api/v1/contracts/:id/finalize`）でやり直せる。全員が署名済みで、契約が `SIGNED` でないか、`SIGNED` でも証拠パッケージが無いときに表示する。
+2. 有効な TSA があれば、最終 PDF に文書タイムスタンプと DSS を追記する（9 章）。取れなければ、文書タイムスタンプなしで先へ進む。
+3. 同じトランザクションで最終 PDF（タイムスタンプ入りならそれ）のハッシュを保存し、契約を `SIGNED` にして `ALL_PARTIES_COMPLETED` と、文書タイムスタンプの結果（`TSA_DOC_TIMESTAMP_ATTACHED`・`TSA_DOC_TIMESTAMP_FAILED`）を記録する。
+4. 証拠パッケージを封印する（同じ契約で 2 回目以降は、既にあるパッケージを返す）。
+5. 途中で失敗したときは、発行者（owner / admin）が契約の詳細画面の「締結の処理をやり直す」（`POST /api/v1/contracts/:id/finalize`）でやり直せる。全員が署名済みで、契約が `SIGNED` でないか、`SIGNED` でも証拠パッケージが無いときに表示する。
 
 ## 5. 証拠パッケージの確定順序
 
 `Evidence Core Commitment`（最終 PDF・確定 PDF・各署名者の署名意思の SHA-256・監査チェーンの値）→（任意の TSA）→ `合意締結証明書 (PDF/JCS JSON)` → `Evidence Manifest (CBOR、封印なし)` → `Evidence Package ZIP` の順にハッシュを確定する。形式は [evidence-format/SPEC.md](evidence-format/SPEC.md) を参照。
 
-ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と同じ範囲）だけを全文で入れ、同じ組織の他の契約の記録は番号とハッシュだけの伏せ字にする。鎖の根と件数は全件で計算するので、伏せ字のままでも鎖を確かめられる。
+完成 PDF のハッシュ（`final_pdf_sha256`）は文書タイムスタンプを入れたあとの PDF のもので、締結時の TSA への問い合わせは、有効なら 2 回（文書タイムスタンプと Core Commitment）になる。形式の版は `jp-contract-evidence-v4`。
+
+ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と同じ範囲に、招待とその契約で登録したパスキーの記録を足したもの）だけを全文で入れ、同じ組織の他の契約の記録と組織全体の記録（設定の変更・ログイン・TSA の同意など）は番号とハッシュだけの伏せ字にする。鎖の根と件数は全件で計算するので、伏せ字のままでも鎖を確かめられる。
 
 ## 6. 検証と外部の信頼起点
 
@@ -93,3 +99,24 @@ ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と�
 - どちらも無ければ、中身の確認が全部通っても全体は `indeterminate`。項目ごとの結果は表示する。渡した ZIP の SHA-256 が違えば `invalid`。アプリ内の検証も DB の値を信頼に使わない。
 - メール送信機能は持たない。招待文と完了通知（最終 PDF・確定 PDF・ZIP の SHA-256 と署名者の鍵の指紋を全桁で記載、時刻は日本時間）を API が組み立て、発行者が画面からコピーして送る。
 - パスキーでログインすると、ログイン中のセッションは失効させ、パスキーの持ち主に新しいセッションを発行する。
+- 長期の時刻証明の検証（任意）: `.ers` を渡すと、その最初のタイムスタンプが ZIP の SHA-256 を包むこと・各タイムスタンプのチェーン・時刻の並びを確かめる。取り直した完成 PDF を渡すと、先頭が ZIP の中の `document.pdf` と同じで、後ろが文書タイムスタンプと DSS の段だけであることを、段を作り直して確かめる（100 段まで）。どちらも `invalid` のときだけ全体を `invalid` にする。PDF に埋め込んだ文書タイムスタンプのトークンの署名は、検証器はそれだけでは確かめない（PDF のバイト列は封印したマニフェストで固定される）。
+
+## 7. 署名者のセッションとダッシュボード
+
+- 招待 URL（`/sign/:token`）は、署名の前は今までどおり（期限 7 日・使い切り）。署名のあとに開くと、認証なしの状態のページ（契約名・その署名者の署名の時刻・署名した人数と全体の人数・締結したか・締結の時刻）を返す。見るだけなら期限を外す。取り消し・辞退・期限切れの未署名はエラーのまま。
+- ダッシュボードへの入口は 2 つ。状態のページの「パスキーでダッシュボードへ」（その署名者の署名者グループのパスキーだけを `allowCredentials` に入れる）と、`/signer` の名前なしのログイン（`allowCredentials` を空にし、返ったパスキーから署名者を決める。メールアドレスは入れない）。どちらも `userVerification: "required"`。
+- 署名者のセッションは表 `signer_sessions`（トークンのハッシュ・CSRF の秘密・最終操作・期限・取り消し）とクッキー `jc_signer_session` で、管理者の `jc_session` と別。無操作 30 分・最長 12 時間で切れる。呼べるのは `/api/v1/signer-portal/*` だけで、管理用の API は署名者のクッキーを受け付けない。発行者が署名者のパスキーを再設定すると、その署名者のセッションを終える。
+- ダッシュボードの一覧は、署名者グループ（同じ組織で同じメールアドレス）が招待された契約。締結済みの契約は完成 PDF（取り直し後は最新の版）・ZIP・`.ots`・`.ers` を取得でき、締結前の契約は状態だけ。ログインと取得は監査記録に残る（`objectType` は `signer_identity` と契約）。
+
+## 8. TSA の設定と「認定」
+
+- 接続先は 1 つ（表 `tsa_settings`）: 種類（`accredited`・`custom`・`digicert`）、認定のサービスの ID、表示名、接続先 URL、認証方式（`none`・`basic`・`client_cert`）、独自の TSA のルート証明書（PEM）、有効か、管理者の同意の時刻。秘密は DB に置かず、`TSA_SECRETS_DIR`（既定は `/run/secrets`）の `tsa-basic-auth`・`tsa-client-cert`・`tsa-client-key` を要求のたびに読む。認証を使う接続先は https に限る。
+- 信頼するルート: `custom` は登録したルートだけ。`accredited` と `digicert` は `src/evidence/trust-anchors/` の `*.pem` の全部（`bundledTsaRootPems`）。ルートを足すにはそこに PEM を置くだけでよい。トークンの検証は、署名者の証明書を CMS の照合で特定し、ESS の signing-certificate・message imprint（SHA-256）・時刻スタンプの EKU・`genTime` での有効期間・ルートまでの鎖（`genTime` の時点）を確かめる。
+- 「認定」の判定（`classifyAccreditation`）: 署名者の証明書の DER の SHA-256 が、一覧（`trust-anchors/accredited-tsa.json` と `/data/accredited-tsa.json` のうち日付の新しい方）の証明書にあり、`genTime` がその証明書の載っていた期間に入れば、そのサービスの名前を返す。トークンが有効なときだけ判定し、設定の種類は見ない。締結時の判定（サービスの ID・名前・一覧の日付）を受領の記録・マニフェスト・合意締結証明書に封印し、検証のときは検証する側の一覧で判定し直す。
+- 一覧は `src/update-accredited-tsa.ts` で作り直す（総務省のページの表と証明書の zip を読み、消さずに積み上げる）。CI と試験では動かさない。
+
+## 9. 文書タイムスタンプと取り直し
+
+- 文書タイムスタンプ（`src/pdf/doc-timestamp.ts`）: 完成 PDF の後ろに、`/Type /DocTimeStamp`・`/SubFilter /ETSI.RFC3161` の署名辞書（`/Contents` は 16 KiB を予約）と、それを指す見えない欄を追記し、`/ByteRange` の範囲の SHA-256 のタイムスタンプを入れる。続けて DSS（`/Certs`・`/OCSPs`・`/CRLs`）を追記する。前の trailer の `/Info`・`/ID` は引き継ぐ。取ったトークンは確かめてから入れ、確かめられないものは入れない（`stampPdf`）。
+- 失効の情報（`src/evidence/revocation.ts`）: 検証した経路の証明書に書かれた OCSP（先に試す）と CRL の URL だけを、内部のアドレスを断る取得口（`createGuardedFetcher`）で取る。取れなければ `revocation_status: missing`。
+- 取り直し（`src/evidence/renewal-job.ts`）: 締結済み（`SIGNED`・`SUPERSEDED`）の契約ごとに、PDF と ZIP の最新のタイムスタンプから期日（`genTime` + 9 年 11 か月と、証明書の期限 − 1 か月の早い方）を出し、期日が来たら両方を取り直す。PDF は最新の版の後ろに DSS と新しい文書タイムスタンプを足した版を暗号化 Blob にして `final_pdf_versions` に、そのタイムスタンプの記録を `pdf_timestamps` に保存する（前の版は残す）。ZIP は変えず、RFC 4998 の Evidence Record（`src/evidence/ers.ts`、SHA-256、ZIP ごとに 1 つ）を作るか、新しい Archive Timestamp を足して `evidence_records` に保存する。状態は `timestamp_renewals`（失敗の回数・最後の理由・止まった時刻）。1 回目は起動の約 60 秒後、その後 6 時間ごと、1 回に 20 件まで。失敗は 24 時間後にやり直し、6 回で止める。TSA を有効にして保存し直すと、止まった取り直しを戻す。前の証明書が切れていれば延ばさず（`PREVIOUS_TIMESTAMP_EXPIRED`）、新しい証明書の残りが 1 か月以下なら取ったものは残して失敗として出す（`NEW_TIMESTAMP_EXPIRES_TOO_SOON`）。
