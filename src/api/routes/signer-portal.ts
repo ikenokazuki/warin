@@ -5,7 +5,7 @@ import { z } from "zod";
 import { createSignerSession, revokeSignerSession } from "../../auth/signer-sessions.ts";
 import { createWebAuthnAuthenticationChallenge, signerGroupIdentityIds, verifyWebAuthnAssertion } from "../../auth/webauthn.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
-import { bitcoinProofOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
+import { bitcoinProofOf, evidenceRecordOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
 import { INVITED_SIGNER_SQL, isCompletedStatus, listSignerPortalContracts } from "../../contracts/signer-portal.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import { formatContentDisposition, HttpError, requireSignerSession, SIGNER_SESSION_COOKIE_NAME } from "../middleware/security.ts";
@@ -106,7 +106,7 @@ export function createSignerPortalRoutes(services: ApiServices): Hono<HonoAppEnv
   });
 
   // Tenant and group are checked first so a 409 never reveals a contract the signer is not part of.
-  const download = (kind: "pdf" | "zip" | "ots", content: (id: string) => { bytes: Uint8Array; type: string; disposition: string } | null) =>
+  const download = (kind: "pdf" | "zip" | "ots" | "ers", content: (id: string) => { bytes: Uint8Array; type: string; disposition: string } | null) =>
     (c: Context<HonoAppEnv>) => {
       const session = requireSignerSession(c, services.db);
       const id = c.req.param("id") ?? "";
@@ -157,6 +157,13 @@ export function createSignerPortalRoutes(services: ApiServices): Hono<HonoAppEnv
     download("ots", (id) => {
       const p = bitcoinProofOf(services.db, id);
       return p && { bytes: p, type: "application/octet-stream", disposition: `attachment; filename="evidence-contract-${id}.zip.ots"` };
+    })
+  );
+  r.get(
+    "/contracts/:id/evidence.zip.ers",
+    download("ers", (id) => {
+      const p = evidenceRecordOf(services.db, id);
+      return p && { bytes: p, type: "application/octet-stream", disposition: `attachment; filename="evidence-contract-${id}.zip.ers"` };
     })
   );
 

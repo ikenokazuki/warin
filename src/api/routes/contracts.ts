@@ -18,7 +18,7 @@ import {
   type ContractSearchQuery,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
-import { bitcoinProofOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
+import { bitcoinProofOf, evidenceRecordOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
 import { buildCompletionNoticeMessage, buildInviteMessage } from "../../contracts/messages.ts";
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
@@ -897,6 +897,24 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       headers: {
         "Content-Type": "application/octet-stream",
         "Content-Disposition": `attachment; filename="evidence-contract-${id}.zip.ots"`,
+      },
+    });
+  });
+
+  r.get("/:id/evidence.ers", (c) => {
+    const session = requireSession(c);
+    const id = c.req.param("id");
+    const contract = services.db
+      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId);
+    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    const record = evidenceRecordOf(services.db, id);
+    if (!record) throw new HttpError(404, "EVIDENCE_RECORD_NOT_FOUND", "No evidence record for this evidence package");
+    return new Response(record.slice().buffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="evidence-contract-${id}.zip.ers"`,
       },
     });
   });

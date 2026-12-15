@@ -433,6 +433,28 @@ describe("signer dashboard API", () => {
     }
   });
 
+  test("the evidence record is listed and served once it exists", async () => {
+    const { env, fc, cookie } = await dashboard();
+    try {
+      const url = `/signer-portal/contracts/${fc.contractId}/evidence.zip.ers`;
+      expect((await get(env, url, {})).status).toBe(401);
+      expect((await get(env, url, { Cookie: cookie })).status).toBe(404);
+      const der = new Uint8Array([0x30, 0x03, 0x02, 0x01, 0x01]);
+      env.db
+        .query("INSERT INTO evidence_records SELECT id, current_version, 'x', ?2, '2026-12-15T00:00:00Z', '2027-12-15T00:00:00Z', 0, '2026-12-15T00:00:00Z' FROM contracts WHERE id = ?1")
+        .run(fc.contractId, der);
+      const res = await get(env, url, { Cookie: cookie });
+      expect(res.status).toBe(200);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(der);
+      const { contracts } = (await (await get(env, "/signer-portal/contracts", { Cookie: cookie })).json()) as {
+        contracts: Array<{ contractId: string; downloads: { ers: boolean } }>;
+      };
+      expect(contracts.find((x) => x.contractId === fc.contractId)!.downloads.ers).toBe(true);
+    } finally {
+      env.close();
+    }
+  });
+
   test("foreign contracts are 404, unfinished ones 409, no session 401", async () => {
     const { env, fc, pending, other, draftId, cookie } = await dashboard();
     const code = async (r: Response) => ((await r.json()) as { error: string }).error;

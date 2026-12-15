@@ -85,3 +85,13 @@ export function bitcoinProofOf(db: Database, contractId: string): Uint8Array | n
   const proof = getBitcoinAnchorRow(db, contractId, contract.current_version)?.proof_ots;
   return proof ? new Uint8Array(proof) : null;
 }
+
+/** The RFC 4998 evidence record kept beside the sealed ZIP of the contract's current document version, if any. */
+export function evidenceRecordOf(db: Database, contractId: string): Uint8Array | null {
+  const row = db
+    .query(
+      "SELECT r.record_der FROM evidence_records r JOIN contracts c ON c.id = r.contract_id AND c.current_version = r.document_version WHERE r.contract_id = ?1"
+    )
+    .get(contractId) as { record_der: Uint8Array } | null;
+  return row ? new Uint8Array(row.record_der) : null;
+}
