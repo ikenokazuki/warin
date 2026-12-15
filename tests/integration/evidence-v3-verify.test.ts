@@ -39,7 +39,7 @@ import {
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { renewedContracts } from "../helpers/renewal-fixture.ts";
-import { createTestTsa } from "../helpers/test-tsa.ts";
+import { createTestCa, createTestTsa } from "../helpers/test-tsa.ts";
 
 const sato = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
 const suzuki = { displayName: "鈴木 一郎", organizationName: "第三者株式会社", email: "suzuki@example.jp" };
@@ -706,6 +706,75 @@ describe("Evidence v4: the TSA files and the disclosed records are the package's
       expect({ exit: run.status, fatal: run.stderr.includes("Verifier fatal error") }).toEqual({ exit: 2, fatal: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      env.close();
+    }
+  });
+});
+
+describe("Evidence v4: a TSA token that did not verify at seal", () => {
+  const notVerifiedItem = "第三者RFC 3161タイムスタンプ未検証（封印時にも検証できなかったトークン）";
+
+  test("is indeterminate, not invalid, and reads as attached when it verifies with the person's own root", async () => {
+    const tsa = await createTestTsa();
+    // The server trusts another root, as after the TSA moved to a CA the bundled anchors do not cover: the token is kept, marked verification_failed.
+    const elsewhere = await createTestCa({ cn: "Another TSA Root" });
+    const env = await createTestEnv("v4-tsa-unverified", { tsa: { provider: tsa.provider, trustedRootPems: [elsewhere.pem] } });
+    const dir = mkdtempSync(join(tmpdir(), "v4-tsa-unverified-"));
+    try {
+      env.db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1 WHERE id = 1").run(new Date().toISOString());
+      const { zipBytes, files } = loadEvidenceZip(env, await signAllParties(env, await createFrozenContract(env, { parties: [sato] })));
+      expect(decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!).tsa.status).toBe("verification_failed");
+      expect(files["tsa/response.tsr"]).toBeDefined();
+      const packageSha256 = sha256Hex(zipBytes);
+
+      const report = await verifyEvidencePackageOffline({ zipBytes }, { packageSha256 });
+      expect({ tsa: report.checks.tsaTimestamp.status, overall: report.overallStatus }).toEqual({ tsa: "indeterminate", overall: "valid" });
+      expect(report.checks.tsaTimestamp.detail).toStartWith("TSA_NOT_VERIFIED_AT_SEAL");
+      expect(report.unverifiedItems).toContain(notVerifiedItem);
+
+      const own = await verifyEvidencePackageOffline({ zipBytes }, { packageSha256, trustedTsaRootPem: tsa.rootPem });
+      expect({ tsa: own.checks.tsaTimestamp.status, overall: own.overallStatus }).toEqual({ tsa: "valid", overall: "valid" });
+      expect(own.unverifiedItems).not.toContain(notVerifiedItem);
+
+      writeFileSync(join(dir, "evidence.zip"), zipBytes);
+      const run = spawnSync("bun", ["run", "cli/verify.ts", "--package", join(dir, "evidence.zip"), "--package-sha256", packageSha256], { cwd: process.cwd(), encoding: "utf8" });
+      expect({ exit: run.status, japanese: run.stdout.includes(notVerifiedItem) }).toEqual({ exit: 0, japanese: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      env.close();
+    }
+  });
+
+  test("a manifest edited to verification_failed only downgrades: a tampered token never reads valid", async () => {
+    const tsa = await createTestTsa();
+    const env = await createTestEnv("v4-tsa-status-edit", { tsa: { provider: tsa.provider, trustedRootPems: [tsa.rootPem] } });
+    try {
+      env.db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1 WHERE id = 1").run(new Date().toISOString());
+      const { zipBytes, files } = loadEvidenceZip(env, await signAllParties(env, await createFrozenContract(env, { parties: [sato] })));
+      const m = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
+      expect(m.tsa.status).toBe("attached");
+      const fingerprints = (await verifyEvidencePackageOffline({ zipBytes }, {})).checks.signerConsents.map((c) => c.signerKeyFingerprint);
+      // The last byte of the response is the token's signature; the manifest is made to name the changed token.
+      const tsr = new Uint8Array(files["tsa/response.tsr"]!);
+      tsr[tsr.length - 1] = tsr.at(-1)! ^ 0xff;
+      const zipWith = (status: string, token: Uint8Array) =>
+        zipSync({ ...files, "tsa/response.tsr": token, "evidence.cbor": encodeCanonicalCbor({ ...m, tsa: { ...m.tsa, status, token_sha256: sha256Hex(token) } }) });
+      const tsaOf = async (zip: Uint8Array, bundle: VerifierTrustBundle) => {
+        const r = await verifyEvidencePackageOffline({ zipBytes: zip }, { trustedTsaRootPem: tsa.rootPem, ...bundle });
+        return { tsa: r.checks.tsaTimestamp.status, overall: r.overallStatus };
+      };
+      const byFingerprints = { trustedSignerKeyFingerprints: fingerprints };
+      expect(await tsaOf(zipWith("attached", tsr), byFingerprints)).toEqual({ tsa: "invalid", overall: "invalid" });
+      expect((await tsaOf(zipWith("verification_failed", tsr), byFingerprints)).tsa).toBe("indeterminate");
+      expect(await tsaOf(zipWith("verification_failed", tsr), { packageSha256: sha256Hex(zipBytes) })).toEqual({ tsa: "indeterminate", overall: "invalid" });
+      // An untouched token verifies whatever the manifest says about the seal.
+      expect((await tsaOf(zipWith("verification_failed", files["tsa/response.tsr"]!), byFingerprints)).tsa).toBe("valid");
+      // The binding still fails as before: another contract's values, or a time that is not the token's.
+      for (const edit of [{ contract_id: "other" }, { tsa: { ...m.tsa, gen_time: "2001-01-01T00:00:00.000Z" } }]) {
+        const forged = { ...m, ...edit, tsa: { ...m.tsa, ...edit.tsa, status: "verification_failed" } };
+        expect((await tsaOf(zipSync({ ...files, "evidence.cbor": encodeCanonicalCbor(forged) }), byFingerprints)).tsa).toBe("invalid");
+      }
+    } finally {
       env.close();
     }
   });
