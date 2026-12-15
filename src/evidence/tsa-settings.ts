@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ApiServices } from "../api/types.ts";
 import { loadAccreditedTsaList, type AccreditedTsaList } from "./accredited-tsa.ts";
+import type { RevocationFetcher } from "./revocation.ts";
 import { HttpTsaProvider } from "./tsa-client.ts";
 import { bundledTsaRootPems, type TimestampProvider } from "./tsa.ts";
 
@@ -83,7 +84,7 @@ export interface TsaOverrides {
   provider?: TimestampProvider;
   trustedRootPems?: string[];
   accreditedList?: AccreditedTsaList;
-  revocation?: unknown;
+  revocation?: RevocationFetcher;
 }
 
 export interface TsaContext {

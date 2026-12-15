@@ -9,6 +9,7 @@ import {
 } from "../../backup/backup-service.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { initializeTenantAndOwner } from "../../contracts/workflow.ts";
+import { revocationUrlsOf } from "../../evidence/revocation.ts";
 import { setupStage, setupTokenMatches } from "../../auth/setup-token.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import { accreditationLabel, classifyAccreditation, loadAccreditedTsaList } from "../../evidence/accredited-tsa.ts";
@@ -96,6 +97,20 @@ const BitcoinAnchorSettingSchema = z.object({
   consented: z.boolean(),
   consentVersion: z.string().min(1).max(32).optional(),
 });
+
+/** Host names of the OCSP/CRL URLs in the chain (nothing is fetched). */
+function revocationHostsOf(chainDer: Uint8Array[]): string[] {
+  const u = revocationUrlsOf(chainDer);
+  const hosts = new Set<string>();
+  for (const url of [...u.ocsp, ...u.crl]) {
+    try {
+      hosts.add(new URL(url).host);
+    } catch {
+      // not a URL
+    }
+  }
+  return [...hosts];
+}
 
 export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
   const r = new Hono<HonoAppEnv>();
@@ -396,7 +411,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       signerNotAfter: v.signerNotAfterIso ?? null,
       label: accreditationLabel(accreditation),
       listMaybeStale: valid && active.settings.kind === "accredited" && accreditation === null,
-      revocationHosts: [],
+      revocationHosts: valid ? revocationHostsOf(v.chainDer ?? []) : [],
     });
   });
 
