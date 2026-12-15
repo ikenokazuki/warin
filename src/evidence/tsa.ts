@@ -22,7 +22,7 @@ pkijs.setEngine(
 
 const TRUST_ANCHORS_DIR = join(import.meta.dir, "trust-anchors");
 
-/** Every root bundled in trust-anchors/ (DigiCert and the accredited services' roots). */
+/** Every anchor bundled in trust-anchors/: DigiCert's root and the CAs that issue the listed accredited TSAs' certificates (not all self-signed). */
 export function bundledTsaRootPems(): string[] {
   return readdirSync(TRUST_ANCHORS_DIR)
     .filter((f) => f.endsWith(".pem"))
