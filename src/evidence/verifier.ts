@@ -177,7 +177,9 @@ export async function verifyEvidencePackageOffline(
       "zipBytes" in input ? unzipWithinCaps(input.zipBytes) : readPackageEntriesFromDir(input.dirPath);
   } catch (err) {
     const msg = err instanceof Error ? err.message : "ARCHIVE_READ_FAILED";
-    return buildFatalReport(verifiedAt, msg.startsWith("ARCHIVE_TOO_LARGE") ? msg : `ARCHIVE_UNREADABLE: ${msg}`);
+    // Over the cap is unchecked, not proven bad.
+    if (msg.startsWith("ARCHIVE_TOO_LARGE")) return buildFatalReport(verifiedAt, msg, "indeterminate");
+    return buildFatalReport(verifiedAt, `ARCHIVE_UNREADABLE: ${msg}`);
   }
 
   const requiredFiles = [
@@ -558,10 +560,14 @@ function checkExternalAnchor(
   };
 }
 
-function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificationReport {
-  const fail: VerificationItemResult = { status: "invalid", detail: reason };
+function buildFatalReport(
+  verifiedAt: string,
+  reason: string,
+  status: "invalid" | "indeterminate" = "invalid"
+): EvidenceVerificationReport {
+  const fail: VerificationItemResult = { status, detail: reason };
   return {
-    overallStatus: "invalid",
+    overallStatus: status,
     verifiedAt,
     verifierVersion: "0.6.0",
     packageSha256: null,
