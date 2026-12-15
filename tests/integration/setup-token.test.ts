@@ -333,7 +333,7 @@ describe("operator reset of the owner's passkeys (lost passkey)", () => {
           objectType: "session",
           objectId: "late-write",
         })
-      ).toThrow();
+      ).toThrow(/database is locked/);
       env.db.exec("ROLLBACK");
 
       const events = env.db.query("SELECT * FROM audit_events ORDER BY sequence ASC").all() as StoredAuditEvent[];
