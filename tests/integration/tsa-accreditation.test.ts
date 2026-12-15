@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { zipSync } from "fflate";
 import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
+import { sha256Hex } from "../../src/crypto/hashing.ts";
 import { formatJapanTime } from "../../src/contracts/messages.ts";
 import { listSignerPortalContracts } from "../../src/contracts/signer-portal.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
@@ -64,8 +65,10 @@ async function sealed(listed: boolean) {
   return { env, tsa, fc, zipBytes, manifest, cert, pdfText };
 }
 
+/** Anchored by the ZIP SHA-256, as from the completion notice: the only case that returns the seal-time claim. */
 const verifyTsa = async (env: TestEnv, zipBytes: Uint8Array, rootPem: string, list: AccreditedTsaList) =>
-  (await verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPem: rootPem, accreditedList: list }, {})).checks.tsaTimestamp as unknown as {
+  (await verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPem: rootPem, accreditedList: list, packageSha256: sha256Hex(zipBytes) }, {}))
+    .checks.tsaTimestamp as unknown as {
     status: string;
     accreditedAtSeal: { serviceId: string } | null;
     accreditedNow: { serviceId: string } | null;
@@ -132,8 +135,9 @@ describe("TSA accreditation at seal time", () => {
     return zipSync({ ...files, "evidence.cbor": encodeCanonicalCbor(m) });
   };
   type Tsa = { status: string; accreditedAtSeal?: unknown; accreditedNow?: unknown; accreditationMismatch?: boolean };
-  const tsaOf = async (zip: Uint8Array, root: string, list: AccreditedTsaList) =>
-    (await verifyEvidencePackageOffline({ zipBytes: zip }, { trustedTsaRootPem: root, accreditedList: list }, {})).checks.tsaTimestamp as unknown as Tsa;
+  const tsaOf = async (zip: Uint8Array, root: string, list: AccreditedTsaList, anchored = true) =>
+    (await verifyEvidencePackageOffline({ zipBytes: zip }, { trustedTsaRootPem: root, accreditedList: list, ...(anchored ? { packageSha256: sha256Hex(zip) } : {}) }, {}))
+      .checks.tsaTimestamp as unknown as Tsa;
 
   test("a forged accredited claim is flagged, and no claim is shown for a token that is not valid", async () => {
     const { env, tsa, zipBytes } = await sealed(false);
@@ -165,6 +169,43 @@ describe("TSA accreditation at seal time", () => {
       expect("accreditedAtSeal" in bad).toBe(false);
       expect("accreditedNow" in bad).toBe(false);
       expect(bad.accreditationMismatch).toBeUndefined();
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the seal-time claim is returned only for a valid result anchored by the ZIP SHA-256; the verifier's own judgement always", async () => {
+    const { env, tsa, zipBytes } = await sealed(true);
+    try {
+      const list = listFor(tsa.signerCertDer);
+      const run = (trust: VerifierTrustBundle) =>
+        verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPem: tsa.rootPem, accreditedList: list, ...trust }, {});
+      const shown = await run({ packageSha256: sha256Hex(zipBytes) });
+      expect(shown.overallStatus).toBe("valid");
+      expect(shown.checks.tsaTimestamp).toMatchObject({ status: "valid", accreditedAtSeal: { serviceId: "svc-test" }, accreditationMismatch: false });
+
+      const fingerprints = shown.checks.signerConsents.map((c) => c.signerKeyFingerprint);
+      // No anchor (indeterminate), signer keys only (valid, but they do not cover the manifest), a wrong ZIP SHA-256 (invalid).
+      for (const [trust, overall] of [
+        [{}, "indeterminate"],
+        [{ trustedSignerKeyFingerprints: fingerprints }, "valid"],
+        [{ packageSha256: "0".repeat(64) }, "invalid"],
+      ] as const) {
+        const report = await run(trust);
+        expect(report.overallStatus).toBe(overall);
+        const t = report.checks.tsaTimestamp;
+        expect(t.status).toBe("valid");
+        expect("accreditedAtSeal" in t).toBe(false);
+        expect("accreditationMismatch" in t).toBe(false);
+        expect(t.accreditedNow?.serviceId).toBe("svc-test");
+      }
+
+      // A forged claim in an unanchored package is not returned either.
+      const files = (await import("fflate")).unzipSync(zipBytes);
+      const forged = await tsaOf(tampered(zipBytes, files, { service_id: "svc-x", service_name: "X", list_date: "2026-12-01" }), tsa.rootPem, listFor(null), false);
+      expect(forged.status).toBe("valid");
+      expect("accreditedAtSeal" in forged).toBe(false);
+      expect(forged.accreditedNow).toBeNull();
     } finally {
       env.close();
     }

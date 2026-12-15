@@ -86,7 +86,10 @@ export interface EvidenceVerificationReport {
     auditChain: VerificationItemResult & { eventCount: number; rootHash: string; disclosedCount: number; redactedCount: number };
     tsaTimestamp: VerificationItemResult & {
       genTime?: string;
-      /** Judged when the package was sealed (from the manifest). */
+      /**
+       * Judged when the package was sealed (from the manifest). With accreditationMismatch, given only for a valid result
+       * anchored by the ZIP SHA-256 from outside, as docTimestamp: nothing else covers the manifest's claim.
+       */
       accreditedAtSeal?: AccreditationResult | null;
       /** Judged by the list the verifier holds now (only when one was given). */
       accreditedNow?: AccreditationResult | null;
@@ -416,11 +419,17 @@ export async function verifyEvidencePackageOffline(
     overallStatus = "indeterminate";
   }
 
-  // Nothing checked here covers the manifest's doc_timestamp but the ZIP SHA-256 given from outside (one that differs
-  // makes the result invalid); signer key fingerprints do not cover it, and the embedded token is not verified yet.
+  // Nothing checked here covers the manifest's records (doc_timestamp, and the TSA's accreditation at seal time) but the
+  // ZIP SHA-256 given from outside (one that differs makes the result invalid); signer key fingerprints do not cover
+  // them, and the embedded document timestamp is not verified yet.
+  const anchored = overallStatus === "valid" && !!trustBundle.packageSha256 && packageSha256 !== null;
   const docTs = manifest.final_pdf.doc_timestamp;
-  const showDocTs =
-    overallStatus === "valid" && !!trustBundle.packageSha256 && packageSha256 !== null && !!docTs && !isMalformedClaim(docTs.accredited);
+  const showDocTs = anchored && !!docTs && !isMalformedClaim(docTs.accredited);
+  if (!anchored) {
+    // The verifier's own judgement (accreditedNow) stays.
+    delete tsaTimestamp.accreditedAtSeal;
+    delete tsaTimestamp.accreditationMismatch;
+  }
 
   return {
     overallStatus,

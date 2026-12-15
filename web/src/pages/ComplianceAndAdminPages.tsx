@@ -571,16 +571,20 @@ interface AccreditationView {
 const accreditationText = (a: AccreditationView | null | undefined) =>
   a ? `総務大臣の認定を受けた時刻認証業務（${a.serviceName}）によるタイムスタンプ` : "認定でない TSA";
 
-/** The TSA judgement of a report: at seal time, and the current list's only when it differs. */
+/**
+ * The TSA judgement of a report: at seal time (the server gives it only for a valid result anchored by the ZIP SHA-256),
+ * and the current list's when it differs or when there is no seal-time one.
+ */
 function TsaAccreditation({ report }: { report: Record<string, unknown> | null }) {
   const t = (report?.["checks"] as { tsaTimestamp?: { genTime?: string; accreditedAtSeal?: AccreditationView | null; accreditedNow?: AccreditationView | null; accreditationMismatch?: boolean } } | undefined)
     ?.tsaTimestamp;
-  if (!t?.genTime || t.accreditedAtSeal === undefined) return null;
+  if (!t?.genTime) return null;
+  const sealShown = t.accreditedAtSeal !== undefined;
   return (
     <div>
       <p>タイムスタンプの時刻: {formatJapanTime(t.genTime)}</p>
-      <p>締結時の判定: {accreditationText(t.accreditedAtSeal)}</p>
-      {t.accreditationMismatch && <p>いまの一覧での判定: {accreditationText(t.accreditedNow)}</p>}
+      {sealShown && <p>締結時の判定: {accreditationText(t.accreditedAtSeal)}</p>}
+      {(t.accreditationMismatch || (!sealShown && t.accreditedNow !== undefined)) && <p>いまの一覧での判定: {accreditationText(t.accreditedNow)}</p>}
     </div>
   );
 }
