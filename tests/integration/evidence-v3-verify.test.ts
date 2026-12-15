@@ -6,10 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { APP_PROTOCOL_CONSTANTS } from "../../src/config/env.ts";
+import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
 import { buildEvidenceRecord } from "../../src/evidence/ers.ts";
 import { serializeOtsFile } from "../../src/evidence/bitcoin/ots.ts";
+import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import {
   MAX_EVIDENCE_ENTRIES,
   MAX_EVIDENCE_UNCOMPRESSED_BYTES,
@@ -26,6 +28,7 @@ import {
   readIndirectObjectDict,
 } from "../../src/pdf/incremental.ts";
 import {
+  addFrozenContract,
   callApi,
   createFrozenContract,
   createTestEnv,
@@ -36,6 +39,7 @@ import {
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { renewedContracts } from "../helpers/renewal-fixture.ts";
+import { createTestTsa } from "../helpers/test-tsa.ts";
 
 const sato = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
 const suzuki = { displayName: "鈴木 一郎", organizationName: "第三者株式会社", email: "suzuki@example.jp" };
@@ -500,4 +504,52 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
       env.close();
     }
   });
+});
+
+describe("Evidence v4: the TSA files and the disclosed records are the package's own", () => {
+  test("refuses another contract's TSA files", async () => {
+    const tsa = await createTestTsa();
+    const env = await createTestEnv("v4-tsa-swap", { tsa: { provider: tsa.provider, trustedRootPems: [tsa.rootPem] } });
+    try {
+      env.db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1 WHERE id = 1").run(new Date().toISOString());
+      // Two contracts of one organization, both sealed with the TSA
+      const a = await createFrozenContract(env, { parties: [sato] });
+      const b = await addFrozenContract(env, { tenantId: a.tenantId, ownerUserId: a.ownerUserId, parties: [suzuki] });
+      const zipA = loadEvidenceZip(env, await signAllParties(env, a));
+      const zipB = loadEvidenceZip(env, await signAllParties(env, b));
+      const fingerprints = (await verifyEvidencePackageOffline({ zipBytes: zipB.zipBytes }, {})).checks.signerConsents.map((c) => c.signerKeyFingerprint);
+      // Anchored by B's signer key fingerprints only: nothing from outside covers the ZIP's other bytes.
+      const verifyB = (zipBytes: Uint8Array) =>
+        verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPem: tsa.rootPem, trustedSignerKeyFingerprints: fingerprints });
+
+      const own = await verifyB(zipB.zipBytes);
+      expect(own.overallStatus).toBe("valid");
+      expect(own.checks.tsaTimestamp.status).toBe("valid");
+
+      const tsaOfA = Object.fromEntries(Object.entries(zipA.files).filter(([name]) => name.startsWith("tsa/")));
+      expect(Object.keys(tsaOfA).sort()).toEqual(["tsa/meta.json", "tsa/request.tsq", "tsa/response.tsr"]);
+      const swapped = await verifyB(zipSync({ ...zipB.files, ...tsaOfA }));
+      expect(swapped.checks.tsaTimestamp.status).toBe("invalid");
+      expect(swapped.checks.tsaTimestamp.detail).toStartWith("TSA_NOT_OF_THIS_PACKAGE: contractId");
+      expect(swapped.overallStatus).toBe("invalid");
+
+      // The manifest's record of the token must be what the token says.
+      const m = decodeStrictCbor<EvidenceManifest>(zipB.files["evidence.cbor"]!);
+      const other = "2001-01-01T00:00:00.000Z";
+      for (const [key, value] of [
+        ["gen_time", other],
+        ["cert_not_after", other],
+        ["token_sha256", "0".repeat(64)],
+        ["message_imprint", "0".repeat(64)],
+        ["commitment_salt_b64", Buffer.alloc(32).toString("base64")],
+        ["commitment_version", 1],
+      ] as const) {
+        const forged = await verifyB(zipSync({ ...zipB.files, "evidence.cbor": encodeCanonicalCbor({ ...m, tsa: { ...m.tsa, [key]: value } }) }));
+        expect({ key, tsa: forged.checks.tsaTimestamp.status, overall: forged.overallStatus }).toEqual({ key, tsa: "invalid", overall: "invalid" });
+      }
+    } finally {
+      env.close();
+    }
+  });
+
 });

@@ -321,6 +321,68 @@ describe("Evidence package v3", () => {
       const report = await verifyEvidencePackageOffline({ zipBytes: pkg.zipBytes }, { trustedTsaRootPem: tsa.rootPem });
       expect(report.checks.auditChain.status).toBe("valid");
       expect(report.checks.tsaTimestamp.status).toBe("valid");
+
+      // The two ranges joined into one: the chain still links, but the TSA commitment's point is no longer a line's end.
+      const joined = { ...lines[at]!, last_sequence: lines[at + 1]!["last_sequence"], last_event_hash: lines[at + 1]!["last_event_hash"] };
+      const ls = [...lines.slice(0, at), joined, ...lines.slice(at + 2)];
+      const zip = zipSync({ ...files, "audit-events.jsonl": Buffer.from(ls.map((l) => JSON.stringify(l)).join("\n") + "\n") });
+      const rejoined = await verifyEvidencePackageOffline({ zipBytes: zip }, { trustedTsaRootPem: tsa.rootPem });
+      expect(rejoined.checks.tsaTimestamp.status).toBe("invalid");
+      expect(rejoined.checks.tsaTimestamp.detail).toBe("TSA_NOT_OF_THIS_PACKAGE: auditChainRoot");
+      expect(rejoined.overallStatus).toBe("invalid");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("ends a range where the completion certificate points into other contracts' records", async () => {
+    const env = await createTestEnv("evidence-v4-ranges-certificate");
+    try {
+      const fc = await createFrozenContract(env, {
+        parties: [{ displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" }],
+      });
+      const auth = await registerSignerPasskey(env, fc.signers[0]!.inviteToken);
+      // Logins come before the certificate reads the chain (each read of the final PDF), and one after it, while its
+      // JSON is stored, before the certificate's own record.
+      const store = env.deps.blobStore;
+      const get = store.getBlob.bind(store);
+      const put = store.putBlob.bind(store);
+      store.getBlob = (...args: Parameters<typeof get>) => {
+        if (args[2].contentType === "application/pdf") appendLogin(env, fc.tenantId);
+        return get(...args);
+      };
+      let once = true;
+      store.putBlob = (...args: Parameters<typeof put>) => {
+        if (once && args[1].contentType === "application/json") {
+          once = false;
+          appendLogin(env, fc.tenantId);
+        }
+        return put(...args);
+      };
+      await confirmIntentWithPasskey(env, fc.signers[0]!.inviteToken, auth);
+      store.getBlob = get;
+      store.putBlob = put;
+      expect(once).toBe(false);
+      const { files, zipBytes } = loadEvidenceZip(env, sealedPackageId(env, fc.contractId));
+      const point = (JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as {
+        auditChain: { rootHash: string; eventCount: number };
+      }).auditChain;
+      const lines = auditLines(files);
+      const at = lines.findIndex((l) => isRange(l) && l["last_event_hash"] === point.rootHash);
+      expect(at).toBeGreaterThan(-1);
+      expect(lines[at]!["last_sequence"]).toBe(point.eventCount);
+      // The run of logins goes on after the point, in a range of its own
+      expect(isRange(lines[at + 1]!)).toBe(true);
+      expect((await verifyEvidencePackageOffline({ zipBytes }, {})).checks.auditChain.status).toBe("valid");
+
+      // The two ranges joined into one: the chain still links, but the certificate's point is no longer a line's end.
+      const joined = { ...lines[at]!, last_sequence: lines[at + 1]!["last_sequence"], last_event_hash: lines[at + 1]!["last_event_hash"] };
+      const ls = [...lines.slice(0, at), joined, ...lines.slice(at + 2)];
+      const zip = zipSync({ ...files, "audit-events.jsonl": Buffer.from(ls.map((l) => JSON.stringify(l)).join("\n") + "\n") });
+      const report = await verifyEvidencePackageOffline({ zipBytes: zip }, {});
+      expect(report.checks.auditChain.status).toBe("invalid");
+      expect(report.checks.auditChain.detail).toStartWith("CERTIFICATE_CHAIN_POINT_NOT_A_LINE_END");
+      expect(report.overallStatus).toBe("invalid");
     } finally {
       env.close();
     }
