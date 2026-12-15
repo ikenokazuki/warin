@@ -603,8 +603,11 @@ const accreditationText = (a: AccreditationView | null | undefined) =>
  * and the current list's when it differs or when there is no seal-time one.
  */
 function TsaAccreditation({ report }: { report: Record<string, unknown> | null }) {
-  const t = (report?.["checks"] as { tsaTimestamp?: { genTime?: string; accreditedAtSeal?: AccreditationView | null; accreditedNow?: AccreditationView | null; accreditationMismatch?: boolean } } | undefined)
+  const t = (report?.["checks"] as { tsaTimestamp?: { detail?: string; genTime?: string; accreditedAtSeal?: AccreditationView | null; accreditedNow?: AccreditationView | null; accreditationMismatch?: boolean } } | undefined)
     ?.tsaTimestamp;
+  if (t?.detail?.startsWith("TSA_NOT_VERIFIED_AT_SEAL")) {
+    return <p>第三者RFC 3161タイムスタンプ: 判定不能（封印時にも検証できなかったトークンです。全体の判定には影響しません）</p>;
+  }
   if (!t?.genTime) return null;
   const sealShown = t.accreditedAtSeal !== undefined;
   return (

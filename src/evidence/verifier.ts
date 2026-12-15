@@ -383,7 +383,12 @@ export async function verifyEvidencePackageOffline(
     const tsaVerify: TimestampTokenVerifyResult = timesDiffer
       ? { status: "invalid", reason: "TSA_NOT_OF_THIS_PACKAGE: tsa.gen_time or tsa.cert_not_after" }
       : token;
-    if (tsaVerify.status !== "valid") {
+    if (token.status !== "valid" && notOfThisPackage.length === 0 && manifest.tsa.status === "verification_failed") {
+      // Kept at seal though it did not verify then (the TSA may have moved to a CA the roots do not cover): unchecked, not bad.
+      // Only the token's own check is softened: another contract's files and times other than the token's stay invalid.
+      tsaTimestamp = { status: "indeterminate", detail: `TSA_NOT_VERIFIED_AT_SEAL: the token could not be verified at sealing either (${tsaVerify.reason})` };
+      unverifiedItems.push("第三者RFC 3161タイムスタンプ未検証（封印時にも検証できなかったトークン）");
+    } else if (tsaVerify.status !== "valid") {
       // An unverified token never carries an accreditation claim.
       tsaTimestamp = { status: tsaVerify.status, detail: tsaVerify.reason };
     } else {
