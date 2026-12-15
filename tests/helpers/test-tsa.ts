@@ -30,9 +30,51 @@ function derToPem(der: Uint8Array, label: string): string {
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
 }
 
+const RSA_ALG = {
+  name: "RSASSA-PKCS1-v1_5",
+  modulusLength: 2048,
+  publicExponent: new Uint8Array([1, 0, 1]),
+  hash: "SHA-256",
+};
+
+export interface TestCa {
+  cert: pkijs.Certificate;
+  key: CryptoKey;
+  pem: string;
+}
+
+/** A CA certificate (keyCertSign and cRLSign), self-signed or issued by `issuer`. cA: false leaves the key usage but not the CA flag. */
+export async function createTestCa(opts: { cn: string; issuer?: TestCa; cA?: boolean; notBefore?: Date; notAfter?: Date }): Promise<TestCa> {
+  const keys = (await webcrypto.subtle.generateKey(RSA_ALG, true, ["sign", "verify"])) as CryptoKeyPair;
+  const cert = new pkijs.Certificate();
+  cert.version = 2;
+  cert.serialNumber = new asn1js.Integer({ valueHex: crypto.randomBytes(8).buffer });
+  cert.subject.typesAndValues.push(new pkijs.AttributeTypeAndValue({ type: "2.5.4.3", value: new asn1js.Utf8String({ value: opts.cn }) }));
+  cert.issuer = opts.issuer?.cert.subject ?? cert.subject;
+  cert.notBefore.value = opts.notBefore ?? new Date(Date.now() - 60_000);
+  cert.notAfter.value = opts.notAfter ?? new Date(Date.now() + 365 * 24 * 3600_000);
+  cert.extensions = [
+    new pkijs.Extension({
+      extnID: "2.5.29.19",
+      critical: true,
+      extnValue: new pkijs.BasicConstraints({ cA: opts.cA ?? true }).toSchema().toBER(false),
+    }),
+    new pkijs.Extension({
+      extnID: "2.5.29.15",
+      critical: true,
+      extnValue: new asn1js.BitString({ valueHex: new Uint8Array([0b00000110]) }).toBER(false),
+    }),
+  ];
+  await cert.subjectPublicKeyInfo.importKey(keys.publicKey);
+  await cert.sign(opts.issuer?.key ?? keys.privateKey, "SHA-256");
+  return { cert, key: keys.privateKey, pem: derToPem(new Uint8Array(cert.toSchema().toBER(false)), "CERTIFICATE") };
+}
+
 /**
  * tamper: sign tokens whose content-type attribute or ESS signing-certificate-v2 hash is wrong (verification must refuse them).
  * eku: the signer certificate's extended key usage; null leaves it out. Default: critical, id-kp-timeStamping only (RFC 3161 2.3).
+ * issuer: the CA that issues the TSA certificate (rootPem and caCert are then its own); default a new self-signed root.
+ * tokenCerts: the certificates the token carries besides the TSA's own; default the issuer.
  */
 export async function createTestTsa(
   opts: {
@@ -43,45 +85,18 @@ export async function createTestTsa(
     crlUrl?: string;
     tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean };
     eku?: { critical: boolean; purposes: string[] } | null;
+    issuer?: TestCa;
+    tokenCerts?: pkijs.Certificate[];
   } = {}
 ): Promise<TestTsa> {
-  const alg = {
-    name: "RSASSA-PKCS1-v1_5",
-    modulusLength: 2048,
-    publicExponent: new Uint8Array([1, 0, 1]),
-    hash: "SHA-256",
-  };
   const now = new Date();
   const notBefore = new Date(now.getTime() - 60_000);
   const notAfter = opts.notAfter ?? new Date(now.getTime() + 365 * 24 * 3600_000);
 
-  const caKeys = (await webcrypto.subtle.generateKey(alg, true, ["sign", "verify"])) as CryptoKeyPair;
-  const caCert = new pkijs.Certificate();
-  caCert.version = 2;
-  caCert.serialNumber = new asn1js.Integer({ valueHex: crypto.randomBytes(8).buffer });
-  caCert.issuer.typesAndValues.push(
-    new pkijs.AttributeTypeAndValue({ type: "2.5.4.3", value: new asn1js.Utf8String({ value: "Test TSA Root CA" }) })
-  );
-  caCert.subject = caCert.issuer;
-  caCert.notBefore.value = notBefore;
-  caCert.notAfter.value = notAfter;
-  caCert.extensions = [
-    new pkijs.Extension({
-      extnID: "2.5.29.19",
-      critical: true,
-      extnValue: new pkijs.BasicConstraints({ cA: true }).toSchema().toBER(false),
-    }),
-    new pkijs.Extension({
-      extnID: "2.5.29.15",
-      critical: true,
-      extnValue: new asn1js.BitString({ valueHex: new Uint8Array([0b00000110]) }).toBER(false),
-    }),
-  ];
-  await caCert.subjectPublicKeyInfo.importKey(caKeys.publicKey);
-  await caCert.sign(caKeys.privateKey, "SHA-256");
-  const rootPem = derToPem(new Uint8Array(caCert.toSchema().toBER(false)), "CERTIFICATE");
+  const ca = opts.issuer ?? (await createTestCa({ cn: "Test TSA Root CA", notBefore, notAfter }));
+  const caCert = ca.cert;
 
-  const tsaKeys = (await webcrypto.subtle.generateKey(alg, true, ["sign", "verify"])) as CryptoKeyPair;
+  const tsaKeys = (await webcrypto.subtle.generateKey(RSA_ALG, true, ["sign", "verify"])) as CryptoKeyPair;
   const tsaCert = new pkijs.Certificate();
   tsaCert.version = 2;
   tsaCert.serialNumber = new asn1js.Integer({ valueHex: crypto.randomBytes(8).buffer });
@@ -139,7 +154,7 @@ export async function createTestTsa(
     );
   }
   await tsaCert.subjectPublicKeyInfo.importKey(tsaKeys.publicKey);
-  await tsaCert.sign(caKeys.privateKey, "SHA-256");
+  await tsaCert.sign(ca.key, "SHA-256");
 
   const tsaCertDer = new Uint8Array(tsaCert.toSchema().toBER(false));
   const essCertHash = new Uint8Array(
@@ -205,7 +220,7 @@ export async function createTestTsa(
           eContentType: "1.2.840.113549.1.9.16.1.4",
           eContent: new asn1js.OctetString({ valueHex: tstRaw.buffer }),
         }),
-        certificates: [tsaCert, caCert],
+        certificates: [tsaCert, ...(opts.tokenCerts ?? [caCert])],
         signerInfos: [
           new pkijs.SignerInfo({
             version: 1,
@@ -232,10 +247,10 @@ export async function createTestTsa(
   };
 
   return {
-    rootPem,
+    rootPem: ca.pem,
     rootDer: new Uint8Array(caCert.toSchema().toBER(false)),
     signerCertDer: tsaCertDer,
-    caKey: caKeys.privateKey,
+    caKey: ca.key,
     caCert,
     provider,
   };
