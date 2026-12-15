@@ -27,7 +27,10 @@ function derToPem(der: Uint8Array, label: string): string {
   return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----\n`;
 }
 
-export async function createTestTsa(opts: { notAfter?: Date; subjectCn?: string } = {}): Promise<TestTsa> {
+/** tamper: sign tokens whose content-type attribute or ESS signing-certificate-v2 hash is wrong (verification must refuse them). */
+export async function createTestTsa(
+  opts: { notAfter?: Date; subjectCn?: string; tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean } } = {}
+): Promise<TestTsa> {
   const alg = {
     name: "RSASSA-PKCS1-v1_5",
     modulusLength: 2048,
@@ -94,6 +97,10 @@ export async function createTestTsa(opts: { notAfter?: Date; subjectCn?: string 
   await tsaCert.subjectPublicKeyInfo.importKey(tsaKeys.publicKey);
   await tsaCert.sign(caKeys.privateKey, "SHA-256");
 
+  const tsaCertDer = new Uint8Array(tsaCert.toSchema().toBER(false));
+  const essCertHash = new Uint8Array(
+    crypto.createHash("sha256").update(opts.tamper?.wrongEssCertHash ? new Uint8Array(caCert.toSchema().toBER(false)) : tsaCertDer).digest()
+  );
   let failing = 0;
   const provider: TestTsa["provider"] = {
     providerId: "test-tsa",
@@ -126,7 +133,20 @@ export async function createTestTsa(opts: { notAfter?: Date; subjectCn?: string 
         attributes: [
           new pkijs.Attribute({
             type: "1.2.840.113549.1.9.3",
-            values: [new asn1js.ObjectIdentifier({ value: "1.2.840.113549.1.9.16.1.4" })],
+            values: [new asn1js.ObjectIdentifier({ value: opts.tamper?.contentTypeOid ?? "1.2.840.113549.1.9.16.1.4" })],
+          }),
+          // ESS signing-certificate-v2 (RFC 5035): SHA-256 (the default algorithm) of the signer certificate
+          new pkijs.Attribute({
+            type: "1.2.840.113549.1.9.16.2.47",
+            values: [
+              new asn1js.Sequence({
+                value: [
+                  new asn1js.Sequence({
+                    value: [new asn1js.Sequence({ value: [new asn1js.OctetString({ valueHex: essCertHash.buffer })] })],
+                  }),
+                ],
+              }),
+            ],
           }),
           new pkijs.Attribute({
             type: "1.2.840.113549.1.9.4",
@@ -170,7 +190,7 @@ export async function createTestTsa(opts: { notAfter?: Date; subjectCn?: string 
   return {
     rootPem,
     rootDer: new Uint8Array(caCert.toSchema().toBER(false)),
-    signerCertDer: new Uint8Array(tsaCert.toSchema().toBER(false)),
+    signerCertDer: tsaCertDer,
     provider,
   };
 }

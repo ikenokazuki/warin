@@ -157,6 +157,44 @@ export interface TimestampTokenVerifyResult {
 }
 
 const TST_INFO_OID = "1.2.840.113549.1.9.16.1.4";
+const SHA1_OID = "1.3.14.3.2.26";
+const SHA256_OID = "2.16.840.1.101.3.4.2.1";
+const CONTENT_TYPE_ATTR = "1.2.840.113549.1.9.3";
+const ESS_SIGNING_CERT_ATTR = "1.2.840.113549.1.9.16.2.12";
+const ESS_SIGNING_CERT_V2_ATTR = "1.2.840.113549.1.9.16.2.47";
+const HASH_BY_OID: Record<string, string> = {
+  [SHA1_OID]: "sha1",
+  [SHA256_OID]: "sha256",
+  "2.16.840.1.101.3.4.2.2": "sha384",
+  "2.16.840.1.101.3.4.2.3": "sha512",
+};
+
+const children = (block: unknown): unknown[] => {
+  const v = (block as { valueBlock?: { value?: unknown } } | undefined)?.valueBlock?.value;
+  return Array.isArray(v) ? v : [];
+};
+
+/** ESS signing-certificate (SHA-1) and -v2 attributes, when present, must name the signer certificate in their first ESSCertID. */
+function essNamesSigner(attrs: pkijs.Attribute[], signerCertDer: Uint8Array): boolean {
+  for (const attr of attrs) {
+    const v2 = attr.type === ESS_SIGNING_CERT_V2_ATTR;
+    if (!v2 && attr.type !== ESS_SIGNING_CERT_ATTR) continue;
+    // SigningCertificate(V2) -> certs -> first ESSCertID(v2) -> its fields
+    const certId = children(children(children(attr.values[0])[0])[0]);
+    let algorithm = v2 ? SHA256_OID : SHA1_OID;
+    let hash = certId[0];
+    if (v2 && hash instanceof asn1js.Sequence) {
+      const oid = children(hash)[0];
+      algorithm = oid instanceof asn1js.ObjectIdentifier ? oid.getValue() : "";
+      hash = certId[1];
+    }
+    const name = HASH_BY_OID[algorithm];
+    if (!name || !(hash instanceof asn1js.OctetString)) return false;
+    const expected = crypto.createHash(name).update(signerCertDer).digest();
+    if (!expected.equals(Buffer.from(hash.valueBlock.valueHexView))) return false;
+  }
+  return true;
+}
 
 /** The TimeStampToken (CMS ContentInfo, DER) of a TimeStampResp; throws a code if the TSA did not grant one. */
 export function timeStampTokenFromResponse(tsrDer: Uint8Array): Uint8Array {
@@ -197,6 +235,9 @@ export async function verifyTimeStampToken(opts: {
     }
     const tstInfo = new pkijs.TSTInfo({ schema: tstAsn1.result });
 
+    if (tstInfo.messageImprint.hashAlgorithm.algorithmId !== SHA256_OID) {
+      return { status: "invalid", reason: "UNSUPPORTED_IMPRINT_ALGORITHM" };
+    }
     const tokenImprint = new Uint8Array(
       tstInfo.messageImprint.hashedMessage.valueBlock.valueHexView
     );
@@ -223,33 +264,39 @@ export async function verifyTimeStampToken(opts: {
       return { status: "indeterminate", reason: "NO_TSA_CERT_IN_TOKEN" };
     }
 
+    const signerInfo = signedData.signerInfos.length === 1 ? signedData.signerInfos[0]! : null;
+    if (!signerInfo) {
+      return { status: "invalid", reason: "NOT_ONE_SIGNER_INFO" };
+    }
+    const signedAttrs = signerInfo.signedAttrs?.attributes ?? [];
+    if (signedAttrs.length === 0) {
+      return { status: "invalid", reason: "MISSING_SIGNED_ATTRIBUTES" };
+    }
+    const contentTypes = signedAttrs.filter((a) => a.type === CONTENT_TYPE_ATTR);
+    const contentType = contentTypes.length === 1 ? contentTypes[0]!.values[0] : undefined;
+    if (!(contentType instanceof asn1js.ObjectIdentifier) || contentType.getValue() !== TST_INFO_OID) {
+      return { status: "invalid", reason: "CONTENT_TYPE_ATTRIBUTE_MISMATCH" };
+    }
+
     // The imprint was compared above; pkijs would otherwise demand the hashed data itself for a TSTInfo.
-    // The signature covers the signed attributes, not this field, so relabelling it locally changes nothing that is checked.
+    // The signature covers the signed attributes (content type checked above), not this field, so relabelling it locally changes nothing that is checked.
     signedData.encapContentInfo.eContentType = "1.2.840.113549.1.7.1";
-    let sigOk = false;
+    // pkijs finds the signer certificate from the sid (issuer and serial, or subject key identifier) and checks the signature with it.
+    let signerCert: pkijs.Certificate;
     try {
-      sigOk = await signedData.verify({ signer: 0, checkChain: false });
+      const verified = await signedData.verify({ signer: 0, checkChain: false, extendedMode: true });
+      if (verified.signatureVerified !== true || !verified.signerCertificate) {
+        return { status: "invalid", reason: "TSA_CMS_SIGNATURE_INVALID" };
+      }
+      signerCert = verified.signerCertificate;
     } catch {
       return { status: "invalid", reason: "TSA_CMS_SIGNATURE_INVALID" };
     }
-    if (!sigOk) {
-      return { status: "invalid", reason: "TSA_CMS_SIGNATURE_INVALID" };
+    const signerCertDer = new Uint8Array(signerCert.toSchema().toBER(false));
+    if (!essNamesSigner(signedAttrs, signerCertDer)) {
+      return { status: "invalid", reason: "ESS_SIGNING_CERTIFICATE_MISMATCH" };
     }
 
-    const sid = signedData.signerInfos[0]?.sid as
-      | { issuer?: pkijs.RelativeDistinguishedNames; serialNumber?: asn1js.Integer }
-      | undefined;
-    const matchedSignerCert =
-      sid?.issuer && sid?.serialNumber
-        ? certs.find(
-            (c) =>
-              c.issuer.isEqual(sid.issuer!) &&
-              Buffer.from(c.serialNumber.valueBlock.valueHexView).equals(
-                Buffer.from(sid.serialNumber!.valueBlock.valueHexView)
-              )
-          )
-        : undefined;
-    const signerCert = matchedSignerCert ?? certs[0]!;
     const ekuExt = signerCert.extensions?.find((e) => e.extnID === "2.5.29.37");
     const ekuParsed = ekuExt?.parsedValue as pkijs.ExtKeyUsage | undefined;
     if (!ekuParsed?.keyPurposes.includes("1.3.6.1.5.5.7.3.8")) {
@@ -265,15 +312,19 @@ export async function verifyTimeStampToken(opts: {
       return { status: "indeterminate", reason: "NO_TRUSTED_TSA_ROOT" };
     }
     const rootCerts = opts.trustedRootPems.map(certificateFromPem);
-    // Exclude cross-signed certificates sharing a root subject so pkijs resolves directly to the trusted root
-    const chainCerts = certs.filter((c) => !rootCerts.some((r) => c.subject.isEqual(r.subject)));
+    const isSigner = (c: pkijs.Certificate) => Buffer.from(c.tbsView).equals(Buffer.from(signerCert.tbsView));
+    // pkijs validates the last certificate given, so the signer goes last. Other certificates named like a trusted
+    // root (cross-signed copies) are left out: pkijs abandons the whole search when one branch has no issuer, and
+    // leaving candidates out can only make a chain fail, never pass. The signer itself is never left out.
+    const others = certs.filter((c) => !isSigner(c) && !rootCerts.some((r) => c.subject.isEqual(r.subject)));
     const chainEngine = new pkijs.CertificateChainValidationEngine({
       trustedCerts: rootCerts,
-      certs: chainCerts.length > 0 ? chainCerts : certs,
+      certs: [...others, signerCert],
       checkDate: genTime,
     });
     const chainResult = await chainEngine.verify();
-    if (!chainResult.result) {
+    const leaf = chainResult.certificatePath?.[0];
+    if (!chainResult.result || !leaf || !isSigner(leaf)) {
       return { status: "invalid", reason: `TSA_CHAIN_INVALID: ${chainResult.resultMessage}` };
     }
 
@@ -292,7 +343,7 @@ export async function verifyTimeStampToken(opts: {
       policyOid: tstInfo.policy,
       serialNumberHex: Buffer.from(tstInfo.serialNumber.valueBlock.valueHexView).toString("hex"),
       certificateChainPem: chainPem,
-      signerCertificateDer: new Uint8Array(signerCert.toSchema().toBER(false)),
+      signerCertificateDer: signerCertDer,
       signerNotAfterIso: signerCert.notAfter.value.toISOString(),
       chainDer,
     };
