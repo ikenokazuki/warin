@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Link, useLoaderData, useRevalidator } from "react-router";
+import { startRegistration } from "@simplewebauthn/browser";
 import { apiFetch } from "../lib/api.ts";
 import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
 
@@ -177,6 +178,30 @@ export function AdminSettingsPage() {
     }
   };
 
+  const handleAddPasskey = async () => {
+    setErr("");
+    setMsg("");
+    try {
+      const opts = await apiFetch<{
+        challengeId: string;
+        options: Parameters<typeof startRegistration>[0]["optionsJSON"];
+      }>("/auth/webauthn/register/options", { method: "POST" });
+      const att = await startRegistration({ optionsJSON: opts.options });
+      await apiFetch("/auth/webauthn/register/verify", {
+        method: "POST",
+        body: JSON.stringify({ challengeId: opts.challengeId, response: att }),
+      });
+      setMsg("パスキーを追加しました。次からはこのパスキーでもログインできます。");
+    } catch (e2) {
+      const m = e2 instanceof Error ? e2.message : "";
+      setErr(
+        m.includes("REAUTH_REQUIRED")
+          ? "安全のため、ログインし直してから追加してください（ログインから 5 分以内に限り追加できます）。"
+          : m || "パスキーの追加に失敗しました"
+      );
+    }
+  };
+
   const handleValidateBackup = async (file: File) => {
     setErr("");
     const buf = new Uint8Array(await file.arrayBuffer());
@@ -273,6 +298,16 @@ export function AdminSettingsPage() {
           <input type="file" accept=".zip" onChange={(e) => { if (e.target.files?.[0]) void handleValidateBackup(e.target.files[0]); }} />
           {restoreReport && <pre className="mono">{restoreReport}</pre>}
         </div>
+      </div>
+
+      <div className="card">
+        <h3>管理者のパスキー</h3>
+        <p>
+          パスキーをすべて失くすとログインできなくなります。別の端末（スマートフォンなど）やパスワードマネージャーにもパスキーを作っておくと、端末を失くしても別のパスキーでログインできます。追加できるのはログインから 5 分以内です。
+        </p>
+        <button type="button" className="btn" onClick={() => void handleAddPasskey()}>
+          パスキーを追加
+        </button>
       </div>
     </div>
   );
