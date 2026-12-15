@@ -883,6 +883,9 @@ export function ContractDetailPage() {
         failure_code: string | null;
         attempt_count: number;
         created_at: string;
+        tsa_kind: string | null;
+        tsa_display_name: string | null;
+        accredited_service_name: string | null;
       }>;
       bitcoinAnchor?: BitcoinAnchorSummaryView | null;
     };
@@ -1172,6 +1175,7 @@ export function ContractDetailPage() {
                 <th>プロバイダ</th>
                 <th>状態</th>
                 <th>TSA時刻 (genTime)</th>
+                <th>締結時の判定</th>
                 <th>検証 / エラー詳細</th>
                 <th>試行回数</th>
                 <th>操作</th>
@@ -1195,6 +1199,13 @@ export function ContractDetailPage() {
                     </span>
                   </td>
                   <td className="mono">{ts.gen_time ?? "-"}</td>
+                  <td>
+                    {ts.status !== "attached"
+                      ? "-"
+                      : ts.accredited_service_name
+                        ? `総務大臣の認定を受けた時刻認証業務（${ts.accredited_service_name}）によるタイムスタンプ`
+                        : `認定でない TSA${ts.tsa_display_name ? `: ${ts.tsa_display_name}` : ""}`}
+                  </td>
                   <td className="mono">
                     {ts.validation_result}
                     {ts.failure_code ? ` (${ts.failure_code})` : ""}

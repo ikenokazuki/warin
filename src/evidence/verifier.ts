@@ -13,6 +13,7 @@ import {
   type BitcoinAnchorCheck,
   type ExplorerHeaderAnswer,
 } from "./bitcoin/anchor-check.ts";
+import { classifyAccreditation, type AccreditationResult, type AccreditedTsaList } from "./accredited-tsa.ts";
 import type { EvidenceManifest } from "./package.ts";
 import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
 import {
@@ -31,7 +32,10 @@ export type TrustBundleVerifyStatus = "valid" | "invalid" | "indeterminate";
 export interface VerifierTrustBundle {
   /** Signer key fingerprints (passkey + ML-DSA-65 key), obtained outside the operator's server. */
   trustedSignerKeyFingerprints?: string[];
+  /** Added to the bundled TSA roots (a custom TSA's own root). */
   trustedTsaRootPem?: string;
+  /** The accredited list to judge against now; without one the "now" judgement is not made. */
+  accreditedList?: AccreditedTsaList;
   /** SHA-256 of the ZIP as written in the completion notice the signers received. */
   packageSha256?: string;
 }
@@ -61,7 +65,14 @@ export interface EvidenceVerificationReport {
     finalPdfRendering: VerificationItemResult;
     completionCertificate: VerificationItemResult;
     auditChain: VerificationItemResult & { eventCount: number; rootHash: string; disclosedCount: number; redactedCount: number };
-    tsaTimestamp: VerificationItemResult & { genTime?: string };
+    tsaTimestamp: VerificationItemResult & {
+      genTime?: string;
+      /** Judged when the package was sealed (from the manifest). */
+      accreditedAtSeal?: AccreditationResult | null;
+      /** Judged by the list the verifier holds now (only when one was given). */
+      accreditedNow?: AccreditationResult | null;
+      accreditationMismatch?: boolean;
+    };
     signerConsents: SignerConsentCheck[];
     externalAnchor: VerificationItemResult;
     /** Optional Bitcoin record (OpenTimestamps). Only an invalid result affects the overall status. */
@@ -227,12 +238,23 @@ export async function verifyEvidencePackageOffline(
       commitmentPreimage: commitment.preimageBytes,
       expectedMessageImprint: new Uint8Array(Buffer.from(meta.messageImprint, "hex")),
       expectedNonceHex: meta.nonce,
-      trustedRootPems: trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : bundledTsaRootPems(),
+      trustedRootPems: [...bundledTsaRootPems(), ...(trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : [])],
     });
+    const sealed = manifest.tsa.accredited;
+    const accreditedAtSeal: AccreditationResult | null = sealed
+      ? { serviceId: sealed.service_id, serviceName: sealed.service_name, listDate: sealed.list_date }
+      : null;
+    const judgeNow = trustBundle.accreditedList !== undefined && tsaVerify.signerCertificateDer && tsaVerify.genTimeIso;
+    const accreditedNow = judgeNow
+      ? classifyAccreditation(trustBundle.accreditedList!, tsaVerify.signerCertificateDer!, new Date(tsaVerify.genTimeIso!))
+      : null;
     tsaTimestamp = {
       status: tsaVerify.status,
       detail: tsaVerify.reason,
       ...(tsaVerify.genTimeIso ? { genTime: tsaVerify.genTimeIso } : {}),
+      accreditedAtSeal,
+      ...(judgeNow ? { accreditedNow } : {}),
+      accreditationMismatch: judgeNow ? (accreditedNow?.serviceId ?? null) !== (accreditedAtSeal?.serviceId ?? null) : false,
     };
   } else {
     tsaTimestamp = {

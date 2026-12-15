@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { bitcoinHeightsForLookup } from "../src/evidence/bitcoin/anchor-check.ts";
+import { accreditationLabel, loadBundledAccreditedTsaList } from "../src/evidence/accredited-tsa.ts";
 import { sha256Hex } from "../src/crypto/hashing.ts";
 import { DEFAULT_BITCOIN_EXPLORERS, type BitcoinExplorer } from "../src/evidence/bitcoin/explorers.ts";
 import { fetchHeaderAnswers } from "../src/evidence/bitcoin/network.ts";
@@ -95,6 +96,7 @@ async function main(): Promise<void> {
       ...args.signerFingerprints,
     ];
   }
+  trustBundle.accreditedList ??= loadBundledAccreditedTsaList();
   if (args.packageSha256) trustBundle.packageSha256 = args.packageSha256;
   const malformed = [
     ...(trustBundle.trustedSignerKeyFingerprints ?? []),
@@ -139,6 +141,13 @@ async function main(): Promise<void> {
       `- Audit Chain:  ${report.checks.auditChain.status} (events=${report.checks.auditChain.eventCount})`
     );
     console.log(`- TSA Token:    ${report.checks.tsaTimestamp.status} (${report.checks.tsaTimestamp.detail})`);
+    const tsaCheck = report.checks.tsaTimestamp;
+    if (tsaCheck.status !== "indeterminate") {
+      console.log(`  TSA at seal:  ${accreditationLabel(tsaCheck.accreditedAtSeal ?? null)}`);
+      if (tsaCheck.accreditationMismatch) {
+        console.log(`  TSA now:      ${accreditationLabel(tsaCheck.accreditedNow ?? null)} (differs from the judgement at seal time)`);
+      }
+    }
     for (const c of report.checks.signerConsents) {
       console.log(
         `- Consent #${c.sequence}: ${c.status} (${c.detail}) key=${c.signerKeyFingerprint}`

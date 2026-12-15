@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { signerGroupIdentityIds } from "../auth/webauthn.ts";
+import { accreditationLabel } from "../evidence/accredited-tsa.ts";
 import { sealedEvidenceZip } from "./downloads.ts";
 import type { ApiServices } from "../api/types.ts";
 import type { ContractStatus, SignerStatus } from "./state-machine.ts";
@@ -82,7 +83,10 @@ export function listSignerPortalContracts(
                 WHERE ba.contract_id = c.id AND ep.document_version = c.current_version) AS bitcoin_status,
               (SELECT ba.proof_ots IS NOT NULL FROM bitcoin_anchors ba JOIN evidence_packages ep ON ep.id = ba.evidence_package_id
                 WHERE ba.contract_id = c.id AND ep.document_version = c.current_version) AS has_ots,
-              (SELECT gen_time FROM timestamp_receipts t WHERE t.contract_id = c.id ORDER BY created_at DESC LIMIT 1) AS tsa_gen_time
+              (SELECT gen_time FROM timestamp_receipts t WHERE t.contract_id = c.id AND t.status = 'attached' ORDER BY created_at DESC LIMIT 1) AS tsa_gen_time,
+              (SELECT accredited_service_name FROM timestamp_receipts t WHERE t.contract_id = c.id AND t.status = 'attached' ORDER BY created_at DESC LIMIT 1) AS tsa_service_name,
+              (SELECT accredited_list_date FROM timestamp_receipts t WHERE t.contract_id = c.id AND t.status = 'attached' ORDER BY created_at DESC LIMIT 1) AS tsa_list_date,
+              (SELECT COUNT(*) FROM timestamp_receipts t WHERE t.contract_id = c.id AND t.status = 'attached') AS tsa_attached
        FROM contract_signers cs
        JOIN contracts c ON c.id = cs.contract_id
        JOIN signer_identities si ON si.id = cs.signer_identity_id AND si.tenant_id = c.tenant_id
@@ -102,6 +106,9 @@ export function listSignerPortalContracts(
     bitcoin_status: string | null;
     has_ots: number | null;
     tsa_gen_time: string | null;
+    tsa_service_name: string | null;
+    tsa_list_date: string | null;
+    tsa_attached: number;
   }>;
   return rows.map((r) => {
     const zip = isCompletedStatus(r.status) ? sealedEvidenceZip(deps, r.id) : null;
@@ -119,7 +126,15 @@ export function listSignerPortalContracts(
             zipSha256: zip.sha256,
             ots: r.has_ots === 1,
             ers: false,
-            tsa: { genTime: r.tsa_gen_time, label: null },
+            tsa: { genTime: r.tsa_gen_time, label:
+                r.tsa_attached === 0
+                  ? null
+                  : accreditationLabel(
+                      r.tsa_service_name !== null
+                        ? { serviceId: "", serviceName: r.tsa_service_name, listDate: r.tsa_list_date ?? "" }
+                        : null
+                    ),
+            },
             bitcoinStatus: r.bitcoin_status,
           }
         : null,
