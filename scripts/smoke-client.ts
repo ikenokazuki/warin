@@ -325,19 +325,19 @@ if (phase === "full") {
   });
   if (!evAfter.ok) throw new Error(`Post-restart evidence download failed: ${evAfter.status}`);
   const evAfterBytes = new Uint8Array(await evAfter.arrayBuffer());
+  // multipart/form-data: fetch writes the Content-Type with its boundary.
+  const verifyForm = new FormData();
+  verifyForm.append("package", new Blob([evAfterBytes]), "evidence.zip");
+  verifyForm.append("packageSha256", state.packageSha256);
   const verifyAfter = (await (
     await fetch(`${BASE_URL}/api/v1/verify/package`, {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
         Cookie: state.cookiePair,
         "X-CSRF-Token": state.csrfToken,
         Origin: ORIGIN,
       },
-      body: JSON.stringify({
-        packageZipBase64: Buffer.from(evAfterBytes).toString("base64"),
-        packageSha256: state.packageSha256,
-      }),
+      body: verifyForm,
     })
   ).json()) as { overallStatus: string };
   if (verifyAfter.overallStatus !== "valid") {
