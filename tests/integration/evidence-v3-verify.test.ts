@@ -552,4 +552,29 @@ describe("Evidence v4: the TSA files and the disclosed records are the package's
     }
   });
 
+  test("refuses an altered disclosed audit column", async () => {
+    const env = await createTestEnv("v4-audit-columns");
+    try {
+      const { zipBytes, files } = await sealedTwoPartyZip(env);
+      const fingerprints = (await verifyEvidencePackageOffline({ zipBytes }, {})).checks.signerConsents.map((c) => c.signerKeyFingerprint);
+      const verify = (zip: Uint8Array) => verifyEvidencePackageOffline({ zipBytes: zip }, { trustedSignerKeyFingerprints: fingerprints });
+      expect((await verify(zipBytes)).overallStatus).toBe("valid");
+
+      const lines = Buffer.from(files["audit-events.jsonl"]!).toString("utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+      const at = lines.findIndex((l) => l["redacted_range"] !== true);
+      const altered = (v: unknown) => (typeof v === "number" ? v + 1 : typeof v === "string" ? `${v}0` : "0".repeat(64));
+      // Every column of a full line but the chain's own fields, each of which the chain check already covers
+      const columns = Object.keys(lines[at]!).filter((k) => !["event_cbor_b64", "previous_hash", "event_hash"].includes(k));
+      expect(columns).toContain("auth_method");
+      for (const column of columns) {
+        const ls = lines.map((l, i) => (i === at ? { ...l, [column]: altered(l[column]) } : l));
+        const zip = zipSync({ ...files, "audit-events.jsonl": Buffer.from(ls.map((l) => JSON.stringify(l)).join("\n") + "\n") });
+        const report = await verify(zip);
+        expect({ column, audit: report.checks.auditChain.status, overall: report.overallStatus }).toEqual({ column, audit: "invalid", overall: "invalid" });
+      }
+    } finally {
+      env.close();
+    }
+  });
+
 });
