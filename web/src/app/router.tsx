@@ -15,6 +15,7 @@ import {
   ContractEditorPage,
   DashboardPage,
 } from "../pages/ContractPages.tsx";
+import { SignerPortalPage } from "../pages/SignerPortalPage.tsx";
 import { LoginPage, SetupPage } from "../pages/SetupAndAuthPages.tsx";
 import {
   SignerAuthenticatePage,
@@ -65,6 +66,11 @@ export const router = createBrowserRouter([
     ErrorBoundary: RouteErrorBoundary,
     loader: async ({ params }) => apiFetch(`/sign/${params["token"]}`),
     Component: SignerAuthenticatePage,
+  },
+  {
+    path: "/signer",
+    ErrorBoundary: RouteErrorBoundary,
+    Component: SignerPortalPage,
   },
   {
     path: "/sign/:token/completed",

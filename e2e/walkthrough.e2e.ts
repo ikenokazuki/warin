@@ -23,6 +23,9 @@ test.describe.serial("通し試験", () => {
   let signUrl1 = "";
   let cp1Fp: string | null = null;
   let zipSha = "";
+  let finalSha = "";
+  let dashboardUrl = "";
+  let ownerAuth: Awaited<ReturnType<typeof addAuthenticator>>;
   let noticeFps: string[] = [];
   let zipBytes: Buffer = Buffer.alloc(0);
   let c2 = { cid: "", ids: [] as string[] };
@@ -37,7 +40,8 @@ test.describe.serial("通し試験", () => {
       contexts.push(ctx);
       const page = await ctx.newPage();
       watchPage(page, who);
-      await addAuthenticator(page, { prf });
+      const auth = await addAuthenticator(page, { prf });
+      if (who === "owner") ownerAuth = auth;
       return page;
     };
     owner = await open("owner", true, { timezoneId: TZ, permissions: ["clipboard-read", "clipboard-write"] });
@@ -160,6 +164,9 @@ test.describe.serial("通し試験", () => {
         const notice = await owner.locator('textarea[aria-label="完了通知の文面"]').inputValue({ timeout: 30_000 });
         zipSha = (notice.match(/証拠パッケージ（ZIP）の SHA-256:\s*\n\s*([0-9a-f]{64})/) ?? [])[1] ?? "";
         await check("詳細画面: 完了通知に ZIP の SHA-256（64 桁）が入る", !!zipSha, "", { hard: true });
+        finalSha = (notice.match(/最終 PDF の SHA-256:\s*\n\s*([0-9a-f]{64})/) ?? [])[1] ?? "";
+        dashboardUrl = (notice.match(/■ 署名した方のダッシュボード（パスキーで入れます）:\s*\n\s*(\S+)/) ?? [])[1] ?? "";
+        await check("詳細画面: 完了通知に最終 PDF の SHA-256 と署名者のダッシュボードの URL が入る", !!finalSha && dashboardUrl.endsWith("/signer"), dashboardUrl, { hard: true });
         noticeFps = [...notice.matchAll(/鍵の指紋（SHA-256、パスキーと耐量子の鍵）:\s*\n\s*([0-9a-f]{64})/g)].map((m) => m[1] ?? "");
         await check("詳細画面: 完了通知に署名者全員の鍵の指紋（64 桁）が入る", noticeFps.length === 2 && noticeFps[0] !== noticeFps[1], `${noticeFps.length} 件`, { hard: true });
         await check("相手方: 完了画面に出た指紋が完了通知の指紋と一致する", cp1Fp !== null && noticeFps.includes(cp1Fp));
@@ -174,6 +181,31 @@ test.describe.serial("通し試験", () => {
           clip = `ERR ${(e as Error).message}`;
         }
         await check("詳細画面: 完了通知のコピーでクリップボードに同じ文面が入る", clip === notice, `status="${status.trim()}"`);
+      });
+
+      await test.step("6b. 相手方の入り直し", async () => {
+        const pdfSha = async (page: Page) =>
+          page.evaluate(async () => {
+            const id = (document.querySelector("li h3") as HTMLElement | null)?.closest("li")?.querySelector("a[href$='final.pdf']")?.getAttribute("href") ?? "";
+            const res = await fetch(id, { credentials: "include" });
+            const d = await crypto.subtle.digest("SHA-256", await res.arrayBuffer());
+            return res.ok ? [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("") : `HTTP ${res.status}`;
+          });
+        await cp.goto(signUrl1, { waitUntil: "networkidle" });
+        await waitText(cp, "締結: 完了（2 人のうち 2 人が署名）");
+        await check("入り直し: 招待 URL では状態だけが見え、ダッシュボードの URL が出る", (await hasText(cp, `${new URL(BASE_URL).origin}/signer`)) && (await hasText(cp, "ブックマークしておくと、次からはここから入れます。")));
+        await click(cp, "パスキーでダッシュボードへ");
+        await waitPath(cp, { endsWith: "/signer" });
+        await waitText(cp, "E2E 業務委託契約");
+        await check("入り直し: 招待 URL からパスキーで入ると一覧に契約 1 件", (await cp.locator("li h3").count()) === 1);
+        await check("入り直し: 取得した最終 PDF の SHA-256 が完了通知と同じ", (await pdfSha(cp)) === finalSha);
+        await click(cp, "ログアウト");
+        await waitText(cp, "パスキーでログイン");
+        await cp.goto("/signer", { waitUntil: "networkidle" });
+        await click(cp, "パスキーでログイン");
+        await waitText(cp, "E2E 業務委託契約");
+        await check("入り直し: /signer からパスキーでログインして一覧に契約 1 件", (await cp.locator("li h3").count()) === 1);
+        await check("入り直し: 完了通知のダッシュボードの URL が /signer を指す", dashboardUrl === `${new URL(BASE_URL).origin}/signer`, dashboardUrl);
       });
 
       await test.step("7. 契約 2 と締結のやり直し", async () => {
@@ -218,6 +250,23 @@ test.describe.serial("通し試験", () => {
         const relogin = await owner.evaluate(() => (location.pathname !== "/login" ? "ok" : (document.querySelector(".notice-error") as HTMLElement | null)?.innerText ?? "?"));
         await check("ログイン: ログイン中に /login を開き、パスキーでログインし直せる", relogin === "ok", relogin);
         await forgetCsrf(owner); // new session, new CSRF secret
+
+        // Add a second admin passkey. The server excludes passkeys it already knows, so the original is
+        // removed from the virtual authenticator first; the added one must then log in on its own.
+        const { cdp, authenticatorId } = ownerAuth;
+        const before = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
+        for (const cr of before) await cdp.send("WebAuthn.removeCredential", { authenticatorId, credentialId: cr.credentialId });
+        await owner.goto("/admin/settings", { waitUntil: "networkidle" });
+        await click(owner, "パスキーを追加");
+        await waitText(owner, "パスキーを追加しました");
+        const after = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
+        await check("管理者のパスキー: 追加すると新しいパスキーだけが残る", after.length === 1 && !before.some((b) => b.credentialId === after[0]?.credentialId));
+        await click(owner, "ログアウト");
+        await waitPath(owner, { endsWith: "/login" });
+        await click(owner, "WebAuthnパスキーでログイン");
+        await owner.waitForFunction(() => location.pathname !== "/login", undefined, { timeout: 30_000, polling: 250 });
+        await check("管理者のパスキー: 追加したパスキーでログインできる", true);
+        await forgetCsrf(owner);
       });
 
       await test.step("9. 再設定", async () => {

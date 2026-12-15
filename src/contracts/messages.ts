@@ -46,6 +46,7 @@ export function buildCompletionNoticeMessage(i: {
   finalPdfSha256: string;
   frozenPdfSha256: string;
   evidenceZipSha256: string;
+  dashboardUrl: string;
   signers: Array<{ displayName: string; email: string; confirmedAt: string; signerKeyFingerprint: string }>;
 }): string {
   return [
@@ -58,6 +59,9 @@ export function buildCompletionNoticeMessage(i: {
     `  ${i.frozenPdfSha256}`,
     "■ 証拠パッケージ（ZIP）の SHA-256:",
     `  ${i.evidenceZipSha256}`,
+    "",
+    "■ 署名した方のダッシュボード（パスキーで入れます）:",
+    `  ${i.dashboardUrl}`,
     "",
     "■ 署名者",
     ...i.signers.flatMap((s, n) => [

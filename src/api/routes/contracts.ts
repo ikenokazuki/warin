@@ -832,6 +832,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         finalPdfSha256: manifest.final_pdf.sha256,
         frozenPdfSha256: manifest.frozen_pdf.sha256,
         evidenceZipSha256: sha256Hex(zipBytes),
+        dashboardUrl: `${services.config.expectedOrigin}/signer`,
         signers: manifest.signers.map((s) => ({
           displayName: s.declared_name || s.display_name,
           email: emails.get(s.signer_id) ?? "",
