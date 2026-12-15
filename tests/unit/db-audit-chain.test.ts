@@ -7,6 +7,7 @@ import { createOnlineDatabaseBackup, openDatabase } from "../../src/db/database.
 import {
   appendAuditEvent,
   verifyAuditChain,
+  verifyAuditChainWithRedactions,
   type StoredAuditEvent,
 } from "../../src/evidence/audit-chain.ts";
 
@@ -113,5 +114,28 @@ describe("Phase A Unit: SQLite Migrations, Append-Only Audit Chain, and Online B
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("verifies a chain with redacted records", () => {
+    const db = openDatabase(":memory:");
+    db.query("INSERT INTO tenants (id, name, created_at) VALUES ('t', 'T', ?1)").run(new Date().toISOString());
+    for (let i = 0; i < 5; i++) {
+      appendAuditEvent(db, { tenantId: "t", actorId: null, actorRole: "owner", eventType: "CONTRACT_CREATED", objectType: "contract", objectId: `c${i}` });
+    }
+    const evs = db.query("SELECT * FROM audit_events ORDER BY sequence").all() as StoredAuditEvent[];
+    const red = (e: StoredAuditEvent) => ({ sequence: e.sequence, previous_hash: e.previous_hash, event_hash: e.event_hash, redacted: true as const });
+    const mixed = [evs[0]!, red(evs[1]!), evs[2]!, red(evs[3]!), evs[4]!];
+    const r = verifyAuditChainWithRedactions(mixed);
+    expect(r.valid).toBe(true);
+    expect(r.disclosedCount).toBe(3);
+    expect(r.redactedCount).toBe(2);
+    expect(r.rootHash).toBe(verifyAuditChain(evs).rootHash);
+
+    const bad = [...mixed];
+    const h = evs[1]!.event_hash;
+    bad[1] = { ...red(evs[1]!), event_hash: (h[0] === "a" ? "b" : "a") + h.slice(1) };
+    const rb = verifyAuditChainWithRedactions(bad);
+    expect(rb.valid).toBe(false);
+    expect(rb.error).toBe("PREVIOUS_HASH_MISMATCH at sequence=3");
   });
 });

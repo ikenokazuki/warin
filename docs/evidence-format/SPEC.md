@@ -1,4 +1,4 @@
-# Evidence Package Public Format Specification (`jp-contract-evidence-v3`)
+# Evidence Package Public Format Specification (`jp-contract-evidence-v4`)
 
 Every signature in a v3 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`; verify v2 packages with the release that sealed them.
 
@@ -26,7 +26,7 @@ evidence-contract-<id>.zip
 │   ├── request.tsq                      # DER RFC 3161 TimeStampReq
 │   ├── response.tsr                     # DER RFC 3161 TimeStampResp (if attached)
 │   └── meta.json                        # Salt, commitment version, coreInput, status
-├── audit-events.jsonl                   # Ordered append-only audit chain (CBOR base64 + hashes)
+├── audit-events.jsonl                   # Ordered audit chain: this contract's records in full (CBOR base64 + hashes); others as {sequence, previous_hash, event_hash, redacted}
 └── verification-report.json             # Snapshot at sealing time
 ```
 
@@ -70,7 +70,7 @@ evidence-contract-<id>.zip
 
 - `final_pdf`: `{ filename, size_bytes, sha256, sha384 }` of `document.pdf`.
 - `frozen_pdf`: `{ size_bytes, sha256 }` of `document-frozen.pdf`.
-- `audit_chain`: `{ root_hash, event_count }`.
+- `audit_chain`: `{ root_hash, event_count, disclosed_event_count }` (root and count cover the full chain; records not belonging to this contract are exported redacted).
 - `tsa`: `{ attached, provider_id, status, gen_time, token_sha256, commitment_version, commitment_salt_b64, message_imprint }`.
 - `signers[].consent` (one per signer):
 
@@ -108,7 +108,7 @@ For every signer listed in the manifest, the verifier checks the files under `si
 - **Document hash**: `document.pdf` matches `final_pdf` and `document-frozen.pdf` matches `frozen_pdf`.
 - **Final PDF rendering**: the verifier renders `document-frozen.pdf` again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte. Rendering is deterministic for the same input: stamp images are decoded to RGB (plus an alpha mask when any pixel is not opaque) and compressed with fflate's `zlibSync` at its default level, never with the runtime's zlib, so the bytes do not depend on the Bun or Node build. Use the verifier from the same release tag that produced the package. Each stamp image is at most 1024 px on a side, and one PDF holds at most 1000 stamps and 16 Mi pixels in total; a package beyond these limits is invalid.
 - **Completion certificate**: the JSON and PDF match the manifest hashes.
-- **Audit chain**: every event links to the previous one and the last hash equals `audit_chain.root_hash`.
+- **Audit chain**: every event links to the previous one and the last hash equals `audit_chain.root_hash`. Disclosed records are recomputed in full; redacted records are checked only for sequence, linkage and a 64-hex `event_hash`. The number of disclosed records equals `disclosed_event_count`.
 - **TSA timestamp (optional)**: the token matches the salted commitment and chains to the pinned root (`DigiCert Trusted Root G4` bundled, or `trustedTsaRootPem`). It proves time, not who signed, so it is not a trust anchor.
 
 ## 7. External Anchor & 3-State Semantics

@@ -6,7 +6,7 @@ import { decodeStrictCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import type { StampFieldRecord } from "../pdf/render.ts";
-import { verifyAuditChain, type StoredAuditEvent } from "./audit-chain.ts";
+import { verifyAuditChainWithRedactions, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
 import {
   checkBitcoinAnchor,
   notProvidedAnchorCheck,
@@ -60,7 +60,7 @@ export interface EvidenceVerificationReport {
     documentHash: VerificationItemResult;
     finalPdfRendering: VerificationItemResult;
     completionCertificate: VerificationItemResult;
-    auditChain: VerificationItemResult & { eventCount: number; rootHash: string };
+    auditChain: VerificationItemResult & { eventCount: number; rootHash: string; disclosedCount: number; redactedCount: number };
     tsaTimestamp: VerificationItemResult & { genTime?: string };
     signerConsents: SignerConsentCheck[];
     externalAnchor: VerificationItemResult;
@@ -179,30 +179,34 @@ export async function verifyEvidencePackageOffline(
 
   // 6. Audit Chain verification
   const auditRaw = Buffer.from(files["audit-events.jsonl"]!).toString("utf8").trim();
-  const parsedAuditEvents: StoredAuditEvent[] = auditRaw
+  const parsedAuditEvents: Array<StoredAuditEvent | RedactedAuditEvent> = auditRaw
     ? auditRaw.split("\n").map((line) => {
-        const obj = JSON.parse(line) as Omit<StoredAuditEvent, "event_cbor"> & {
+        const obj = JSON.parse(line) as (Omit<StoredAuditEvent, "event_cbor"> & {
           event_cbor_b64: string;
-        };
+        }) | RedactedAuditEvent;
+        if ("redacted" in obj) return obj;
         return {
           ...obj,
           event_cbor: new Uint8Array(Buffer.from(obj.event_cbor_b64, "base64")),
         };
       })
     : [];
-  const auditRes = verifyAuditChain(parsedAuditEvents);
+  const auditRes = verifyAuditChainWithRedactions(parsedAuditEvents);
   const auditMatchesManifest =
     auditRes.valid &&
     auditRes.checkedCount === manifest.audit_chain.event_count &&
+    auditRes.disclosedCount === manifest.audit_chain.disclosed_event_count &&
     timingSafeEqualHex(auditRes.rootHash, manifest.audit_chain.root_hash);
 
   const auditChain: EvidenceVerificationReport["checks"]["auditChain"] = {
     status: auditMatchesManifest ? "valid" : "invalid",
     detail: auditMatchesManifest
-      ? `Verified ${auditRes.checkedCount} chained events`
+      ? `Verified ${auditRes.checkedCount} chained events (${auditRes.disclosedCount} disclosed, ${auditRes.redactedCount} redacted)`
       : auditRes.error ?? "Audit root hash or count mismatch against manifest",
     eventCount: auditRes.checkedCount,
     rootHash: auditRes.rootHash,
+    disclosedCount: auditRes.disclosedCount,
+    redactedCount: auditRes.redactedCount,
   };
 
   // 7. RFC 3161 TSA verification (optional / non-blocking)
@@ -400,6 +404,8 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
         detail: "Skipped due to structure error",
         eventCount: 0,
         rootHash: "",
+        disclosedCount: 0,
+        redactedCount: 0,
       },
       tsaTimestamp: { status: "indeterminate", detail: "Skipped due to structure error" },
       signerConsents: [],

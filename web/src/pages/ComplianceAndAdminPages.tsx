@@ -331,6 +331,13 @@ function bitcoinCheckOf(report: Record<string, unknown> | null): BitcoinCheckVie
   return check && check.detail !== "NOT_PROVIDED" ? check : null;
 }
 
+function auditCountsOf(report: Record<string, unknown> | null): { disclosedCount: number; redactedCount: number } | null {
+  const c = (report?.["checks"] as { auditChain?: { disclosedCount?: number; redactedCount?: number } } | undefined)?.auditChain;
+  return c && typeof c.disclosedCount === "number" && typeof c.redactedCount === "number"
+    ? { disclosedCount: c.disclosedCount, redactedCount: c.redactedCount }
+    : null;
+}
+
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [packageSha256, setPackageSha256] = useState("");
@@ -403,6 +410,9 @@ export function VerifyPage() {
         </label>
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>
+      {auditCountsOf(report) && (
+        <p>監査記録: 全文 {auditCountsOf(report)!.disclosedCount} 件・伏せた {auditCountsOf(report)!.redactedCount} 件</p>
+      )}
       {bitcoinCheckOf(report) && <BitcoinCheckResult check={bitcoinCheckOf(report)!} />}
       {report && <pre className="mono" style={{ marginTop: 16 }}>{JSON.stringify(report, null, 2)}</pre>}
     </div>
