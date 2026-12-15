@@ -565,6 +565,26 @@ function auditCountsOf(report: Record<string, unknown> | null): { disclosedCount
     : null;
 }
 
+interface AccreditationView {
+  serviceName: string;
+}
+const accreditationText = (a: AccreditationView | null | undefined) =>
+  a ? `総務大臣の認定を受けた時刻認証業務（${a.serviceName}）によるタイムスタンプ` : "認定でない TSA";
+
+/** The TSA judgement of a report: at seal time, and the current list's only when it differs. */
+function TsaAccreditation({ report }: { report: Record<string, unknown> | null }) {
+  const t = (report?.["checks"] as { tsaTimestamp?: { genTime?: string; accreditedAtSeal?: AccreditationView | null; accreditedNow?: AccreditationView | null; accreditationMismatch?: boolean } } | undefined)
+    ?.tsaTimestamp;
+  if (!t?.genTime || t.accreditedAtSeal === undefined) return null;
+  return (
+    <div>
+      <p>タイムスタンプの時刻: {formatJapanTime(t.genTime)}</p>
+      <p>締結時の判定: {accreditationText(t.accreditedAtSeal)}</p>
+      {t.accreditationMismatch && <p>いまの一覧での判定: {accreditationText(t.accreditedNow)}</p>}
+    </div>
+  );
+}
+
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [packageSha256, setPackageSha256] = useState("");
@@ -640,6 +660,7 @@ export function VerifyPage() {
       {auditCountsOf(report) && (
         <p>監査記録: 全文 {auditCountsOf(report)!.disclosedCount} 件・伏せた {auditCountsOf(report)!.redactedCount} 件</p>
       )}
+      <TsaAccreditation report={report} />
       {bitcoinCheckOf(report) && <BitcoinCheckResult check={bitcoinCheckOf(report)!} />}
       {report && <pre className="mono" style={{ marginTop: 16 }}>{JSON.stringify(report, null, 2)}</pre>}
     </div>

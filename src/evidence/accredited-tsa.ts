@@ -61,8 +61,12 @@ function isList(v: unknown): v is AccreditedTsaList {
 let bundled: AccreditedTsaList | undefined;
 const dataCache = new Map<string, { mtimeMs: string; list: AccreditedTsaList | null }>();
 
+export function loadBundledAccreditedTsaList(): AccreditedTsaList {
+  return (bundled ??= JSON.parse(readFileSync(BUNDLED_ACCREDITED_TSA_PATH, "utf8")) as AccreditedTsaList);
+}
+
 export function loadAccreditedTsaList(dataDir: string): AccreditedTsaList {
-  bundled ??= JSON.parse(readFileSync(BUNDLED_ACCREDITED_TSA_PATH, "utf8")) as AccreditedTsaList;
+  const bundled = loadBundledAccreditedTsaList();
   const file = join(dataDir, "accredited-tsa.json");
   let mtimeMs: string;
   try {

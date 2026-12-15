@@ -10,7 +10,7 @@ import { appendAuditEvent, verifyAuditChain, type RedactedAuditEvent, type Store
 import { contractAuditEventIds } from "./contract-audit-scope.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
 import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "./tsa.ts";
-import { resolveActiveTsa, type TsaContext } from "./tsa-settings.ts";
+import { resolveActiveTsa, type TsaContext, type TsaKind } from "./tsa-settings.ts";
 
 /** Passkey consent of one signer; the files live under signer-consents/<seq6>-<signer_id>/. */
 export interface SignerConsentManifest {
@@ -89,6 +89,10 @@ export interface EvidenceManifest {
     status: string;
     gen_time: string | null;
     token_sha256: string | null;
+    kind: TsaKind | null;
+    display_name: string | null;
+    cert_not_after: string | null;
+    accredited: { service_id: string; service_name: string; list_date: string } | null;
     commitment_version: number;
     commitment_salt_b64: string;
     message_imprint: string;
@@ -514,6 +518,16 @@ export async function sealEvidencePackage(
       status: tsaReceipt?.status ?? "not_requested",
       gen_time: tsaReceipt?.gen_time ?? null,
       token_sha256: tsaReceipt?.token_blob ? sha256Hex(tsaReceipt.token_blob) : null,
+      kind: (tsaReceipt?.tsa_kind as TsaKind | null | undefined) ?? null,
+      display_name: tsaReceipt?.tsa_display_name ?? null,
+      cert_not_after: tsaReceipt?.tsa_cert_not_after ?? null,
+      accredited: tsaReceipt?.accredited_service_id
+        ? {
+            service_id: tsaReceipt.accredited_service_id,
+            service_name: tsaReceipt.accredited_service_name ?? "",
+            list_date: tsaReceipt.accredited_list_date ?? "",
+          }
+        : null,
       commitment_version: commitment.commitmentVersion,
       commitment_salt_b64: Buffer.from(commitment.salt).toString("base64"),
       message_imprint: Buffer.from(commitment.messageImprint).toString("hex"),

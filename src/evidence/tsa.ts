@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { encodeCanonicalCbor } from "../crypto/canonicalization.ts";
 import { uuidv7 } from "../crypto/hashing.ts";
 import type { ActiveTsa } from "./tsa-settings.ts";
+import { classifyAccreditation } from "./accredited-tsa.ts";
 
 const webcrypto = globalThis.crypto;
 pkijs.setEngine(
@@ -430,6 +431,22 @@ export function isTimestampProviderConsentedAndEnabled(db: Database, providerId:
   return { enabled: row?.enabled === 1 && row.admin_consented_at !== null };
 }
 
+/** What the receipt records about the TSA at seal time: its kind, name, signer expiry and the accredited-list judgement (by certificate hash only). */
+export function tsaSealColumns(active: ActiveTsa, verified: TimestampTokenVerifyResult): Array<string | null> {
+  const accredited =
+    verified.signerCertificateDer && verified.genTimeIso
+      ? classifyAccreditation(active.accreditedList, verified.signerCertificateDer, new Date(verified.genTimeIso))
+      : null;
+  return [
+    active.settings.kind,
+    active.settings.displayName,
+    verified.signerNotAfterIso ?? null,
+    accredited?.serviceId ?? null,
+    accredited?.serviceName ?? null,
+    accredited?.listDate ?? null,
+  ];
+}
+
 /**
  * Requests an RFC 3161 timestamp from the active TSA (resolveActiveTsa: enabled with admin consent),
  * never failing contract completion.
@@ -485,7 +502,9 @@ export async function requestAndRecordTimestamp(
         `UPDATE timestamp_receipts
          SET token_blob = ?1, tsa_certificate_chain_pem = ?2, tsa_policy_oid = ?3,
              tsa_serial_number = ?4, gen_time = ?5, status = 'attached',
-             validation_result = 'valid', attempt_count = 1, updated_at = ?6
+             validation_result = 'valid', attempt_count = 1, updated_at = ?6,
+             tsa_kind = ?8, tsa_display_name = ?9, tsa_cert_not_after = ?10,
+             accredited_service_id = ?11, accredited_service_name = ?12, accredited_list_date = ?13
          WHERE id = ?7`
       ).run(
         tsrDer,
@@ -494,7 +513,8 @@ export async function requestAndRecordTimestamp(
         verified.serialNumberHex ?? null,
         verified.genTimeIso ?? null,
         updatedAt,
-        id
+        id,
+        ...tsaSealColumns(opts.active, verified)
       );
     } else {
       db.query(

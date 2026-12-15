@@ -7,6 +7,8 @@ import { bitcoinHeightsForLookup } from "../../evidence/bitcoin/anchor-check.ts"
 import { isBitcoinAnchorEnabled } from "../../evidence/bitcoin/anchor-store.ts";
 import { DEFAULT_BITCOIN_NETWORK, defaultHeaderCache, fetchHeaderAnswers } from "../../evidence/bitcoin/network.ts";
 import { MAX_OTS_PROOF_BYTES } from "../../evidence/bitcoin/ots.ts";
+import { loadAccreditedTsaList } from "../../evidence/accredited-tsa.ts";
+import { getTsaSettings } from "../../evidence/tsa-settings.ts";
 import { SHA256_HEX, verifyEvidencePackageOffline, type BitcoinVerifyInput } from "../../evidence/verifier.ts";
 import { HttpError, requireSession } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
@@ -53,9 +55,12 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
       }
     }
 
+    const tsaSettings = getTsaSettings(services.db);
     const report = await verifyEvidencePackageOffline(
       { zipBytes },
       {
+        accreditedList: loadAccreditedTsaList(services.config.dataDir),
+        ...(tsaSettings.kind === "custom" && tsaSettings.trustedRootPem ? { trustedTsaRootPem: tsaSettings.trustedRootPem } : {}),
         ...(body.packageSha256 ? { packageSha256: body.packageSha256 } : {}),
         ...(body.trustedSignerKeyFingerprints
           ? { trustedSignerKeyFingerprints: body.trustedSignerKeyFingerprints }

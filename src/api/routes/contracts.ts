@@ -194,7 +194,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       .get(id);
     const timestamps = services.db
       .query(
-        "SELECT id, provider_id, status, gen_time, validation_result, failure_code, attempt_count, created_at FROM timestamp_receipts WHERE contract_id = ?1 ORDER BY created_at DESC"
+        "SELECT id, provider_id, status, gen_time, validation_result, failure_code, attempt_count, created_at, tsa_kind, tsa_display_name, accredited_service_name FROM timestamp_receipts WHERE contract_id = ?1 ORDER BY created_at DESC"
       )
       .all(id);
 

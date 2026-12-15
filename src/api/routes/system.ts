@@ -21,6 +21,7 @@ import {
   dnString,
   timeStampTokenFromResponse,
   verifyTimeStampToken,
+  tsaSealColumns,
   verifyTimestampResponseOffline,
   type CoreCommitmentInput,
 } from "../../evidence/tsa.ts";
@@ -503,7 +504,9 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
                SET token_blob = ?1, tsa_certificate_chain_pem = ?2, tsa_policy_oid = ?3,
                    tsa_serial_number = ?4, gen_time = ?5, status = 'attached',
                    validation_result = 'valid', failure_code = NULL, attempt_count = attempt_count + 1,
-                   provider_id = ?8, provider_endpoint = ?9, updated_at = ?6
+                   provider_id = ?8, provider_endpoint = ?9, updated_at = ?6,
+                   tsa_kind = ?10, tsa_display_name = ?11, tsa_cert_not_after = ?12,
+                   accredited_service_id = ?13, accredited_service_name = ?14, accredited_list_date = ?15
                WHERE id = ?7`
             )
             .run(
@@ -515,7 +518,8 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
               nowIso,
               receipt.id,
               provider.providerId,
-              targetEndpoint
+              targetEndpoint,
+              ...tsaSealColumns(active, verified)
             );
           return c.json({ ok: true, status: "attached" });
         }

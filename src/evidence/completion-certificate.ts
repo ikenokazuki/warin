@@ -6,7 +6,9 @@ import { sha256Hex, uuidv7 } from "../crypto/hashing.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import { loadJapanesePdfFont } from "../pdf/font.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
+import { formatJapanTime } from "../contracts/messages.ts";
 import { appendAuditEvent } from "./audit-chain.ts";
+import { accreditationLabel, type AccreditationResult } from "./accredited-tsa.ts";
 
 export const COMPLETION_CERT_LEGAL_NOTICE =
   "本合意締結証明書は本システムが記録した手続事実を示す説明資料であり、国・認証局・第三者が発行する公的証明書、認定タイムスタンプ証明、または電子署名法第3条の推定効を保証する法定証明書ではありません。時刻はサーバー記録時刻と第三者TSAのgenTime（付与時のみ）を区別して記載しています。";
@@ -65,7 +67,9 @@ export interface CompletionCertificatePayload {
   tsa: {
     attached: boolean;
     providerId: string | null;
-    isJapaneseAccreditedTsa: false;
+    isJapaneseAccreditedTsa: boolean;
+    displayName: string | null;
+    accredited: AccreditationResult | null;
     tokenSha256: string | null;
     genTime: string | null;
     status: string;
@@ -181,6 +185,16 @@ async function renderCertificatePdf(payload: CompletionCertificatePayload): Prom
   if (payload.tsa.attached) {
     writeLine(`Provider: ${payload.tsa.providerId} | TSA genTime: ${payload.tsa.genTime} | Status: ${payload.tsa.status}`, 8.5);
     writeLine(`TSA Token SHA-256: ${payload.tsa.tokenSha256 ?? "-"}`, 8);
+    if (supportsUnicode && payload.tsa.genTime) {
+      writeLine(
+        `時刻証明: ${formatJapanTime(payload.tsa.genTime)}（${
+          payload.tsa.accredited
+            ? accreditationLabel(payload.tsa.accredited)
+            : `認定でない TSA: ${payload.tsa.displayName ?? payload.tsa.providerId ?? "-"}`
+        }）`,
+        8.5
+      );
+    }
   } else if (
     payload.tsa.status === "failed" ||
     payload.tsa.status === "verification_failed"
@@ -370,6 +384,10 @@ export async function issueCompletionCertificate(
     provider_id: string;
     token_blob: Uint8Array | null;
     gen_time: string | null;
+    tsa_display_name: string | null;
+    accredited_service_id: string | null;
+    accredited_service_name: string | null;
+    accredited_list_date: string | null;
     status: string;
     failure_code: string | null;
   } | null;
@@ -426,6 +444,15 @@ export async function issueCompletionCertificate(
   const certId = uuidv7();
   const issuedAt = new Date().toISOString();
 
+  const accredited: AccreditationResult | null =
+    tsaRow?.status === "attached" && tsaRow.accredited_service_id
+      ? {
+          serviceId: tsaRow.accredited_service_id,
+          serviceName: tsaRow.accredited_service_name ?? "",
+          listDate: tsaRow.accredited_list_date ?? "",
+        }
+      : null;
+
   const payload: CompletionCertificatePayload = {
     schemaVersion: APP_PROTOCOL_CONSTANTS.COMPLETION_CERT_SCHEMA_VERSION,
     certificateId: certId,
@@ -452,14 +479,16 @@ export async function issueCompletionCertificate(
     tsa: {
       attached: tsaRow?.status === "attached" && tsaRow.token_blob !== null,
       providerId: tsaRow?.provider_id ?? null,
-      isJapaneseAccreditedTsa: false,
+      isJapaneseAccreditedTsa: accredited !== null,
+      displayName: tsaRow?.tsa_display_name ?? null,
+      accredited,
       tokenSha256: tsaRow?.token_blob ? sha256Hex(tsaRow.token_blob) : null,
       genTime: tsaRow?.gen_time ?? null,
       status: tsaRow?.status ?? "not_requested",
       failureCode: tsaRow?.failure_code ?? null,
       note:
         tsaRow?.status === "attached"
-          ? "補助的RFC 3161時刻証明（日本の認定タイムスタンプではありません）"
+          ? accreditationLabel(accredited)
           : tsaRow && (tsaRow.status === "failed" || tsaRow.status === "verification_failed")
             ? `TSA取得失敗 (${tsaRow.status}${tsaRow.failure_code ? `: ${tsaRow.failure_code}` : ""})`
             : "第三者TSA時刻証明なし",
