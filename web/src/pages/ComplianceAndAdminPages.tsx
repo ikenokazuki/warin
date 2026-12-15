@@ -732,7 +732,7 @@ export function VerifyPage() {
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>
       {(report?.["checks"] as { packageStructure?: { detail?: string } } | undefined)?.packageStructure?.detail?.startsWith("ARCHIVE_TOO_LARGE") && (
-        <p>ZIP: 判定不能（展開した大きさか中のファイルの数が上限を超えるため、確かめていません）</p>
+        <p>ZIP: 判定不能（この ZIP は大きいため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください）</p>
       )}
       {auditCountsOf(report) && (
         <p>監査記録: 全文 {auditCountsOf(report)!.disclosedCount} 件・伏せた {auditCountsOf(report)!.redactedCount} 件</p>

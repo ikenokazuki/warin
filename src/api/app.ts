@@ -19,7 +19,7 @@ import { createContractRoutes } from "./routes/contracts.ts";
 import { createPublicSigningRoutes } from "./routes/signing.ts";
 import { createSignerPortalRoutes } from "./routes/signer-portal.ts";
 import { createSystemRoutes } from "./routes/system.ts";
-import { createVerifyAndAuditRoutes } from "./routes/verify.ts";
+import { createVerifyAndAuditRoutes, VERIFY_TOO_LARGE_MESSAGE } from "./routes/verify.ts";
 import type { ApiServices, HonoAppEnv } from "./types.ts";
 
 function mapErrorToHttpStatus(err: Error): { status: number; code: string; message: string } {
@@ -105,7 +105,14 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
     "/api/*",
     bodyLimit({
       maxSize: APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES,
-      onError: (c) => c.json({ error: "PAYLOAD_TOO_LARGE", message: "Request body too large" }, 413),
+      onError: (c) =>
+        c.json(
+          {
+            error: "PAYLOAD_TOO_LARGE",
+            message: c.req.path === "/api/v1/verify/package" ? VERIFY_TOO_LARGE_MESSAGE : "Request body too large",
+          },
+          413
+        ),
     })
   );
 

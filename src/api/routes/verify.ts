@@ -15,6 +15,10 @@ import type { ApiServices, HonoAppEnv } from "../types.ts";
 
 const MAX_EVIDENCE_RECORD_BYTES = 1024 * 1024;
 
+/** A package too large for this server can still be checked with the CLI, which has no size cap. */
+export const VERIFY_TOO_LARGE_MESSAGE =
+  "この ZIP は大きいため、この画面では確かめられません。コマンドの検証器（cli/verify.ts）で確かめてください。";
+
 /** Decodes base64 within a byte limit; a string too long for the limit is refused before it is decoded. */
 function decodeCapped(b64: string, maxBytes: number, code: string, message: string): Uint8Array {
   if (b64.length > Math.ceil(maxBytes / 3) * 4) throw new HttpError(413, code, message);
@@ -40,7 +44,7 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
       .parse(await c.req.json());
 
     const maxPackage = APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
-    const zipBytes = decodeCapped(body.packageZipBase64, maxPackage, "PACKAGE_TOO_LARGE", "Evidence package exceeds size limit");
+    const zipBytes = decodeCapped(body.packageZipBase64, maxPackage, "PACKAGE_TOO_LARGE", VERIFY_TOO_LARGE_MESSAGE);
     const longTerm: LongTermVerifyInput = {
       ...(body.evidenceRecordBase64
         ? { evidenceRecord: decodeCapped(body.evidenceRecordBase64, MAX_EVIDENCE_RECORD_BYTES, "EVIDENCE_RECORD_TOO_LARGE", "Evidence record exceeds size limit") }
@@ -80,7 +84,8 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
           : {}),
       },
       bitcoin,
-      longTerm
+      longTerm,
+      { capInflatedSize: true }
     );
     return c.json(report);
   });

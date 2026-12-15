@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { APP_PROTOCOL_CONSTANTS } from "../../src/config/env.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
 import { buildEvidenceRecord } from "../../src/evidence/ers.ts";
@@ -388,11 +389,13 @@ describe("Evidence v3: a hostile PDF stays cheap to check", () => {
 });
 
 describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
-  // Unchecked, not proven bad: indeterminate, as for PDF_TOO_MANY_TIMESTAMPS.
+  const serverCap = { capInflatedSize: true };
+  // Unchecked, not proven bad: indeterminate, pointing at the CLI, which has no cap.
   const refused = (report: { overallStatus: string; checks: { packageStructure: { status: string; detail: string } } }) => {
     expect(report.overallStatus).toBe("indeterminate");
     expect(report.checks.packageStructure.status).toBe("indeterminate");
     expect(report.checks.packageStructure.detail).toStartWith("ARCHIVE_TOO_LARGE");
+    expect(report.checks.packageStructure.detail).toContain("cli/verify.ts");
   };
 
   test("entries that inflate past the cap together, and too many entries, are left unchecked at once by the API and the verifier", async () => {
@@ -401,17 +404,56 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
     const bomb = zipSync({ "document.pdf": zeros, "document-frozen.pdf": zeros }, { level: 1 });
     expect(bomb.length).toBeLessThan(512 * 1024);
     const t0 = performance.now();
-    refused(await verifyEvidencePackageOffline({ zipBytes: bomb }));
+    refused(await verifyEvidencePackageOffline({ zipBytes: bomb }, {}, {}, {}, serverCap));
     expect(performance.now() - t0).toBeLessThan(1000);
 
     const many = zipSync(Object.fromEntries(Array.from({ length: MAX_EVIDENCE_ENTRIES + 1 }, (_, i) => [`f${i}`, new Uint8Array(0)])));
-    refused(await verifyEvidencePackageOffline({ zipBytes: many }));
+    refused(await verifyEvidencePackageOffline({ zipBytes: many }, {}, {}, {}, serverCap));
 
     const env = await createTestEnv("v3-zip-bomb");
     try {
       const res = await callApi(env.app, "/verify/package", { body: { packageZipBase64: b64(bomb) } });
       expect(res.status).toBe(200);
       refused((await res.json()) as Parameters<typeof refused>[0]);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a genuine package over the server's cap is left unchecked by the API and verifies with the CLI", async () => {
+    const env = await createTestEnv("v3-over-cap-cli");
+    const dir = mkdtempSync(join(tmpdir(), "v3-over-cap-"));
+    try {
+      const { zipBytes } = await sealedTwoPartyZip(env);
+      // Entries the verifier does not read take the real package past the entry cap.
+      const padding = Object.fromEntries(Array.from({ length: MAX_EVIDENCE_ENTRIES }, (_, i) => [`padding/${i}`, new Uint8Array(0)]));
+      const padded = zipSync({ ...unzipSync(zipBytes), ...padding });
+      const res = await callApi(env.app, "/verify/package", { body: { packageZipBase64: b64(padded), packageSha256: sha256Hex(padded) } });
+      expect(res.status).toBe(200);
+      refused((await res.json()) as Parameters<typeof refused>[0]);
+
+      const path = join(dir, "evidence.zip");
+      writeFileSync(path, padded);
+      const run = spawnSync("bun", ["run", "cli/verify.ts", "--package", path, "--package-sha256", sha256Hex(padded)], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      expect(run.stdout).toContain("Overall Status: VALID");
+      expect(run.status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      env.close();
+    }
+  });
+
+  test("a request body over the limit on the verify API points at the CLI", async () => {
+    const env = await createTestEnv("v3-verify-body-limit");
+    try {
+      const res = await callApi(env.app, "/verify/package", {
+        body: { packageZipBase64: "A".repeat(APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES) },
+      });
+      expect(res.status).toBe(413);
+      expect(((await res.json()) as { message: string }).message).toContain("cli/verify.ts");
     } finally {
       env.close();
     }
