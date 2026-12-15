@@ -610,6 +610,7 @@ const ERS_REASONS: Array<[string, string]> = [
 const PDF_REASONS: Array<[string, string]> = [
   ["PDF_PREFIX_MISMATCH", "締結時の完成 PDF と先頭が一致しません（別の PDF です）"],
   ["PDF_APPENDED_CONTENT_NOT_TIMESTAMPS", "先頭は一致しますが、後ろにタイムスタンプ以外の追記があります"],
+  ["PDF_TOO_MANY_TIMESTAMPS", "後ろに足したタイムスタンプが 100 回を超えるため、確かめていません"],
 ];
 const reasonText = (reasons: Array<[string, string]>, detail: string) =>
   `${reasons.find(([code]) => detail.startsWith(code))?.[1] ?? "検証できませんでした"}（${detail}）`;
