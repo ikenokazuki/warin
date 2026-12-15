@@ -285,10 +285,11 @@ async function renewalSetup(opts: { provider?: (tsa: TestTsa) => TimestampProvid
   const now = () => new Date(t);
   const tsa = await createTestTsa({ ocspUrl: "http://ocsp.test.invalid/", notAfter: addMonthsClamped(base, 15 * 12), genTime: now });
   let revocationCalls = 0;
+  const roots = [tsa.rootPem];
   const env = await createTestEnv("renewal", {
     tsa: {
       provider: opts.provider?.(tsa) ?? tsa.provider,
-      trustedRootPems: [tsa.rootPem],
+      trustedRootPems: roots,
       revocation: {
         fetch: async () => {
           revocationCalls++;
@@ -303,6 +304,8 @@ async function renewalSetup(opts: { provider?: (tsa: TestTsa) => TimestampProvid
     env,
     tsa,
     setTsa,
+    roots,
+    now,
     base: base.getTime(),
     /** The due date of a contract stamped at the base: 9 years 11 months later (the certificate outlives it). */
     due: addMonthsClamped(base, 119).getTime(),
@@ -312,6 +315,15 @@ async function renewalSetup(opts: { provider?: (tsa: TestTsa) => TimestampProvid
     run: () => runTimestampRenewalOnce({ db: env.db, blobStore: env.deps.blobStore, tsa: env.deps.tsa, now }),
     revocationCalls: () => revocationCalls,
   };
+}
+
+/** Polls until cond() holds; throws after ms so a test never hangs. */
+async function waitFor(cond: () => boolean, ms = 10_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("waitFor timed out");
+    await Bun.sleep(5);
+  }
 }
 
 const renewalRow = (env: TestEnv, contractId: string) =>
@@ -409,7 +421,8 @@ describe("timestamp renewal job", () => {
       s.at(next - DAY);
       expect(await s.run()).toEqual({ renewed: 0, failed: 0, skippedNoTsa: 0 });
       s.at(next);
-      expect(await s.run()).toEqual({ renewed: 1, failed: 0, skippedNoTsa: 0 });
+      // The certificate has a month left, so the new timestamps are due again at once: kept, but counted as a failure.
+      expect(await s.run()).toEqual({ renewed: 0, failed: 1, skippedNoTsa: 0 });
       const v2 = latestFinalPdf(s.env.deps, fc.contractId)!;
       expect(v2.versionNo).toBe(2);
       expect(Buffer.from(v2.bytes.subarray(0, v1.bytes.length)).equals(Buffer.from(v1.bytes))).toBe(true);
@@ -421,6 +434,15 @@ describe("timestamp renewal job", () => {
       });
       expect(renewedTwice.status).toBe("valid");
       expect(renewedTwice.chain.map((e) => e.genTime)).toEqual([genTime, new Date(next).toISOString()]);
+      expect(renewalRow(s.env, fc.contractId)).toEqual({ failure_count: 1, last_failure_code: "NEW_TIMESTAMP_EXPIRES_TOO_SOON", stopped_at: null });
+      expect(auditMetadata(s.env, fc.contractId, "TIMESTAMP_RENEWAL_FAILED")).toEqual([
+        { target: "pdf", tsa: "DigiCert", failureCode: "NEW_TIMESTAMP_EXPIRES_TOO_SOON" },
+        { target: "zip", tsa: "DigiCert", failureCode: "NEW_TIMESTAMP_EXPIRES_TOO_SOON" },
+      ]);
+      // The next pass does not renew it again.
+      s.at(next + 6 * 3_600_000);
+      expect(await s.run()).toEqual({ renewed: 0, failed: 0, skippedNoTsa: 0 });
+      expect(latestFinalPdf(s.env.deps, fc.contractId)!.versionNo).toBe(2);
     } finally {
       s.env.close();
     }
@@ -638,19 +660,120 @@ describe("timestamp renewal job", () => {
       const fc = await createFrozenContract(s.env, { parties: [sato] });
       await signAllParties(s.env, fc);
       s.setTsa(true);
-      const job = startTimestampRenewalJob({ db: s.env.db, blobStore: s.env.deps.blobStore, tsa: s.env.deps.tsa }, 5);
+      const job = startTimestampRenewalJob({ db: s.env.db, blobStore: s.env.deps.blobStore, tsa: s.env.deps.tsa }, 5, 5);
       let enteredWhileHeld = 0;
       try {
-        // Many ticks pass while the first pass waits on the TSA; another pass would reach the TSA too.
+        await waitFor(() => entered === 1);
+        // Many 5 ms ticks pass while the first pass is held at the TSA; another pass would reach the TSA too.
         await Bun.sleep(100);
         enteredWhileHeld = entered;
+      } finally {
         release();
-        while (evidenceRecordOf(s.env.db, fc.contractId) === null) await Bun.sleep(10);
+        job.stop();
+      }
+      await waitFor(() => evidenceRecordOf(s.env.db, fc.contractId) !== null);
+      expect(enteredWhileHeld).toBe(1);
+      expect(latestFinalPdf(s.env.deps, fc.contractId)!.versionNo).toBe(1);
+    } finally {
+      s.env.close();
+    }
+  });
+
+  test("the first pass runs soon after start, and stop() clears both timers", async () => {
+    const s = await renewalSetup();
+    try {
+      const fc = await createFrozenContract(s.env, { parties: [sato] });
+      await signAllParties(s.env, fc);
+      s.setTsa(true);
+      const deps = { db: s.env.db, blobStore: s.env.deps.blobStore, tsa: s.env.deps.tsa };
+      const HOUR = 3_600_000;
+      // Stopped before the first pass or the interval fires: nothing runs.
+      startTimestampRenewalJob(deps, HOUR, 20).stop();
+      startTimestampRenewalJob(deps, 20, HOUR).stop();
+      await Bun.sleep(150);
+      expect(s.tsa.provider.calls).toBe(0);
+
+      const job = startTimestampRenewalJob(deps, HOUR, 10);
+      try {
+        await waitFor(() => evidenceRecordOf(s.env.db, fc.contractId) !== null);
       } finally {
         job.stop();
       }
-      expect(enteredWhileHeld).toBe(1);
       expect(latestFinalPdf(s.env.deps, fc.contractId)!.versionNo).toBe(1);
+      expect(s.tsa.provider.calls).toBe(2);
+    } finally {
+      s.env.close();
+    }
+  });
+
+  test("retries a failed target that is not due on its own, then clears the failure", async () => {
+    // Submits are numbered from 1; those in failAt throw. The second at completion is the package's own timestamp.
+    const failAt = new Set([2]);
+    let n = 0;
+    const s = await renewalSetup({
+      provider: (tsa) => ({
+        providerId: tsa.provider.providerId,
+        submit: async (tsq) => {
+          if (failAt.has(++n)) throw new Error("TSA_HTTP_503");
+          return tsa.provider.submit(tsq);
+        },
+      }),
+    });
+    try {
+      s.setTsa(true);
+      const fc = await createFrozenContract(s.env, { parties: [sato] });
+      await signAllParties(s.env, fc);
+      // The package gets its first timestamp 30 days later, so it is due 30 days after the PDF.
+      s.at(s.base + 30 * DAY);
+      expect(await s.run()).toEqual({ renewed: 1, failed: 0, skippedNoTsa: 0 });
+
+      // On the PDF's due date both are renewed: the PDF succeeds, the package (not due on its own) fails.
+      failAt.add(n + 2);
+      s.at(s.due);
+      expect(await s.run()).toEqual({ renewed: 0, failed: 1, skippedNoTsa: 0 });
+      expect(pdfVersions(s.env, fc.contractId)).toBe(1);
+      expect(renewalRow(s.env, fc.contractId)).toMatchObject({ failure_count: 1, last_failure_code: "TSA_HTTP_503" });
+
+      s.at(s.due + DAY);
+      expect(await s.run()).toEqual({ renewed: 1, failed: 0, skippedNoTsa: 0 });
+      expect(pdfVersions(s.env, fc.contractId)).toBe(1);
+      expect(renewalRow(s.env, fc.contractId)).toMatchObject({ failure_count: 0, last_failure_code: null });
+      expect(listRenewalWarnings(s.env.db, new Date(s.due + DAY), true).failing).toEqual([]);
+      const zip = zipOf(s.env, fc.contractId);
+      const verified = await verifyEvidenceRecord(evidenceRecordOf(s.env.db, fc.contractId)!, new Uint8Array(createHash("sha256").update(zip).digest()), {
+        trustedRootPems: [s.tsa.rootPem],
+      });
+      expect(verified.chain.map((e) => e.genTime)).toEqual([new Date(s.base + 30 * DAY).toISOString(), new Date(s.due + DAY).toISOString()]);
+    } finally {
+      s.env.close();
+    }
+  });
+
+  test("does not store a renewal whose TSA time falls on or after the previous certificate's expiry", async () => {
+    let renewer: TestTsa | null = null;
+    const s = await renewalSetup({
+      provider: (tsa) => ({ providerId: tsa.provider.providerId, submit: (tsq) => (renewer ?? tsa).provider.submit(tsq) }),
+    });
+    try {
+      s.setTsa(true);
+      const fc = await createFrozenContract(s.env, { parties: [sato] });
+      await signAllParties(s.env, fc);
+      // A second TSA, with a longer certificate, whose clock runs two days ahead of the run.
+      renewer = await createTestTsa({ notAfter: addMonthsClamped(new Date(s.base), 20 * 12), genTime: () => new Date(s.now().getTime() + 2 * DAY) });
+      s.roots.push(renewer.rootPem);
+
+      // At the run's start the earlier certificate still has a day; at the TSA's time it has run out.
+      s.at(addMonthsClamped(new Date(s.base), 15 * 12).getTime() - DAY);
+      expect(await s.run()).toEqual({ renewed: 0, failed: 1, skippedNoTsa: 0 });
+      expect(renewer.provider.calls).toBe(2);
+      expect(pdfVersions(s.env, fc.contractId)).toBe(0);
+      expect(evidenceRecordOf(s.env.db, fc.contractId)).toBeNull();
+      expect(renewalRow(s.env, fc.contractId)).toEqual({ failure_count: 1, last_failure_code: "PREVIOUS_TIMESTAMP_EXPIRED", stopped_at: null });
+      expect(auditMetadata(s.env, fc.contractId, "TIMESTAMP_RENEWED")).toEqual([]);
+      expect(auditMetadata(s.env, fc.contractId, "TIMESTAMP_RENEWAL_FAILED").map((m) => m["failureCode"])).toEqual([
+        "PREVIOUS_TIMESTAMP_EXPIRED",
+        "PREVIOUS_TIMESTAMP_EXPIRED",
+      ]);
     } finally {
       s.env.close();
     }

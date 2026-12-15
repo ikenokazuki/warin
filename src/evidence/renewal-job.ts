@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { latestFinalPdf, sealedEvidenceZip } from "../contracts/downloads.ts";
+import { sha256Hex } from "../crypto/hashing.ts";
 import { isCompletedStatus } from "../contracts/signer-portal.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import type { AccreditationResult } from "./accredited-tsa.ts";
@@ -132,29 +133,31 @@ export interface TimestampRenewalDeps {
 
 interface Stamped {
   genTime: string;
+  certNotAfter: string;
   accredited: AccreditationResult | null;
   documentSha256: string | null;
   /** Writes the target's rows; runs inside the transaction that also records the attempt and the audit event. */
   commit(): void;
 }
 
-/** PDF: the latest version + DSS + a new document timestamp, saved as the next version (its blob is written first). */
+/** PDF: the latest version + DSS + a new document timestamp, saved as the next version (its blob is written before its rows). */
 async function stampPdfTarget(deps: TimestampRenewalDeps, active: ActiveTsa, revocation: RevocationFetcher, s: ContractState): Promise<Stamped> {
   const latest = latestFinalPdf(deps, s.contractId, s.documentVersion);
   if (!latest) throw new Error("FINAL_PDF_NOT_FOUND");
   const { pdf, record } = await stampPdf(active, latest.bytes, revocation);
   const versionNo = latest.versionNo + 1;
-  const blob = deps.blobStore.putBlob(pdf, {
-    tenantId: s.tenantId,
-    objectId: `${s.contractId}#final-v${versionNo}`,
-    version: s.documentVersion,
-    contentType: "application/pdf",
-  });
   return {
     genTime: record.genTime,
+    certNotAfter: record.certNotAfter,
     accredited: record.accredited,
-    documentSha256: blob.sha256,
+    documentSha256: sha256Hex(pdf),
     commit: () => {
+      const blob = deps.blobStore.putBlob(pdf, {
+        tenantId: s.tenantId,
+        objectId: `${s.contractId}#final-v${versionNo}`,
+        version: s.documentVersion,
+        contentType: "application/pdf",
+      });
       deps.db
         .query(
           `INSERT INTO final_pdf_versions (contract_id, document_version, version_no, sha256, size_bytes, storage_key, wrapped_dek_json, created_at)
@@ -182,6 +185,7 @@ async function stampZipTarget(deps: TimestampRenewalDeps, active: ActiveTsa, s: 
   const genTime = last.verified.genTimeIso!;
   return {
     genTime,
+    certNotAfter: facts.certNotAfter!,
     accredited: facts.accredited,
     documentSha256: null,
     commit: () => {
@@ -228,9 +232,17 @@ async function renewContract(
 ): Promise<boolean> {
   const all = Object.keys(s.latest) as Target[];
   const missing = all.filter((t) => !s.latest[t]);
-  // Backfill only what is missing. A retry redoes only what is still due, so a target renewed in a half-failed run is not stamped again.
-  const targets = missing.length > 0 ? missing : all.filter((t) => s.failureCount === 0 || dueOf(s.latest[t]) <= now.getTime());
+  const lastAttempt = s.lastAttemptAt ? Date.parse(s.lastAttemptAt) : -Infinity;
+  // Backfill only what is missing. A retry redoes what is still due or what the failed attempt did not refresh,
+  // never a target it renewed for good, so a half-failed run does not stamp that target again and again.
+  const targets =
+    missing.length > 0
+      ? missing
+      : s.failureCount === 0
+        ? all
+        : all.filter((t) => dueOf(s.latest[t]) <= now.getTime() || s.latest[t]!.genTime.getTime() < lastAttempt);
   const nowIso = now.toISOString();
+  if (targets.length === 0) recordAttempt(deps.db, s, nowIso, null);
   const audit = (eventType: "TIMESTAMP_RENEWED" | "TIMESTAMP_RENEWAL_FAILED", documentSha256: string | null, metadata: Record<string, unknown>) =>
     appendAuditEvent(deps.db, {
       tenantId: s.tenantId,
@@ -246,22 +258,32 @@ async function renewContract(
   let runFailure: string | null = null;
   for (const target of targets) {
     try {
-      // Extending a timestamp whose certificate has run out would give a chain that does not verify.
+      // Extending a timestamp whose certificate has run out gives a chain that does not verify: check before
+      // asking the TSA, and again against the TSA's own time, which can come later in the run.
       const prev = s.latest[target];
       if (prev && prev.certNotAfter.getTime() <= now.getTime()) throw new Error("PREVIOUS_TIMESTAMP_EXPIRED");
       const stamped = target === "pdf" ? await stampPdfTarget(deps, active, revocation, s) : await stampZipTarget(deps, active, s);
+      if (prev && Date.parse(stamped.genTime) >= prev.certNotAfter.getTime()) throw new Error("PREVIOUS_TIMESTAMP_EXPIRED");
+      // A token whose certificate is about to run out still extends the chain, but is due again at once:
+      // keep it and count a failure, so the 24-hour gate, the stop and the warning apply.
+      const tooSoon =
+        renewalDueAt({ genTime: new Date(stamped.genTime), certNotAfter: new Date(stamped.certNotAfter) }).getTime() <= now.getTime()
+          ? "NEW_TIMESTAMP_EXPIRES_TOO_SOON"
+          : null;
       deps.db
         .transaction(() => {
           stamped.commit();
-          recordAttempt(deps.db, s, nowIso, runFailure);
+          recordAttempt(deps.db, s, nowIso, runFailure ?? tooSoon);
           audit("TIMESTAMP_RENEWED", stamped.documentSha256, {
             target,
             genTime: stamped.genTime,
             tsa: active.settings.displayName,
             accredited: stamped.accredited,
           });
+          if (tooSoon) audit("TIMESTAMP_RENEWAL_FAILED", null, { target, tsa: active.settings.displayName, failureCode: tooSoon });
         })
         .immediate();
+      runFailure ??= tooSoon;
     } catch (err) {
       const failureCode = (err instanceof Error && err.message) || "TIMESTAMP_RENEWAL_FAILED";
       runFailure ??= failureCode;
@@ -277,22 +299,24 @@ async function renewContract(
 }
 
 /**
- * One pass: backfills targets with no timestamp and renews both targets once the earlier due date has come,
- * at most CONTRACTS_PER_RUN contracts, earliest due first. Without an active TSA it only counts the contracts it would take.
+ * One pass: backfills targets with no timestamp, renews both targets once the earlier due date has come and retries a
+ * failing contract after 24 hours; at most CONTRACTS_PER_RUN contracts, earliest due first. Without an active TSA it
+ * only counts the contracts it would take.
  */
 export async function runTimestampRenewalOnce(deps: TimestampRenewalDeps): Promise<{ renewed: number; failed: number; skippedNoTsa: number }> {
   const now = deps.now?.() ?? new Date();
-  const due = loadStates(deps.db).filter((s) => s.dueAt <= now.getTime());
+  // A failing contract (not stopped) is retried once 24 hours have passed, even if no target is due on its own.
+  const retryReady = (s: ContractState) =>
+    s.failureCount > 0 &&
+    s.failureCount < MAX_RENEWAL_FAILURES &&
+    !(s.lastAttemptAt && now.getTime() - Date.parse(s.lastAttemptAt) < RETRY_AFTER_MS);
+  const due = loadStates(deps.db).filter((s) => s.dueAt <= now.getTime() || retryReady(s));
   if (due.length === 0) return { renewed: 0, failed: 0, skippedNoTsa: 0 };
   const active = resolveActiveTsa(deps.db, deps.tsa);
   if (!active) return { renewed: 0, failed: 0, skippedNoTsa: due.length };
   const revocation = deps.tsa.overrides?.revocation ?? createGuardedFetcher();
   const batch = due
-    .filter(
-      (s) =>
-        s.failureCount < MAX_RENEWAL_FAILURES &&
-        !(s.failureCount > 0 && s.lastAttemptAt && now.getTime() - Date.parse(s.lastAttemptAt) < RETRY_AFTER_MS)
-    )
+    .filter((s) => s.failureCount === 0 || retryReady(s))
     .sort((a, b) => a.dueAt - b.dueAt)
     .slice(0, CONTRACTS_PER_RUN);
   const result = { renewed: 0, failed: 0, skippedNoTsa: 0 };
@@ -303,10 +327,13 @@ export async function runTimestampRenewalOnce(deps: TimestampRenewalDeps): Promi
   return result;
 }
 
-/** Runs a pass every intervalMs; a pass still running makes the next tick skip. */
-export function startTimestampRenewalJob(deps: TimestampRenewalDeps, intervalMs = 6 * 60 * 60 * 1000): { stop(): void } {
+/**
+ * Runs a pass firstDelayMs after start, then every intervalMs, so a server restarted often still renews.
+ * A pass still running makes the next tick skip.
+ */
+export function startTimestampRenewalJob(deps: TimestampRenewalDeps, intervalMs = 6 * 60 * 60 * 1000, firstDelayMs = 60 * 1000): { stop(): void } {
   let running = false;
-  const timer = setInterval(() => {
+  const tick = () => {
     if (running) return;
     running = true;
     runTimestampRenewalOnce(deps)
@@ -316,9 +343,12 @@ export function startTimestampRenewalJob(deps: TimestampRenewalDeps, intervalMs 
       .finally(() => {
         running = false;
       });
-  }, intervalMs);
+  };
+  const first = setTimeout(tick, firstDelayMs);
+  const timer = setInterval(tick, intervalMs);
   return {
     stop() {
+      clearTimeout(first);
       clearInterval(timer);
     },
   };
