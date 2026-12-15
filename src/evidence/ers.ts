@@ -88,6 +88,7 @@ export async function verifyEvidenceRecord(
     const stamps = parse(record);
     let imprint = zipSha256;
     let expiry = opts.innerTokenNotAfter ? Date.parse(opts.innerTokenNotAfter) : Infinity;
+    if (Number.isNaN(expiry)) return fail("MALFORMED_RECORD: BAD_INNER_NOT_AFTER");
     let prevGen = -Infinity;
     for (const [i, tokenDer] of stamps.entries()) {
       const v = await verifyTimeStampToken({ tokenDer, expectedMessageImprint: imprint, expectedNonceHex: null, trustedRootPems: opts.trustedRootPems });
