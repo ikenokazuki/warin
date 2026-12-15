@@ -46,8 +46,12 @@ async function sealAndMeasureHeap(env: TestEnv, fc: FrozenContract): Promise<num
   const query = env.db.query.bind(env.db);
   const base = liveHeap();
   let peak = base;
+  let samples = 0;
   env.db.query = ((sql: string) => {
-    if (sql.includes("audit_events")) peak = Math.max(peak, liveHeap());
+    if (sql.includes("audit_events")) {
+      samples += 1;
+      peak = Math.max(peak, liveHeap());
+    }
     return query(sql);
   }) as typeof env.db.query;
   try {
@@ -56,6 +60,7 @@ async function sealAndMeasureHeap(env: TestEnv, fc: FrozenContract): Promise<num
   } finally {
     env.db.query = query;
   }
+  expect(samples).toBeGreaterThan(0);
   return peak - base;
 }
 
