@@ -3,10 +3,12 @@ import { deleteCookie, setCookie } from "hono/cookie";
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { z } from "zod";
 import { createSignerSession, revokeSignerSession } from "../../auth/signer-sessions.ts";
-import { createWebAuthnAuthenticationChallenge, verifyWebAuthnAssertion } from "../../auth/webauthn.ts";
+import { createWebAuthnAuthenticationChallenge, signerGroupIdentityIds, verifyWebAuthnAssertion } from "../../auth/webauthn.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
+import { bitcoinProofOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
+import { listSignerPortalContracts } from "../../contracts/signer-portal.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
-import { HttpError, requireSignerSession, SIGNER_SESSION_COOKIE_NAME } from "../middleware/security.ts";
+import { formatContentDisposition, HttpError, requireSignerSession, SIGNER_SESSION_COOKIE_NAME } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
 const VerifyBody = z.object({ challengeId: z.string().min(1), response: z.unknown() });
@@ -97,6 +99,66 @@ export function createSignerPortalRoutes(services: ApiServices): Hono<HonoAppEnv
     deleteCookie(c, SIGNER_SESSION_COOKIE_NAME, { path: "/" });
     return c.json({ ok: true });
   });
+
+  r.get("/contracts", (c) => {
+    const session = requireSignerSession(c, services.db);
+    return c.json({ contracts: listSignerPortalContracts(services, session.signerIdentityId) });
+  });
+
+  // Tenant and group are checked first so a 409 never reveals a contract the signer is not part of.
+  const download = (kind: "pdf" | "zip" | "ots", content: (id: string) => { bytes: Uint8Array; type: string; disposition: string } | null) =>
+    (c: Context<HonoAppEnv>) => {
+      const session = requireSignerSession(c, services.db);
+      const id = c.req.param("id") ?? "";
+      const ids = signerGroupIdentityIds(services.db, session.signerIdentityId);
+      const contract = services.db
+        .query(
+          `SELECT c.status FROM contracts c WHERE c.id = ?1 AND c.tenant_id = ?2 AND EXISTS (
+             SELECT 1 FROM contract_signers cs WHERE cs.contract_id = c.id AND cs.signer_status <> 'REVOKED'
+               AND cs.signer_identity_id IN (${ids.map((_, i) => `?${i + 3}`).join(",")}))`
+        )
+        .get(id, session.tenantId, ...ids) as { status: string } | null;
+      if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+      if (contract.status !== "SIGNED") throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "Contract is not completed yet");
+      const file = content(id);
+      if (!file) throw new HttpError(404, "FILE_NOT_FOUND", "File not available");
+      appendAuditEvent(services.db, {
+        tenantId: session.tenantId,
+        actorId: session.signerIdentityId,
+        actorRole: "signer",
+        authMethod: "passkey",
+        eventType: "SIGNER_PORTAL_DOWNLOAD",
+        objectType: "contract",
+        objectId: id,
+        metadata: { kind },
+      });
+      return new Response(file.bytes.slice().buffer, {
+        status: 200,
+        headers: { "Content-Type": file.type, "Content-Disposition": file.disposition },
+      });
+    };
+
+  r.get(
+    "/contracts/:id/final.pdf",
+    download("pdf", (id) => {
+      const f = latestFinalPdf(services, id);
+      return f && { bytes: f.bytes, type: "application/pdf", disposition: formatContentDisposition("attachment", f.filename) };
+    })
+  );
+  r.get(
+    "/contracts/:id/evidence.zip",
+    download("zip", (id) => {
+      const f = sealedEvidenceZip(services, id);
+      return f && { bytes: f.bytes, type: "application/zip", disposition: `attachment; filename="${f.filename}"` };
+    })
+  );
+  r.get(
+    "/contracts/:id/evidence.zip.ots",
+    download("ots", (id) => {
+      const p = bitcoinProofOf(services.db, id);
+      return p && { bytes: p, type: "application/octet-stream", disposition: `attachment; filename="evidence-contract-${id}.zip.ots"` };
+    })
+  );
 
   return r;
 }

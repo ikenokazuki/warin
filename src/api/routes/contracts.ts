@@ -18,6 +18,7 @@ import {
   type ContractSearchQuery,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
+import { bitcoinProofOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
 import { buildCompletionNoticeMessage, buildInviteMessage } from "../../contracts/messages.ts";
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
@@ -28,7 +29,7 @@ import { issueCompletionCertificate } from "../../evidence/completion-certificat
 import { sanitizeSvg } from "../../pdf/stamps.ts";
 import { formatContentDisposition, HttpError, requireSession } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
-import { getBitcoinAnchorRow, getBitcoinAnchorSummary } from "../../evidence/bitcoin/anchor-store.ts";
+import { getBitcoinAnchorSummary } from "../../evidence/bitcoin/anchor-store.ts";
 
 function toWorkflowDeps(services: ApiServices): WorkflowDeps {
   return {
@@ -318,13 +319,9 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     if (!docRow) throw new HttpError(404, "DOCUMENT_NOT_FOUND", "Document version not found");
 
     let pdfBytes: Uint8Array;
-    if (docRow.final_pdf_sha256 && docRow.final_storage_key && docRow.final_wrapped_dek_json) {
-      pdfBytes = services.blobStore.getBlob(
-        docRow.final_storage_key,
-        docRow.final_wrapped_dek_json,
-        { tenantId: session.tenantId, objectId: id, version, contentType: "application/pdf" },
-        docRow.final_pdf_sha256
-      );
+    const finalPdf = latestFinalPdf(services, id, version);
+    if (finalPdf) {
+      pdfBytes = finalPdf.bytes;
     } else if (docRow.is_frozen && docRow.frozen_storage_key && docRow.frozen_wrapped_dek_json) {
       pdfBytes = services.blobStore.getBlob(
         docRow.frozen_storage_key,
@@ -849,34 +846,17 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const session = requireSession(c);
     const id = c.req.param("id");
     const contract = services.db
-      .query("SELECT tenant_id, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { tenant_id: string; current_version: number } | null;
+      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId);
     if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
 
-    const pkg = services.db
-      .query("SELECT * FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2")
-      .get(id, contract.current_version) as {
-      id: string;
-      package_storage_key: string;
-      package_wrapped_dek_json: string;
-    } | null;
-    if (!pkg) throw new HttpError(404, "EVIDENCE_NOT_FOUND", "Evidence package not sealed yet");
-
-    const zipBytes = services.blobStore.getBlob(
-      pkg.package_storage_key,
-      pkg.package_wrapped_dek_json,
-      {
-        tenantId: session.tenantId,
-        objectId: pkg.id,
-        version: contract.current_version,
-        contentType: "application/zip",
-      }
-    );
-    return new Response(zipBytes.slice().buffer, {
+    const zip = sealedEvidenceZip(services, id);
+    if (!zip) throw new HttpError(404, "EVIDENCE_NOT_FOUND", "Evidence package not sealed yet");
+    return new Response(zip.bytes.slice().buffer, {
       status: 200,
       headers: {
         "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="evidence-contract-${id}.zip"`,
+        "Content-Disposition": `attachment; filename="${zip.filename}"`,
       },
     });
   });
@@ -885,12 +865,12 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const session = requireSession(c);
     const id = c.req.param("id");
     const contract = services.db
-      .query("SELECT current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { current_version: number } | null;
+      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId);
     if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
-    const proof = getBitcoinAnchorRow(services.db, id, contract.current_version)?.proof_ots;
+    const proof = bitcoinProofOf(services.db, id);
     if (!proof) throw new HttpError(404, "BITCOIN_PROOF_NOT_FOUND", "No Bitcoin proof for this evidence package");
-    return new Response(new Uint8Array(proof).slice().buffer, {
+    return new Response(proof.slice().buffer, {
       status: 200,
       headers: {
         "Content-Type": "application/octet-stream",
