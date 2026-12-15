@@ -388,13 +388,14 @@ describe("Evidence v3: a hostile PDF stays cheap to check", () => {
 });
 
 describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
+  // Unchecked, not proven bad: indeterminate, as for PDF_TOO_MANY_TIMESTAMPS.
   const refused = (report: { overallStatus: string; checks: { packageStructure: { status: string; detail: string } } }) => {
-    expect(report.overallStatus).toBe("invalid");
-    expect(report.checks.packageStructure.status).toBe("invalid");
+    expect(report.overallStatus).toBe("indeterminate");
+    expect(report.checks.packageStructure.status).toBe("indeterminate");
     expect(report.checks.packageStructure.detail).toStartWith("ARCHIVE_TOO_LARGE");
   };
 
-  test("entries that inflate past the cap together, and too many entries, are refused at once by the API and the verifier", async () => {
+  test("entries that inflate past the cap together, and too many entries, are left unchecked at once by the API and the verifier", async () => {
     // Two real deflate bombs, each under the cap alone: about 130 KiB on disk.
     const zeros = new Uint8Array(Math.floor(MAX_EVIDENCE_UNCOMPRESSED_BYTES / 2) + 1);
     const bomb = zipSync({ "document.pdf": zeros, "document-frozen.pdf": zeros }, { level: 1 });
