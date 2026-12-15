@@ -36,7 +36,7 @@
   - 管理者が同意して有効にしたときだけ、締結の完了時に証拠パッケージ（ZIP）の SHA-256 を OpenTimestamps の公開の calendar（3 か所）に送り、Bitcoin のブロックチェーンに記録します。送るのはハッシュだけで、契約の情報は送りません。サーバーはウォレットも鍵も持ちません。
   - 完成した証明（標準の `.ots`）は ZIP の横に保管し、詳細画面からダウンロードできます。記録されたブロックは 2 つの explorer（mempool.space・Blockstream）から取り寄せたヘッダで照合し、確認のリンクを表示します。OpenTimestamps の公式の道具（`ots verify`）や自分の Bitcoin のノードでも、Warin なしで確かめられます。
   - 詳しい説明（ブロックチェーンと OpenTimestamps の仕組み・確かめ方）: [docs/BITCOIN_TIMESTAMP.md](docs/BITCOIN_TIMESTAMP.md)
-- **合意締結証明書・Evidence Package**: 全当事者完了後に、同梱日本語フォント（`BIZUDGothic-Regular.ttf` 全グリフ埋込）を用いた人向け PDF と機械可読 JCS JSON の「合意締結証明書」、および ZIP 形式の Evidence Package（`jp-contract-evidence-v3`）を生成。運営者の署名による封印はなく、完全性の起点は完了通知の ZIP の SHA-256 と署名者の鍵の指紋です。
+- **合意締結証明書・Evidence Package**: 全当事者完了後に、同梱日本語フォント（`BIZUDGothic-Regular.ttf` 全グリフ埋込）を用いた人向け PDF と機械可読 JCS JSON の「合意締結証明書」、および ZIP 形式の Evidence Package（`jp-contract-evidence-v4`）。監査記録はその契約の分だけを全文で入れ、同じ組織の他の契約の記録は番号とハッシュだけに伏せますを生成。運営者の署名による封印はなく、完全性の起点は完了通知の ZIP の SHA-256 と署名者の鍵の指紋です。
 - **電子帳簿保存法考慮**: 取引日・取引金額・取引先の範囲/複合検索（AND/OR）、原本上書き・物理削除の禁止、訂正契約関連付け、CSV・ZIP 一括エクスポート。
 
 ---

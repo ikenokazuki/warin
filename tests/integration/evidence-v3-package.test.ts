@@ -82,9 +82,30 @@ describe("Evidence package v3", () => {
       const own = contractAuditEventIds(env.db, a.tenantId, a.contractId);
       const lines = raw.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
       expect(lines.some((l) => l["redacted"] === true)).toBe(true);
+      const secrets = ["別件の契約", "別件商事", "別件 太郎", "other@example.jp"];
       for (const l of lines) {
-        if (l["redacted"] === true) expect(Object.keys(l).sort()).toEqual(["event_hash", "previous_hash", "redacted", "sequence"]);
-        else expect(own.has(String(l["id"]))).toBe(true);
+        if (l["redacted"] === true) {
+          expect(Object.keys(l).sort()).toEqual(["event_hash", "previous_hash", "redacted", "sequence"]);
+        } else {
+          expect(own.has(String(l["id"]))).toBe(true);
+          // metadata lives inside the CBOR, which the raw text search cannot see
+          const decoded = JSON.stringify(decodeStrictCbor<unknown>(new Uint8Array(Buffer.from(String(l["event_cbor_b64"]), "base64"))));
+          for (const sec of [...secrets, b.contractId]) expect(decoded.includes(sec)).toBe(false);
+        }
+      }
+      // B's records found independently of the scope SQL: all must be redacted in A's ZIP
+      const bSignerIds = b.signers.map((x) => x.contractSignerId);
+      const bInviteIds = (env.db
+        .query(`SELECT id FROM signature_invites WHERE contract_signer_id IN (${bSignerIds.map(() => "?").join(",")})`)
+        .all(...bSignerIds) as Array<{ id: string }>).map((r) => r.id);
+      const bObjectIds = [b.contractId, ...bSignerIds, ...bInviteIds];
+      const bSeqs = (env.db
+        .query(`SELECT sequence FROM audit_events WHERE object_id IN (${bObjectIds.map(() => "?").join(",")})`)
+        .all(...bObjectIds) as Array<{ sequence: number }>).map((r) => r.sequence);
+      expect(bSeqs.length).toBeGreaterThan(0);
+      for (const seq of bSeqs) {
+        const l = lines.find((x) => x["sequence"] === seq)!;
+        expect(Object.keys(l).sort()).toEqual(["event_hash", "previous_hash", "redacted", "sequence"]);
       }
 
       const report = await verifyEvidencePackageOffline({ zipBytes }, {});
