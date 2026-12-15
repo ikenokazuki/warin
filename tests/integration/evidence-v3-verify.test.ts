@@ -608,6 +608,50 @@ describe("Evidence v4: the TSA files and the disclosed records are the package's
     }
   });
 
+  test("a manifest hash that is not a string, and a tsa/meta.json not in the shape Warin writes, are invalid on the API and in the CLI", async () => {
+    const env = await createTestEnv("v4-malformed-shapes");
+    const dir = mkdtempSync(join(tmpdir(), "v4-malformed-shapes-"));
+    try {
+      const { files } = await sealedTwoPartyZip(env);
+      const m = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
+      const { sha256: _, ...finalPdfWithoutHash } = m.final_pdf;
+      const meta = {
+        commitmentSaltB64: "",
+        messageImprint: "",
+        nonce: null,
+        coreInput: { contractId: m.contract_id, documentVersion: 1, finalPdfSha256: "", frozenPdfSha256: "", signerIntentSha256: [], auditChainRoot: "" },
+      };
+      // A token is there, so tsa/meta.json is read.
+      const withMeta = (text: string) => zipSync({ ...files, "tsa/response.tsr": new Uint8Array([0x30, 0]), "tsa/meta.json": Buffer.from(text) });
+      const cases: Record<string, { zip: Uint8Array; check: "documentHash" | "tsaTimestamp"; code?: string }> = {
+        "final_pdf without its sha256": { zip: zipSync({ ...files, "evidence.cbor": encodeCanonicalCbor({ ...m, final_pdf: finalPdfWithoutHash }) }), check: "documentHash" },
+        "tsa/meta.json that is not JSON": { zip: withMeta("{"), check: "tsaTimestamp", code: "TSA_META_MALFORMED" },
+        "tsa/meta.json that is null": { zip: withMeta("null"), check: "tsaTimestamp", code: "TSA_META_MALFORMED" },
+        "tsa/meta.json without coreInput": { zip: withMeta(JSON.stringify({ ...meta, coreInput: undefined })), check: "tsaTimestamp", code: "TSA_META_MALFORMED" },
+        "tsa/meta.json whose coreInput is not an object": { zip: withMeta(JSON.stringify({ ...meta, coreInput: "x" })), check: "tsaTimestamp", code: "TSA_META_MALFORMED" },
+        "tsa/meta.json whose coreInput has no fields": { zip: withMeta(JSON.stringify({ ...meta, coreInput: {} })), check: "tsaTimestamp", code: "TSA_META_MALFORMED" },
+        "tsa/meta.json whose salt is not a string": { zip: withMeta(JSON.stringify({ ...meta, commitmentSaltB64: 5 })), check: "tsaTimestamp", code: "TSA_META_MALFORMED" },
+        "tsa/meta.json whose imprint is not a string": { zip: withMeta(JSON.stringify({ ...meta, messageImprint: null })), check: "tsaTimestamp", code: "TSA_META_MALFORMED" },
+      };
+      const seen = [];
+      for (const [name, c] of Object.entries(cases)) {
+        const report = await verifyEvidencePackageOffline({ zipBytes: c.zip }, {}).catch((err: unknown) => null);
+        const item = report?.checks[c.check];
+        const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: c.zip }) });
+        seen.push({ name, overall: report?.overallStatus ?? "threw", item: item?.status, code: c.code ? item?.detail.startsWith(c.code) : true, http: res.status });
+      }
+      expect(seen).toEqual(Object.keys(cases).map((name) => ({ name, overall: "invalid", item: "invalid", code: true, http: 200 })));
+      const cli = ["final_pdf without its sha256", "tsa/meta.json that is not JSON"].map((name) => {
+        writeFileSync(join(dir, "evidence.zip"), cases[name]!.zip);
+        return { name, exit: spawnSync("bun", ["run", "cli/verify.ts", "--package", join(dir, "evidence.zip")], { cwd: process.cwd(), encoding: "utf8" }).status };
+      });
+      expect(cli).toEqual(cli.map(({ name }) => ({ name, exit: 1 })));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      env.close();
+    }
+  });
+
   test("an error that does not come from the package fails the verifier instead of making the package invalid", async () => {
     const tsa = await createTestTsa();
     const env = await createTestEnv("v4-not-the-package", { tsa: { provider: tsa.provider, trustedRootPems: [tsa.rootPem] } });

@@ -25,9 +25,9 @@ export function randomHex(numBytes = 32): string {
   return crypto.randomBytes(numBytes).toString("hex");
 }
 
-/** Constant-time equality comparison for equal-length hex digests. */
+/** Constant-time equality comparison for equal-length hex digests. False when either is not a string (a crafted package's value). */
 export function timingSafeEqualHex(aHex: string, bHex: string): boolean {
-  if (aHex.length !== bHex.length || aHex.length % 2 !== 0) return false;
+  if (typeof aHex !== "string" || typeof bHex !== "string" || aHex.length !== bHex.length || aHex.length % 2 !== 0) return false;
   const a = Buffer.from(aHex, "hex");
   const b = Buffer.from(bHex, "hex");
   if (a.length !== b.length) return false;

@@ -325,13 +325,10 @@ export async function verifyEvidencePackageOffline(
   let tsaTimestamp: EvidenceVerificationReport["checks"]["tsaTimestamp"];
   /** Certificate expiry of the ZIP's own token, only when this verifier verified it. */
   let innerTokenNotAfter: string | undefined;
-  if (files["tsa/response.tsr"] && files["tsa/meta.json"]) {
-    const meta = JSON.parse(Buffer.from(files["tsa/meta.json"]).toString("utf8")) as {
-      commitmentSaltB64: string;
-      messageImprint: string;
-      nonce: string | null;
-      coreInput: CoreCommitmentInput;
-    };
+  const meta = files["tsa/response.tsr"] && files["tsa/meta.json"] ? tsaMetaOf(files["tsa/meta.json"]) : undefined;
+  if (meta === null) {
+    tsaTimestamp = { status: "invalid", detail: "TSA_META_MALFORMED: tsa/meta.json is not in the shape Warin writes" };
+  } else if (meta) {
     const commitment = buildSaltedCoreCommitment(
       meta.coreInput,
       new Uint8Array(Buffer.from(meta.commitmentSaltB64, "base64"))
@@ -536,6 +533,34 @@ function parseAuditLine(line: string): StoredAuditEvent | RedactedAuditRange | n
   if ("redacted_range" in obj) return obj as unknown as RedactedAuditRange;
   if (![obj["event_cbor_b64"], obj["previous_hash"], obj["event_hash"]].every((v) => typeof v === "string")) return null;
   return { ...(obj as unknown as StoredAuditEvent), event_cbor: new Uint8Array(Buffer.from(obj["event_cbor_b64"] as string, "base64")) };
+}
+
+interface TsaMeta {
+  commitmentSaltB64: string;
+  messageImprint: string;
+  nonce: string | null;
+  coreInput: CoreCommitmentInput;
+}
+
+/** tsa/meta.json; null when it is not a JSON object with the fields the TSA check reads, of the types Warin writes. */
+function tsaMetaOf(bytes: Uint8Array): TsaMeta | null {
+  let meta: unknown;
+  try {
+    meta = JSON.parse(Buffer.from(bytes).toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(meta) || !isPlainObject(meta["coreInput"])) return null;
+  const c = meta["coreInput"];
+  const strings = [meta["commitmentSaltB64"], meta["messageImprint"], c["contractId"], c["finalPdfSha256"], c["frozenPdfSha256"], c["auditChainRoot"]];
+  const intents = c["signerIntentSha256"];
+  const ok =
+    strings.every((v) => typeof v === "string") &&
+    (meta["nonce"] === null || typeof meta["nonce"] === "string") &&
+    Number.isSafeInteger(c["documentVersion"]) &&
+    Array.isArray(intents) &&
+    intents.every((v) => typeof v === "string");
+  return ok ? (meta as unknown as TsaMeta) : null;
 }
 
 type ClaimFields = Partial<Record<"service_id" | "service_name" | "list_date", unknown>>;
