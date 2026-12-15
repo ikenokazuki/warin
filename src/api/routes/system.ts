@@ -21,6 +21,7 @@ import {
   certificateFromDer,
   certificateFromPem,
   dnString,
+  singleCertificatePem,
   timeStampTokenFromResponse,
   verifyTimeStampToken,
   verifyTimestampResponseOffline,
@@ -305,6 +306,15 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     if (body.kind === "custom" && !body.trustedRootPem) {
       throw new HttpError(400, "TSA_ROOT_REQUIRED", "独自の TSA にはルート証明書（PEM）が必要です");
     }
+    // Only the certificate, made afresh, is stored: tsa_custom_roots keeps every value for good.
+    const trustedRootPem = body.kind === "custom" ? singleCertificatePem(body.trustedRootPem!) : null;
+    if (body.kind === "custom" && !trustedRootPem) {
+      throw new HttpError(
+        400,
+        "TSA_ROOT_NOT_CERTIFICATE",
+        "ルート証明書は CERTIFICATE の PEM を 1 つだけ入れてください（秘密鍵などほかの PEM は入れないでください）"
+      );
+    }
     if (body.authMethod !== "none" && new URL(body.endpoint).protocol !== "https:") {
       throw new HttpError(
         400,
@@ -341,7 +351,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
         displayName,
         body.endpoint,
         body.authMethod,
-        body.kind === "custom" ? body.trustedRootPem! : null,
+        trustedRootPem,
         body.enabled ? 1 : 0,
         body.consented ? nowIso : null,
         body.consented ? TSA_CONSENT_VERSION : null,

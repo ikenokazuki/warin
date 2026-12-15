@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
@@ -254,6 +254,36 @@ describe("TSA settings API", () => {
       // Saving the same root again keeps one copy of it.
       expect((await put(env, session, custom({ trustedRootPem: replaced.rootPem, authMethod: "none" }))).status).toBe(200);
       expect(env.db.query("SELECT pem FROM tsa_custom_roots ORDER BY id").all()).toEqual([{ pem: tsa.rootPem }, { pem: replaced.rootPem }]);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("stores only the certificate of a custom root", async () => {
+    const env = await createTestEnv("tsa-settings-root-only");
+    try {
+      const session = await initHttpSession(env.app);
+      const { rootPem } = await createTestTsa();
+      const keyPem = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+      const stored = () => ({
+        settings: (env.db.query("SELECT trusted_root_pem AS pem FROM tsa_settings WHERE id = 1").get() as { pem: string | null }).pem,
+        roots: (env.db.query("SELECT pem FROM tsa_custom_roots ORDER BY id").all() as Array<{ pem: string }>).map((r) => r.pem),
+      });
+      const before = stored();
+
+      // A private key after the certificate (or before it), or a second certificate: refused, and stored nowhere
+      for (const pem of [rootPem + keyPem, keyPem + rootPem, rootPem + rootPem]) {
+        const res = await put(env, session, custom({ trustedRootPem: pem }));
+        expect({ status: res.status, error: await errorOf(res) }).toEqual({ status: 400, error: "TSA_ROOT_NOT_CERTIFICATE" });
+      }
+      expect(stored()).toEqual(before);
+      expect(JSON.stringify([env.db.query("SELECT * FROM tsa_settings").all(), env.db.query("SELECT * FROM tsa_custom_roots").all()])).not.toContain("PRIVATE KEY");
+
+      // The certificate alone, with a line before it and CRLF line ends as tools write it: one CERTIFICATE block, made afresh
+      const res = await put(env, session, custom({ trustedRootPem: `subject=CN=Test TSA Root\r\n${rootPem.replaceAll("\n", "\r\n")}` }));
+      expect(res.status).toBe(200);
+      expect(stored()).toEqual({ settings: rootPem, roots: [...before.roots, rootPem] });
+      expect(rootPem).toMatch(/^-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+\/=]{1,64}\n)+-----END CERTIFICATE-----\n$/);
     } finally {
       env.close();
     }

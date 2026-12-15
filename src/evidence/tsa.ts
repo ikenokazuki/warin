@@ -30,12 +30,10 @@ export function bundledTsaRootPems(): string[] {
     .map((f) => readFileSync(join(TRUST_ANCHORS_DIR, f), "utf8"));
 }
 
+/** The DER of the first CERTIFICATE block; other PEM blocks and text around it are not read. */
 function pemToDer(pem: string): Uint8Array {
-  const b64 = pem
-    .replace(/-----BEGIN [^-]+-----/g, "")
-    .replace(/-----END [^-]+-----/g, "")
-    .replace(/\s+/g, "");
-  return new Uint8Array(Buffer.from(b64, "base64"));
+  const b64 = /-----BEGIN CERTIFICATE-----([\s\S]*?)-----END CERTIFICATE-----/.exec(pem)?.[1] ?? "";
+  return new Uint8Array(Buffer.from(b64.replace(/\s+/g, ""), "base64"));
 }
 
 export function certificateFromDer(der: Uint8Array): pkijs.Certificate {
@@ -46,6 +44,17 @@ export function certificateFromDer(der: Uint8Array): pkijs.Certificate {
 export function certificateFromPem(pem: string): pkijs.Certificate {
   if (!pem.includes("-----BEGIN CERTIFICATE-----")) throw new Error("NOT_A_CERTIFICATE_PEM");
   return certificateFromDer(pemToDer(pem));
+}
+
+/**
+ * The certificate of a PEM text, written afresh from its DER as one CERTIFICATE block; null when the text holds any
+ * other PEM block (a private key, say) or more than one. Throws if the block is not a certificate.
+ */
+export function singleCertificatePem(pem: string): string | null {
+  const labels = [...pem.matchAll(/-----BEGIN ([^-]*)-----/g)].map((m) => m[1]);
+  if (labels.length !== 1 || labels[0] !== "CERTIFICATE") return null;
+  const lines = Buffer.from(certificateFromPem(pem).toSchema().toBER(false)).toString("base64").match(/.{1,64}/g) ?? [];
+  return `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`;
 }
 
 const DN_NAMES: Record<string, string> = {
