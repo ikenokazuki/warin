@@ -227,6 +227,8 @@ export async function verifyTimeStampToken(opts: {
   expectedNonceHex: string | null;
   trustedRootPems: readonly string[];
 }): Promise<TimestampTokenVerifyResult> {
+  // Outside the try: a root that does not parse is the caller's input, not the token's, so it throws instead of making the token invalid.
+  const rootCerts = opts.trustedRootPems.map(certificateFromPem);
   try {
     const asn1 = asn1js.fromBER(opts.tokenDer.slice().buffer);
     if (asn1.offset === -1) {
@@ -328,7 +330,6 @@ export async function verifyTimeStampToken(opts: {
     if (opts.trustedRootPems.length === 0) {
       return { status: "indeterminate", reason: "NO_TRUSTED_TSA_ROOT" };
     }
-    const rootCerts = opts.trustedRootPems.map(certificateFromPem);
     const isSigner = (c: pkijs.Certificate) => Buffer.from(c.tbsView).equals(Buffer.from(signerCert.tbsView));
     // pkijs validates the last certificate given, so the signer goes last. Other certificates named like a trusted
     // root (cross-signed copies) are left out: pkijs abandons the whole search when one branch has no issuer, and

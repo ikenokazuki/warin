@@ -7,6 +7,7 @@ import { DEFAULT_BITCOIN_EXPLORERS, type BitcoinExplorer } from "../src/evidence
 import { fetchHeaderAnswers } from "../src/evidence/bitcoin/network.ts";
 import {
   SHA256_HEX,
+  trustedTsaRootPemsOf,
   verifyEvidencePackageOffline,
   type BitcoinVerifyInput,
   type LongTermVerifyInput,
@@ -116,6 +117,12 @@ async function main(): Promise<void> {
   ].filter((fp) => !SHA256_HEX.test(fp));
   if (malformed.length > 0) {
     console.error(`Fingerprints and the package SHA-256 must be 64 hex characters: ${malformed.join(", ")}`);
+    process.exit(2);
+  }
+  try {
+    trustedTsaRootPemsOf(trustBundle);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(2);
   }
 

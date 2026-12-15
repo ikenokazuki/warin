@@ -652,6 +652,36 @@ describe("Evidence v4: the TSA files and the disclosed records are the package's
     }
   });
 
+  test("a trusted TSA root that is not a PEM certificate stops the verifier, and the CLI names the entry", async () => {
+    const tsa = await createTestTsa();
+    const env = await createTestEnv("v4-bad-root", { tsa: { provider: tsa.provider, trustedRootPems: [tsa.rootPem] } });
+    const dir = mkdtempSync(join(tmpdir(), "v4-bad-root-"));
+    try {
+      env.db.query("UPDATE tsa_settings SET enabled = 1, admin_consented_at = ?1 WHERE id = 1").run(new Date().toISOString());
+      const { zipBytes } = loadEvidenceZip(env, await signAllParties(env, await createFrozenContract(env, { parties: [sato] })));
+      const packageSha256 = sha256Hex(zipBytes);
+      expect((await verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPems: [tsa.rootPem], packageSha256 })).overallStatus).toBe("valid");
+      // The old root pasted into trust.json with its newlines written as the two characters \ and n: the person's input, not the package's.
+      const bundle = { trustedTsaRootPems: [tsa.rootPem, tsa.rootPem.replace(/\n/g, "\\n")], packageSha256 };
+      const outcome = await verifyEvidencePackageOffline({ zipBytes }, bundle).then(
+        (r) => r.overallStatus,
+        () => "threw"
+      );
+      expect(outcome).toBe("threw");
+
+      writeFileSync(join(dir, "evidence.zip"), zipBytes);
+      writeFileSync(join(dir, "trust.json"), JSON.stringify(bundle));
+      const run = spawnSync("bun", ["run", "cli/verify.ts", "--package", join(dir, "evidence.zip"), "--trust-bundle", join(dir, "trust.json")], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      expect({ exit: run.status, entry: run.stderr.includes("trustedTsaRootPems[1]") }).toEqual({ exit: 2, entry: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      env.close();
+    }
+  });
+
   test("an error that does not come from the package fails the verifier instead of making the package invalid", async () => {
     const tsa = await createTestTsa();
     const env = await createTestEnv("v4-not-the-package", { tsa: { provider: tsa.provider, trustedRootPems: [tsa.rootPem] } });

@@ -155,7 +155,7 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 
 `--ers` を付けると、取り直しの記録の最初のタイムスタンプがその ZIP の SHA-256 を包むこと、各タイムスタンプのチェーン、時刻の並び（前の時刻証明の証明書が切れる前に次が取られているか）を確かめます（`checks.evidenceRecord`）。`--pdf` を付けると、渡した PDF が ZIP の中の完成 PDF の後ろに文書タイムスタンプと検証の情報だけを足したものかを、足した部分を作り直して確かめます（`checks.pdfPrefix`）。どちらも `invalid` のときだけ全体を `invalid` にします。PDF の中の文書タイムスタンプの署名そのものは、この検証プログラムでは確かめません（pyHanko などの PDF の検証の道具で確かめます）。
 
-TSA のトークン（ZIP の中と `.ers`）を確かめる起点は、同梱の証明書（DigiCert のルートと、総務省の一覧の全サービスの TSA の証明書を出す CA）と、`--trust-bundle` の JSON の `trustedTsaRootPem`（PEM の文字列 1 つ。改行は `\n` で書く）と `trustedTsaRootPems`（PEM の文字列の配列。運営者が証明書を入れ替えていて、前のものと今のものを両方受け取ったときなど）だけです。中間証明書を URL から取りに行くことはしません。
+TSA のトークン（ZIP の中と `.ers`）を確かめる起点は、同梱の証明書（DigiCert のルートと、総務省の一覧の全サービスの TSA の証明書を出す CA）と、`--trust-bundle` の JSON の `trustedTsaRootPem`（PEM の文字列 1 つ。改行は `\n` で書く）と `trustedTsaRootPems`（PEM の文字列の配列。運営者が証明書を入れ替えていて、前のものと今のものを両方受け取ったときなど）だけです。PEM の証明書として読めない項目があると、検証プログラムは判定せずに、その項目（`trustedTsaRootPems[1]` など）を示して終了コード 2 で止まります。中間証明書を URL から取りに行くことはしません。
 
 ```json
 { "trustedTsaRootPem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n" }

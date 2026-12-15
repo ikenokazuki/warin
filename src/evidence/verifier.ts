@@ -21,6 +21,7 @@ import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConse
 import {
   buildSaltedCoreCommitment,
   bundledTsaRootPems,
+  certificateFromPem,
   verifyTimestampResponseOffline,
   type CoreCommitmentInput,
   type TimestampTokenVerifyResult,
@@ -169,6 +170,25 @@ export interface VerifyOptions {
 const NOT_PROVIDED = "not provided";
 
 /**
+ * The bundled TSA roots and the person's own. Each of theirs is parsed here, before any check: one that is not a PEM
+ * certificate is their input, not the package's, so it throws (naming the entry) instead of becoming the package's verdict.
+ */
+export function trustedTsaRootPemsOf(trustBundle: VerifierTrustBundle): string[] {
+  const given: Array<[string, string]> = [
+    ...(trustBundle.trustedTsaRootPems ?? []).map((pem, i): [string, string] => [`trustedTsaRootPems[${i}]`, pem]),
+    ...(trustBundle.trustedTsaRootPem ? [["trustedTsaRootPem", trustBundle.trustedTsaRootPem] as [string, string]] : []),
+  ];
+  for (const [name, pem] of given) {
+    try {
+      certificateFromPem(pem);
+    } catch (err) {
+      throw new Error(`TRUSTED_TSA_ROOT_UNREADABLE: ${name} is not a PEM certificate (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  return [...bundledTsaRootPems(), ...given.map(([, pem]) => pem)];
+}
+
+/**
  * Fully independent, DB-free and network-free verifier for exported Evidence Packages.
  */
 export async function verifyEvidencePackageOffline(
@@ -180,6 +200,7 @@ export async function verifyEvidencePackageOffline(
 ): Promise<EvidenceVerificationReport> {
   const verifiedAt = new Date().toISOString();
   const unverifiedItems: string[] = [];
+  const trustedTsaRootPems = trustedTsaRootPemsOf(trustBundle);
 
   let files: Record<string, Uint8Array>;
   try {
@@ -317,11 +338,6 @@ export async function verifyEvidencePackageOffline(
   };
 
   // 7. RFC 3161 TSA verification (optional / non-blocking)
-  const trustedTsaRootPems = [
-    ...bundledTsaRootPems(),
-    ...(trustBundle.trustedTsaRootPems ?? []),
-    ...(trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : []),
-  ];
   let tsaTimestamp: EvidenceVerificationReport["checks"]["tsaTimestamp"];
   /** Certificate expiry of the ZIP's own token, only when this verifier verified it. */
   let innerTokenNotAfter: string | undefined;
