@@ -182,6 +182,20 @@ describe("document timestamp at completion", () => {
       expect(bad.checks.finalPdfRendering.status).toBe("invalid");
       expect(bad.checks.finalPdfRendering.detail).toStartWith("FROZEN_PDF_MISMATCH");
       expect(bad.overallStatus).toBe("invalid");
+
+      // A size that is no byte count of document.pdf (CBOR decodes one of 2^53 or more as a BigInt) is invalid, not a crash.
+      for (const size of [2n ** 60n, 0, -1, 1.5, doc.length + 1]) {
+        const mf = decodeStrictCbor<{ frozen_pdf: { size_bytes: number | bigint } }>(files["evidence.cbor"]!);
+        mf.frozen_pdf.size_bytes = size;
+        const zip = zipSync({ ...files, "evidence.cbor": encodeCanonicalCbor(mf) });
+        const sized = await verifyEvidencePackageOffline({ zipBytes: zip }, { trustedTsaRootPem: tsa.rootPem, trustedSignerKeyFingerprints: [fingerprint] });
+        expect({ size: String(size), hash: sized.checks.documentHash.status, render: sized.checks.finalPdfRendering.detail.split(":")[0] }).toEqual({
+          size: String(size),
+          hash: "invalid",
+          render: "FROZEN_PDF_MISMATCH",
+        });
+        expect(sized.overallStatus).toBe("invalid");
+      }
     } finally {
       env.close();
     }
