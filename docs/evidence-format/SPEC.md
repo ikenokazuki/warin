@@ -6,8 +6,7 @@ Every signature in a v4 package is made by a signer's own device: a passkey (Web
 
 ```text
 evidence-contract-<id>.zip
-├── document.pdf                         # Final PDF: document-frozen.pdf + one incremental update drawing every consented stamp (+ a document timestamp and a DSS when a TSA was enabled)
-├── document-frozen.pdf                  # Frozen PDF every signer's intent points at
+├── document.pdf                         # Final PDF: the frozen PDF + one incremental update drawing every consented stamp (+ a document timestamp and a DSS when a TSA was enabled)
 ├── completion-certificate.pdf           # Human-readable Agreement Completion Certificate
 ├── completion-certificate.json          # RFC 8785 JCS canonical JSON certificate
 ├── evidence.cbor                        # RFC 8949 Core Deterministic CBOR Evidence Manifest (not signed)
@@ -30,6 +29,8 @@ evidence-contract-<id>.zip
 └── verification-report.json             # Snapshot at sealing time
 ```
 
+The frozen PDF, the one every signer's intent points at, is not stored on its own: every later step is an incremental update that leaves the bytes before it untouched, so it is the first `frozen_pdf.size_bytes` bytes of `document.pdf`.
+
 ## 2. Signer Keys
 
 - **PRF input (salt)**: the constant `SHA-256("warin/pq-consent-key/v1")` (32 bytes), added by the browser; the server never sees it in its options and never receives the PRF output.
@@ -51,7 +52,7 @@ evidence-contract-<id>.zip
   "envelopeId": "<contract id>",
   "contractTitle": "<title>",
   "documentVersion": 1,
-  "documentSha256": "<SHA-256 of document-frozen.pdf>",
+  "documentSha256": "<SHA-256 of the frozen PDF>",
   "stampsConfigSha256": "<SHA-256 of stamps-config.json>",
   "issuer": { "organizationName": "...", "userDisplayName": "...", "email": "...", "chat": { "service": "...", "id": "..." } },
   "signer": { "signerId": "...", "sequence": 2, "displayName": "...", "organizationName": "...", "email": "...", "chat": null, "keyFingerprint": "<signer key fingerprint>" },
@@ -72,7 +73,7 @@ evidence-contract-<id>.zip
   - `doc_timestamp_status`: `attached` (the PDF carries one document timestamp), `failed` (a TSA was enabled but no token that verifies came back; the PDF has none) or `not_requested` (no TSA was enabled).
   - `doc_timestamp_failure_code`: the failure code when `failed` (the TSA's error or the verify reason), else `null`.
   - `doc_timestamp`: `{ gen_time, accredited, revocation_status }` when `attached`, else `null`. `accredited` is `{ service_id, service_name, list_date }` when the token's signer certificate was on the accredited list at sealing time, else `null`. `revocation_status` is `included` (revocation data, an OCSP response or a readable CRL, was put into the DSS) or `missing` (only the certificates were); it records what was included, not a judgement that the certificates are good.
-- `frozen_pdf`: `{ size_bytes, sha256 }` of `document-frozen.pdf`.
+- `frozen_pdf`: `{ size_bytes, sha256 }` of the frozen PDF, which is the first `size_bytes` bytes of `document.pdf`.
 - `audit_chain`: `{ root_hash, event_count, disclosed_event_count }` (root and count cover the full chain; records not belonging to this contract are exported as range lines).
 - `tsa`: `{ attached, provider_id, status, gen_time, token_sha256, kind, display_name, cert_not_after, accredited, commitment_version, commitment_salt_b64, message_imprint }`. `kind` is the administrator's setting (`accredited`, `custom` or `digicert`) and `display_name` its name; `cert_not_after` is the TSA certificate's expiry; `accredited` is the sealing-time judgement, as in `doc_timestamp`. `kind` `accredited` with `accredited` `null` means the configured service's certificate was not on the list.
 - `signers[].consent` (one per signer):
@@ -103,13 +104,13 @@ For every signer listed in the manifest, the verifier checks the files under `si
 3. The first 32 bytes of `authenticatorData` equal `SHA-256(rp_id)`, and the User Present and User Verified flags are set.
 4. The passkey signature over `authenticatorData || SHA-256(clientDataJSON)` verifies with the COSE public key (ES256, RS256 or EdDSA).
 5. The ML-DSA-65 signature over `SHA-256(intent.json)` verifies with the ML-DSA-65 public key under context `warin-signer-consent-v1`. A consent without it is `invalid`.
-6. `intent.json` is byte-for-byte the RFC 8785 JCS form of its own content. It has `protocol` `contract-sign-intent-v3`, `envelopeId` equal to the manifest `contract_id`, `documentVersion` equal to the manifest `document_version`, `rpId` equal to the manifest `rp_id`, `documentSha256` equal to `SHA-256(document-frozen.pdf)`, `stampsConfigSha256` equal to `SHA-256(stamps-config.json)` and to the manifest value, and `signer.keyFingerprint` equal to the computed fingerprint.
+6. `intent.json` is byte-for-byte the RFC 8785 JCS form of its own content. It has `protocol` `contract-sign-intent-v3`, `envelopeId` equal to the manifest `contract_id`, `documentVersion` equal to the manifest `document_version`, `rpId` equal to the manifest `rp_id`, `documentSha256` equal to the SHA-256 of the frozen PDF, `stampsConfigSha256` equal to `SHA-256(stamps-config.json)` and to the manifest value, and `signer.keyFingerprint` equal to the computed fingerprint.
 7. `signer.signerId` and `signer.sequence` match the manifest signer, and every signer has a complete set of consent files.
 
 ## 6. Whole-Package Checks
 
-- **Document hash**: `document.pdf` matches `final_pdf` and `document-frozen.pdf` matches `frozen_pdf`.
-- **Final PDF rendering**: the verifier renders `document-frozen.pdf` again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte. When `document.pdf` carries a document timestamp, the verifier appends the token and the DSS found in it to the rendered PDF exactly as the server writes them and compares that instead; more than one document timestamp in `document.pdf` is invalid. The embedded token's signature is not verified on its own: the PDF's bytes are bound by the manifest hash, and the ZIP SHA-256 from outside binds the manifest. Check the token with a PDF tool such as pyHanko. Rendering is deterministic for the same input: stamp images are decoded to RGB (plus an alpha mask when any pixel is not opaque) and compressed with fflate's `zlibSync` at its default level, never with the runtime's zlib, so the bytes do not depend on the Bun or Node build. Use the verifier from the same release tag that produced the package. Each stamp image is at most 1024 px on a side, and one PDF holds at most 1000 stamps and 16 Mi pixels in total; a package beyond these limits is invalid.
+- **Document hash**: `document.pdf` matches `final_pdf`, and its first `frozen_pdf.size_bytes` bytes (the frozen PDF) hash to `frozen_pdf.sha256`.
+- **Final PDF rendering**: the verifier renders the frozen PDF again with each signer's own stamp fields from that signer's `stamps-config.json` (signers in sequence order, fields in `fieldId` order, one incremental update) and requires the result to equal `document.pdf` byte for byte; when the start of `document.pdf` does not hash to `frozen_pdf.sha256`, nothing is rendered and the check is `invalid` (`FROZEN_PDF_MISMATCH`). When `document.pdf` carries a document timestamp, the verifier appends the token and the DSS found in it to the rendered PDF exactly as the server writes them and compares that instead; more than one document timestamp in `document.pdf` is invalid. The embedded token's signature is not verified on its own: the PDF's bytes are bound by the manifest hash, and the ZIP SHA-256 from outside binds the manifest. Check the token with a PDF tool such as pyHanko. Rendering is deterministic for the same input: stamp images are decoded to RGB (plus an alpha mask when any pixel is not opaque) and compressed with fflate's `zlibSync` at its default level, never with the runtime's zlib, so the bytes do not depend on the Bun or Node build. Use the verifier from the same release tag that produced the package. Each stamp image is at most 1024 px on a side, and one PDF holds at most 1000 stamps and 16 Mi pixels in total; a package beyond these limits is invalid.
 - **Completion certificate**: the JSON and PDF match the manifest hashes.
 - **Audit chain**: `audit-events.jsonl` holds one JSON object per line, in sequence order, of two kinds:
   - a record of this contract, in full: its columns, `event_cbor_b64` (the canonical CBOR the hash covers), `previous_hash` and `event_hash`;
@@ -128,7 +129,7 @@ Each check is reported as `valid`, `invalid` or `indeterminate`. The overall sta
 
 Any `invalid` item makes the overall status `invalid`; otherwise an `indeterminate` external anchor makes it `indeterminate`. A TSA timestamp and a Bitcoin record (section 8) count only when they are `invalid`. The in-app verification never trusts values stored in the operator's database.
 
-On the server (the web verifier and `POST /api/v1/verify/package`), the verifier adds up the sizes a ZIP's entries declare before inflating it. Over 132 MiB in total (twice the upload limit for each of the two PDFs, plus the package limit for the rest) or over 10,000 entries, nothing is inflated, and `packageStructure` and the overall status are `indeterminate` (`ARCHIVE_TOO_LARGE`, with a pointer to the CLI): the check bounds work, and such a ZIP is unchecked, not proven bad. The CLI has no such cap, so every package Warin makes can be verified with it; a ZIP from an untrusted source can then use a lot of memory on that machine.
+On the server (the web verifier and `POST /api/v1/verify/package`), the verifier adds up the sizes a ZIP's entries declare before inflating it. Over 82 MiB in total (twice the upload limit for the final PDF, plus the package limit for the rest) or over 10,000 entries, nothing is inflated, and `packageStructure` and the overall status are `indeterminate` (`ARCHIVE_TOO_LARGE`, with a pointer to the CLI): the check bounds work, and such a ZIP is unchecked, not proven bad. The CLI has no such cap, so every package Warin makes can be verified with it; a ZIP from an untrusted source can then use a lot of memory on that machine.
 
 Inputs: the CLI takes `--package-sha256 <64 hex>` and `--signer-fingerprint <64 hex>` (repeatable), or the same values in a trust bundle JSON (`packageSha256`, `trustedSignerKeyFingerprints`, `trustedTsaRootPem`, `trustedTsaRootPems`). Every value must be the full 64-hex SHA-256; the CLI exits with status 2 on anything else. The CLI exits with status 1 when the overall status is `invalid`, otherwise 0. The web verifier and `POST /api/v1/verify/package` take `packageSha256` and `trustedSignerKeyFingerprints` and reject malformed values with 400. The completion notice shows the full ZIP SHA-256 and every signer key fingerprint; the completion certificate shows the fingerprints.
 

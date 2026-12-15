@@ -638,8 +638,8 @@ export async function sealEvidencePackage(
 
   // Assemble ZIP entries
   const zipEntries: Record<string, Uint8Array> = {
+    // The frozen PDF is the first frozen_pdf.size_bytes bytes of document.pdf, so it is not stored twice.
     "document.pdf": finalPdfBytes,
-    "document-frozen.pdf": frozenPdfBytes,
     "completion-certificate.pdf": cert.certificatePdfBytes,
     "completion-certificate.json": cert.canonicalJsonBytes,
     "evidence.cbor": manifestCbor,

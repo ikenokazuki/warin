@@ -49,7 +49,7 @@ const CONSENT_FILES = [
 ];
 
 describe("Evidence package v3", () => {
-  test("v3 package contains frozen pdf and consent files", async () => {
+  test("v3 package holds the frozen pdf as the start of document.pdf, and consent files", async () => {
     const env = await createTestEnv("evidence-v3-package");
     try {
       const fc = await createFrozenContract(env, {
@@ -64,15 +64,13 @@ describe("Evidence package v3", () => {
       const frozen = env.db
         .query("SELECT frozen_pdf_sha256 FROM contract_documents WHERE contract_id = ?1 AND version = 1")
         .get(fc.contractId) as { frozen_pdf_sha256: string };
-      expect(files["document-frozen.pdf"]).toBeDefined();
-      expect(sha256Hex(files["document-frozen.pdf"]!)).toBe(frozen.frozen_pdf_sha256);
+      expect(files["document-frozen.pdf"]).toBeUndefined();
 
       const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
       expect(manifest.protocol_version).toBe("jp-contract-evidence-v4");
-      expect(manifest.frozen_pdf).toEqual({
-        size_bytes: files["document-frozen.pdf"]!.length,
-        sha256: frozen.frozen_pdf_sha256,
-      });
+      expect(manifest.frozen_pdf.sha256).toBe(frozen.frozen_pdf_sha256);
+      expect(manifest.frozen_pdf.size_bytes).toBeLessThanOrEqual(files["document.pdf"]!.length);
+      expect(sha256Hex(files["document.pdf"]!.subarray(0, manifest.frozen_pdf.size_bytes))).toBe(frozen.frozen_pdf_sha256);
 
       for (const [i, signer] of fc.signers.entries()) {
         const dir = `signer-consents/${String(i + 1).padStart(6, "0")}-${signer.contractSignerId}/`;

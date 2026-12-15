@@ -152,6 +152,41 @@ describe("document timestamp at completion", () => {
     }
   });
 
+  test("verifies a package without document-frozen.pdf", async () => {
+    const tsa = await createTestTsa();
+    const { env, fc, zipBytes, files } = await complete(tsa, { enabled: true });
+    try {
+      expect(Object.keys(files)).not.toContain("document-frozen.pdf");
+      const doc = files["document.pdf"]!;
+      expect(listDocTimestamps(doc)).toHaveLength(1);
+      const report = await verifyEvidencePackageOffline({ zipBytes }, { trustedTsaRootPem: tsa.rootPem, packageSha256: sha256Hex(zipBytes) });
+      for (const key of ["packageStructure", "documentHash", "finalPdfRendering", "completionCertificate", "auditChain", "tsaTimestamp"] as const) {
+        expect({ key, status: report.checks[key].status }).toEqual({ key, status: "valid" });
+      }
+      expect(report.checks.signerConsents.map((c) => c.status)).toEqual(["valid"]);
+      expect(report.overallStatus).toBe("valid");
+
+      // The first byte of document.pdf changed, with the manifest's final-PDF hashes made to match: only the frozen PDF's
+      // own hash (the prefix) is left to catch it. The manifest changed, so the anchor is the signer's key fingerprint.
+      const m = decodeStrictCbor<{ final_pdf: { sha256: string; sha384: string } }>(files["evidence.cbor"]!);
+      const tampered = doc.slice();
+      tampered[0] = tampered[0]! ^ 0x01;
+      m.final_pdf.sha256 = sha256Hex(tampered);
+      m.final_pdf.sha384 = createHash("sha384").update(tampered).digest("hex");
+      const forged = zipSync({ ...files, "document.pdf": tampered, "evidence.cbor": encodeCanonicalCbor(m) });
+      const dir = `signer-consents/000001-${fc.signers[0]!.contractSignerId}/`;
+      const fingerprint = signerKeyFingerprint(files[dir + "webauthn-credential-public-key.cose"]!, files[dir + "mldsa65-public-key.bin"]!);
+      const bad = await verifyEvidencePackageOffline({ zipBytes: forged }, { trustedTsaRootPem: tsa.rootPem, trustedSignerKeyFingerprints: [fingerprint] });
+      expect(bad.checks.documentHash.status).toBe("invalid");
+      // Never rendered from a start that is not the frozen PDF: that would rebuild the forged document.pdf itself.
+      expect(bad.checks.finalPdfRendering.status).toBe("invalid");
+      expect(bad.checks.finalPdfRendering.detail).toStartWith("FROZEN_PDF_MISMATCH");
+      expect(bad.overallStatus).toBe("invalid");
+    } finally {
+      env.close();
+    }
+  });
+
   test("the verify report gives the manifest's doc timestamp only for a valid result anchored by the ZIP SHA-256", async () => {
     const tsa = await createTestTsa();
     const { env, fc, zipBytes, files, manifest } = await complete(tsa, { enabled: true });
