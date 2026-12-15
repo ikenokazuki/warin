@@ -186,7 +186,7 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 - アーキテクチャ概要: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Evidence Package 仕様: [docs/evidence-format/SPEC.md](docs/evidence-format/SPEC.md)
 - 脅威モデル（鍵管理・境界前提）: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
-- 運用手順（バックアップ・復元・署名者の鍵・v0.2.x からの更新・Bitcoin への記録）: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- 運用手順（バックアップ・復元・署名者の鍵・管理者のパスキーを失くしたとき・v0.2.x からの更新・Bitcoin への記録）: [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - Bitcoin への記録（OpenTimestamps）の説明書（ブロックチェーンに詳しくない方向け）: [docs/BITCOIN_TIMESTAMP.md](docs/BITCOIN_TIMESTAMP.md)
 - 法的スコープと要件対照表: [docs/LEGAL_SCOPE.md](docs/LEGAL_SCOPE.md)
 - 電子契約の締結等に関する説明書（導入組織が名前・設定を書き入れて、裁判所・取引先などに仕組みを説明するひな形）: [docs/CONTRACT_EXPLANATION_TEMPLATE.md](docs/CONTRACT_EXPLANATION_TEMPLATE.md)
