@@ -1,5 +1,5 @@
 import { japanTimeMinutes } from "../lib/dates.ts";
-import { recordedBlockNote } from "../lib/bitcoin-text.ts";
+import { BITCOIN_STATUS_LABEL, recordedBlockNote } from "../lib/bitcoin-text.ts";
 
 export const BITCOIN_GUIDE_URL = "https://github.com/ikenokazuki/warin/blob/main/docs/BITCOIN_TIMESTAMP.md";
 
@@ -21,17 +21,6 @@ export interface BitcoinAnchorSummaryView {
   links: ExplorerLinkSet;
   failureCode: string | null;
 }
-
-const STATUS_LABEL: Record<BitcoinAnchorSummaryView["status"], string> = {
-  queued: "記録の依頼を準備しています",
-  pending: "Bitcoin への記録を待っています（数時間かかります）",
-  anchored: "記録されました（照合を待っています）",
-  verified: "照合しました",
-  conflict: "照合の結果が食い違いました",
-  mismatch: "照合で一致しませんでした",
-  unverifiable: "照合できませんでした",
-  failed: "記録できませんでした",
-};
 
 const STATUS_BADGE: Record<BitcoinAnchorSummaryView["status"], string> = {
   queued: "badge-indeterminate",
@@ -93,7 +82,7 @@ export function BitcoinAnchorCard({ contractId, anchor }: { contractId: string; 
     <div className="card">
       <h3>Bitcoin への記録</h3>
       <p>
-        状態: <span className={`badge ${STATUS_BADGE[anchor.status]}`}>{STATUS_LABEL[anchor.status]}</span>
+        状態: <span className={`badge ${STATUS_BADGE[anchor.status]}`}>{BITCOIN_STATUS_LABEL[anchor.status]}</span>
         {anchor.status === "failed" && anchor.failureCode ? `（${anchor.failureCode}）` : ""}
       </p>
       {anchor.status === "verified" && anchor.matchedHeight !== null && anchor.blockTime ? (

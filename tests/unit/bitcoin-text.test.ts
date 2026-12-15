@@ -19,3 +19,11 @@ describe("recordedBlockNote", () => {
     expect(recordedBlockNote("mismatch", null)).toBeNull();
   });
 });
+
+describe("bitcoinStatusLabel", () => {
+  test("known statuses are Japanese, unknown ones pass through", async () => {
+    const { bitcoinStatusLabel } = await import("../../web/src/lib/bitcoin-text.ts");
+    expect(bitcoinStatusLabel("verified")).toBe("照合しました");
+    expect(bitcoinStatusLabel("weird")).toBe("weird");
+  });
+});
