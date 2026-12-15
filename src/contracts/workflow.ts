@@ -13,6 +13,7 @@ import {
   createWebAuthnAuthenticationChallenge,
   createWebAuthnRegistrationChallenge,
   listActiveSignerGroupCredentials,
+  signerGroupIdentityIds,
   verifyAndStoreWebAuthnRegistration,
   verifyWebAuthnAssertion,
 } from "../auth/webauthn.ts";
@@ -878,6 +879,14 @@ export function resetSignerPasskeys(
   const nowIso = new Date().toISOString();
   let revokedCredentialIds: string[] = [];
   const tx = deps.db.transaction(() => {
+    // Sessions opened with the old passkeys must not outlive the reset.
+    const ids = signerGroupIdentityIds(deps.db, signer.signer_identity_id);
+    deps.db
+      .query(
+        `UPDATE signer_sessions SET revoked_at = ?1
+         WHERE revoked_at IS NULL AND signer_identity_id IN (${ids.map((_, i) => `?${i + 2}`).join(",")})`
+      )
+      .run(nowIso, ...ids);
     const creds = listActiveSignerGroupCredentials(deps.db, signer.signer_identity_id);
     revokedCredentialIds = creds.map((c) => c.credential_id);
     for (const c of creds) {
