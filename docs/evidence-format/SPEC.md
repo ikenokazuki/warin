@@ -127,6 +127,8 @@ Each check is reported as `valid`, `invalid` or `indeterminate`. The overall sta
 - **External anchor `invalid`**: the given ZIP SHA-256 differs from the ZIP.
 - **External anchor `indeterminate`**: neither was given (or the input is a directory, which has no ZIP hash). The other checks are still reported item by item.
 
+A package whose files or manifest are not in the shape Warin writes (a line of `audit-events.jsonl` that is not an object, a manifest without a map the checks read) is `invalid` (`PACKAGE_MALFORMED`), as an unreadable ZIP is.
+
 Any `invalid` item makes the overall status `invalid`; otherwise an `indeterminate` external anchor makes it `indeterminate`. A TSA timestamp and a Bitcoin record (section 8) count only when they are `invalid`. The in-app verification never trusts values stored in the operator's database.
 
 On the server (the web verifier and `POST /api/v1/verify/package`), the verifier adds up the sizes a ZIP's entries declare before inflating it. Over 82 MiB in total (twice the upload limit for the final PDF, plus the package limit for the rest) or over 10,000 entries, nothing is inflated, and `packageStructure` and the overall status are `indeterminate` (`ARCHIVE_TOO_LARGE`, with a pointer to the CLI): the check bounds work, and such a ZIP is unchecked, not proven bad. The CLI has no such cap, so every package Warin makes can be verified with it; a ZIP from an untrusted source can then use a lot of memory on that machine.
