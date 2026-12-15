@@ -71,7 +71,6 @@ const SENSITIVE_KEYS = new Set([
   "password",
   "passphrase",
   "secret",
-  "totpsecret",
   "token",
   "invitetoken",
   "privatekey",

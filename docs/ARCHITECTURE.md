@@ -12,7 +12,7 @@ Host Caddy (Let's Encrypt / Internal CA TLS)
 Single Distroless Container (gcr.io/distroless/cc-debian13)
    └── /usr/local/bin/bun run /app/src/server.ts (UID/GID 10001, no capabilities)
          ├── Bun + Hono (/api/v1/*) + React 19 SPA (/app/dist/public)
-         ├── WebAuthn (@simplewebauthn/server) / admin-login TOTP (RFC 6238) / Sessions
+         ├── WebAuthn (@simplewebauthn/server) / Sessions
          ├── ML-DSA-65 verification only (@noble/post-quantum/ml-dsa.js)
          ├── SQLite (/data/db/app.sqlite, WAL + foreign_keys=ON + FULL)
          ├── EncryptedBlobStore (/data/blobs, DATA_MWK -> per-object DEK)
@@ -25,7 +25,7 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
 
 | 鍵 | 保管場所 / 供給方式 | 使う場所 | 用途 |
 |---|---|---|---|
-| `DATA_MWK` | Podman secret (`uid=10001,mode=0400`) | サーバー | 文書・証拠 ZIP の DEK のラップ、管理者ログインの TOTP シークレットの暗号化 |
+| `DATA_MWK` | Podman secret (`uid=10001,mode=0400`) | サーバー | 文書・証拠 ZIP の DEK のラップ |
 | `DEK` | 暗号化済み JSON メタデータ内 | サーバー | 各 Blob の AES-256-GCM 暗号化（AAD でテナント・版を結合） |
 | パスキーの秘密鍵 | 署名者の端末（認証器）の中 | 署名者の端末 | 同意の署名（WebAuthn assertion） |
 | ML-DSA-65 の秘密鍵 | どこにも保存しない（署名のたびにブラウザで作り、使い終わったら 0 で埋める） | 署名者のブラウザ | 同意の耐量子署名と、鍵の登録時の所持の証明 |
@@ -61,7 +61,7 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
 - サーバーは assertion と ML-DSA 署名の両方を検証し、同意を記録する。この記録がその署名者の署名の完了になる（署名者は `SIGNED`、招待は使用済み）。
 - 署名の順番は強制しない。署名者の並び（甲・乙）は表示用に残す。
 - 同意できるのは署名者ごとに最新の署名意思だけ。新しい署名意思を作ると、同意していない古い署名意思の押印設定の写しを消し、古い方での同意は `INTENT_SUPERSEDED` で断る。
-- 署名者の本人確認はパスキー（`userVerification: "required"`）だけで行う。TOTP は管理者のログインだけに使う。
+- 署名者の本人確認はパスキー（`userVerification: "required"`）だけで行う。管理者のログインもパスキーだけ（すべて失くしたときは運営者が `src/reset-owner-passkeys.ts` で無効にし、初期設定の再開で登録し直す。docs/OPERATIONS.md）。
 
 ### 3.4 鍵の指紋
 

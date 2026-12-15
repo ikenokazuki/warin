@@ -10,11 +10,6 @@ import {
   revokeSessionById,
 } from "../../auth/sessions.ts";
 import {
-  confirmTotpEnrollment,
-  enrollTotp,
-  verifyConfirmedTotpOrRecovery,
-} from "../../auth/totp.ts";
-import {
   createWebAuthnAuthenticationChallenge,
   createWebAuthnRegistrationChallenge,
   verifyAndStoreWebAuthnRegistration,
@@ -203,119 +198,6 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
         role: user.role,
         displayName: user.display_name,
       },
-      csrfToken: issued.session.csrfSecret,
-    });
-  });
-
-  r.post("/totp/enroll", (c) => {
-    const session = requireSession(c);
-    const enrolled = enrollTotp(services.db, services.dataMwk32, {
-      userId: session.userId,
-      accountLabel: session.displayName,
-    });
-    return c.json(enrolled);
-  });
-
-  r.post("/totp/confirm", async (c) => {
-    const session = requireSession(c);
-    const body = z
-      .object({
-        totpCredentialId: z.string().min(1),
-        code: z.string().length(6),
-      })
-      .parse(await c.req.json());
-
-    const ok = confirmTotpEnrollment(
-      services.db,
-      services.dataMwk32,
-      body.totpCredentialId,
-      body.code
-    );
-    if (!ok) {
-      throw new HttpError(400, "TOTP_INVALID_CODE", "Invalid confirmation code");
-    }
-
-    appendAuditEvent(services.db, {
-      tenantId: session.tenantId,
-      actorId: session.userId,
-      actorRole: session.role,
-      authMethod: session.authMethod,
-      eventType: "TOTP_ENROLLED",
-      objectType: "totp_credential",
-      objectId: body.totpCredentialId,
-    });
-    return c.json({ confirmed: true });
-  });
-
-  r.post("/totp/authenticate", async (c) => {
-    const body = z
-      .object({
-        email: z.string().email().optional(),
-        userId: z.string().optional(),
-        code: z.string().min(6).max(32),
-      })
-      .parse(await c.req.json());
-
-    const user = body.userId
-      ? (services.db
-          .query("SELECT id, tenant_id, role, display_name FROM users WHERE id = ?1 AND status = 'active'")
-          .get(body.userId) as { id: string; tenant_id: string; role: string; display_name: string } | null)
-      : (services.db
-          .query(
-            "SELECT id, tenant_id, role, display_name FROM users WHERE email_normalized = ?1 AND status = 'active'"
-          )
-          .get((body.email ?? "").trim().toLowerCase()) as {
-          id: string;
-          tenant_id: string;
-          role: string;
-          display_name: string;
-        } | null);
-
-    if (!user) throw new HttpError(401, "AUTH_FAILED", "Invalid credentials");
-
-    const check = verifyConfirmedTotpOrRecovery(services.db, services.dataMwk32, {
-      userId: user.id,
-      code: body.code,
-    });
-    if (!check.ok || !check.method) {
-      appendAuditEvent(services.db, {
-        tenantId: user.tenant_id,
-        actorId: user.id,
-        actorRole: user.role,
-        authMethod: "totp",
-        eventType: "AUTH_FAILED",
-        objectType: "user",
-        objectId: user.id,
-      });
-      throw new HttpError(401, "AUTH_FAILED", "Invalid TOTP or recovery code");
-    }
-
-    const issued = createSession(services.db, {
-      userId: user.id,
-      tenantId: user.tenant_id,
-      authMethod: check.method,
-    });
-    setCookie(c, SESSION_COOKIE_NAME, issued.rawToken, {
-      httpOnly: true,
-      secure: services.config.secureCookies,
-      sameSite: "Lax",
-      path: "/",
-      maxAge: Math.floor(APP_PROTOCOL_CONSTANTS.SESSION_MAX_TTL_MS / 1000),
-    });
-
-    appendAuditEvent(services.db, {
-      tenantId: user.tenant_id,
-      actorId: user.id,
-      actorRole: user.role,
-      authMethod: check.method,
-      eventType: "USER_LOGIN",
-      objectType: "session",
-      objectId: issued.session.id,
-    });
-
-    return c.json({
-      authenticated: true,
-      authMethod: check.method,
       csrfToken: issued.session.csrfSecret,
     });
   });

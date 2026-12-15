@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import * as crypto from "node:crypto";
 import {
   issueSignatureInvite,
   lookupActiveInvite,
@@ -12,16 +11,9 @@ import {
   rotateSession,
   verifySession,
 } from "../../src/auth/sessions.ts";
-import {
-  base32Decode,
-  computeTotpCode,
-  confirmTotpEnrollment,
-  enrollTotp,
-  verifyConfirmedTotpOrRecovery,
-} from "../../src/auth/totp.ts";
 import { openDatabase } from "../../src/db/database.ts";
 
-describe("Phase B1 Unit: Sessions, TOTP, and Invitations", () => {
+describe("Phase B1 Unit: Sessions and Invitations", () => {
   test("Session lifecycle, idle/max expiry, rotation, and reauth check", () => {
     const db = openDatabase(":memory:");
     const now = Date.now();
@@ -52,43 +44,6 @@ describe("Phase B1 Unit: Sessions, TOTP, and Invitations", () => {
 
     // Idle timeout (> 30 min) revokes session
     expect(verifySession(db, rotated.rawToken, now + 35 * 60 * 1000)).toBeNull();
-    db.close();
-  });
-
-  test("TOTP enrollment (encrypted with DATA_MWK), confirmation, and single-use recovery codes", () => {
-    const db = openDatabase(":memory:");
-    const mwk = new Uint8Array(crypto.randomBytes(32));
-    const tIso = new Date().toISOString();
-    db.query("INSERT INTO tenants (id, name, created_at) VALUES ('t1', 'Org', ?1)").run(tIso);
-    db.query(
-      "INSERT INTO users (id, tenant_id, display_name, role, status, created_at, updated_at) VALUES ('u1', 't1', 'Admin', 'owner', 'active', ?1, ?1)"
-    ).run(tIso);
-
-    const enrolled = enrollTotp(db, mwk, {
-      userId: "u1",
-      accountLabel: "admin@example.jp",
-    });
-
-    // Unconfirmed TOTP cannot authenticate
-    const now = Date.now();
-    const validCode = computeTotpCode(base32Decode(enrolled.base32SecretOnce), now);
-    expect(verifyConfirmedTotpOrRecovery(db, mwk, { userId: "u1", code: validCode, nowMs: now }).ok).toBe(
-      false
-    );
-
-    // Confirm with valid code
-    expect(confirmTotpEnrollment(db, mwk, enrolled.totpCredentialId, validCode, now)).toBe(true);
-    const okTotp = verifyConfirmedTotpOrRecovery(db, mwk, {
-      userId: "u1",
-      code: validCode,
-      nowMs: now,
-    });
-    expect(okTotp).toEqual({ ok: true, method: "totp" });
-
-    // Recovery code works once, then fails on replay
-    const recCode = enrolled.recoveryCodesOnce[0]!;
-    expect(verifyConfirmedTotpOrRecovery(db, mwk, { userId: "u1", code: recCode }).ok).toBe(true);
-    expect(verifyConfirmedTotpOrRecovery(db, mwk, { userId: "u1", code: recCode }).ok).toBe(false);
     db.close();
   });
 

@@ -81,3 +81,16 @@ describe("passkey login with an existing session", () => {
     }
   });
 });
+
+describe("administrator login is passkey-only", () => {
+  test("the TOTP login is gone", async () => {
+    const env = await createTestEnv("login-no-totp");
+    try {
+      await initHttpSession(env.app);
+      const res = await callApi(env.app, "/auth/totp/authenticate", { body: { email: "owner@example.jp", code: "123456" } });
+      expect(res.status).toBe(404);
+    } finally {
+      env.close();
+    }
+  });
+});
