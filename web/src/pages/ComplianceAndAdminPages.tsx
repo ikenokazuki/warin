@@ -585,7 +585,7 @@ function TsaAccreditation({ report }: { report: Record<string, unknown> | null }
   );
 }
 
-/** The final PDF's document timestamp as the manifest records it (shown only when the PDF hashes match). */
+/** The final PDF's document timestamp as the manifest records it (the verifier gives it only for a valid result anchored by the ZIP SHA-256). */
 function DocTimestampLine({ report }: { report: Record<string, unknown> | null }) {
   const d = (report?.["checks"] as { documentHash?: { docTimestamp?: { gen_time: string; accredited: { service_name: string } | null; revocation_status: string } | null } } | undefined)
     ?.documentHash?.docTimestamp;
