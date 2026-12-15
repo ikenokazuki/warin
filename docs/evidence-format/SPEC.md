@@ -1,6 +1,6 @@
 # Evidence Package Public Format Specification (`jp-contract-evidence-v4`)
 
-Every signature in a v3 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`; verify v2 packages with the release that sealed them.
+Every signature in a v4 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`; verify v2 and v3 packages with the release that sealed them. The audit log in a v4 package discloses only the contract's own records; records of other contracts in the same organization appear redacted (sequence and hashes only).
 
 ## 1. Archive Layout (ZIP)
 
