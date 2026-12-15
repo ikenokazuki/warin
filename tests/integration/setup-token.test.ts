@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { issueSetupToken, setupStage } from "../../src/auth/setup-token.ts";
 import { resetOwnerPasskeys } from "../../src/reset-owner-passkeys.ts";
 import { initializeTenantAndOwner } from "../../src/contracts/workflow.ts";
-import { callApi, createTestEnv, initHttpSession, TEST_ORIGIN, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
+import { openDatabase } from "../../src/db/database.ts";
+import { appendAuditEvent, verifyAuditChain, type StoredAuditEvent } from "../../src/evidence/audit-chain.ts";
+import { callApi, createTestEnv, initHttpSession, TEST_ORIGIN, TEST_RP_ID, TEST_SETUP_TOKEN, type HttpSession } from "../helpers/app-fixture.ts";
+import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 function setupBody(setupToken?: string): Record<string, string> {
   return {
@@ -273,4 +277,87 @@ describe("operator reset of the owner's passkeys (lost passkey)", () => {
       env.close();
     }
   });
+
+  test("after the reset the old passkey cannot log in, and a new passkey closes resume again", async () => {
+    const env = await createTestEnv("setup-reset-relogin");
+    try {
+      const s = await initHttpSession(env.app);
+      const oldAuth = await registerRealPasskey(env, s);
+      resetOwnerPasskeys(env.db);
+
+      // No active passkey is left to log in with.
+      const refused = await callApi(env.app, "/auth/webauthn/authenticate/options", { body: { email: "owner@example.jp" } });
+      expect(refused.status).toBe(400);
+      expect(await errorOf(refused)).toBe("NO_WEBAUTHN_CREDENTIALS_REGISTERED");
+
+      const resumed = await resume(env, TEST_SETUP_TOKEN);
+      expect(resumed.status).toBe(200);
+      const body = (await resumed.json()) as { tenantId: string; ownerUserId: string; csrfToken: string };
+      const cookie = (resumed.headers.get("set-cookie") ?? "").split(";")[0]!;
+      await registerRealPasskey(env, { tenantId: body.tenantId, ownerUserId: body.ownerUserId, cookie, csrfToken: body.csrfToken });
+      expect(setupStage(env.db)).toBeNull();
+      const again = await resume(env, TEST_SETUP_TOKEN);
+      expect(again.status).toBe(409);
+      expect(await errorOf(again)).toBe("SETUP_ALREADY_COMPLETED");
+
+      // With the new passkey registered, the old one is still refused.
+      const opts = (await (await callApi(env.app, "/auth/webauthn/authenticate/options", { body: { email: "owner@example.jp" } })).json()) as {
+        challengeId: string;
+        options: { challenge: string };
+      };
+      const login = await callApi(env.app, "/auth/webauthn/authenticate/verify", {
+        body: { challengeId: opts.challengeId, response: await oldAuth.authenticate(opts.options.challenge, TEST_ORIGIN, TEST_RP_ID) },
+      });
+      expect(login.status).toBe(404);
+      expect(await errorOf(login)).toBe("WEBAUTHN_CREDENTIAL_NOT_FOUND");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the command and the server writing from two connections never fork the audit chain", async () => {
+    const env = await createTestEnv("setup-reset-two-connections");
+    const cli = openDatabase(join(env.dir, "db.sqlite"));
+    try {
+      const s = await initHttpSession(env.app);
+      // The server read the chain's last event, then the command committed its own event from another connection.
+      env.db.exec("BEGIN");
+      env.db.query("SELECT sequence FROM audit_events ORDER BY sequence DESC LIMIT 1").get();
+      resetOwnerPasskeys(cli);
+      expect(() =>
+        appendAuditEvent(env.db, {
+          tenantId: s.tenantId,
+          actorId: s.ownerUserId,
+          actorRole: "owner",
+          eventType: "USER_LOGOUT",
+          objectType: "session",
+          objectId: "late-write",
+        })
+      ).toThrow();
+      env.db.exec("ROLLBACK");
+
+      const events = env.db.query("SELECT * FROM audit_events ORDER BY sequence ASC").all() as StoredAuditEvent[];
+      expect(verifyAuditChain(events).valid).toBe(true);
+      expect(events.map((e) => e.event_type)).toEqual(["TENANT_INITIALIZED", "USER_PASSKEYS_RESET"]);
+    } finally {
+      cli.close();
+      env.close();
+    }
+  });
 });
+
+/** Registers a passkey made by a fresh virtual authenticator (a full WebAuthn ceremony). */
+async function registerRealPasskey(env: Env, session: HttpSession): Promise<TestVirtualAuthenticator> {
+  const auth = new TestVirtualAuthenticator();
+  await auth.init();
+  const opts = (await (await callApi(env.app, "/auth/webauthn/register/options", { session, body: {} })).json()) as {
+    challengeId: string;
+    options: { challenge: string };
+  };
+  const res = await callApi(env.app, "/auth/webauthn/register/verify", {
+    session,
+    body: { challengeId: opts.challengeId, response: await auth.register(opts.options.challenge, TEST_ORIGIN, TEST_RP_ID) },
+  });
+  expect(res.status).toBe(200);
+  return auth;
+}
