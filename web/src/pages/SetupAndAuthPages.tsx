@@ -177,7 +177,7 @@ export function SetupPage() {
         {step === "resume" && (
           <form onSubmit={(e) => void handleResume(e)}>
             <p>
-              組織の初期設定は済んでいますが、管理者のパスキーがまだ登録されていません。初期設定のトークンを入れると、パスキーの登録から再開できます。
+              組織の初期設定は済んでいますが、管理者の有効なパスキーがありません（まだ登録していないか、運営者が無効にしました）。初期設定のトークンを入れると、パスキーの登録から再開できます。
             </p>
             {tokenField}
             <button type="submit" className="btn btn-primary">

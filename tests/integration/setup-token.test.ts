@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { issueSetupToken, setupStage } from "../../src/auth/setup-token.ts";
+import { resetOwnerPasskeys } from "../../src/reset-owner-passkeys.ts";
 import { initializeTenantAndOwner } from "../../src/contracts/workflow.ts";
 import { callApi, createTestEnv, initHttpSession, TEST_ORIGIN, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
 
@@ -109,6 +110,8 @@ function addPasskey(env: Env, owner: { userId?: string; signerOf?: string }, rev
 
 const resume = (env: Env, setupToken: string) => callApi(env.app, "/setup/resume", { body: { setupToken } });
 const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+const signedIn = async (env: Env, session: Awaited<ReturnType<typeof initHttpSession>>) =>
+  ((await (await callApi(env.app, "/auth/me", { session })).json()) as { authenticated: boolean }).authenticated;
 const resumable = async (env: Env) =>
   ((await (await callApi(env.app, "/system/status")).json()) as { setupResumable: boolean }).setupResumable;
 
@@ -128,15 +131,15 @@ describe("resuming setup before the first passkey", () => {
     }
   });
 
-  test("a revoked passkey still counts", async () => {
+  test("a revoked passkey does not count, so setup can be resumed", async () => {
     const env = await createTestEnv("setup-resume-revoked");
     try {
       const s = await initHttpSession(env.app);
       addPasskey(env, { userId: s.ownerUserId }, true);
-      expect(setupStage(env.db)).toBeNull();
+      expect(setupStage(env.db)).toBe("resume");
+      expect(issueSetupToken(env.db)).toMatch(/^[A-Za-z0-9_-]{43}$/);
       const res = await resume(env, TEST_SETUP_TOKEN);
-      expect(res.status).toBe(409);
-      expect(await errorOf(res)).toBe("SETUP_ALREADY_COMPLETED");
+      expect(res.status).toBe(200);
     } finally {
       env.close();
     }
@@ -222,6 +225,50 @@ describe("resuming setup before the first passkey", () => {
       expect(await resumable(env)).toBe(true);
       addPasskey(env, { userId: s.ownerUserId });
       expect(await resumable(env)).toBe(false);
+    } finally {
+      env.close();
+    }
+  });
+});
+
+describe("operator reset of the owner's passkeys (lost passkey)", () => {
+  test("revokes the owner's passkeys and sessions, keeps signers' passkeys, and lets setup be resumed", async () => {
+    const env = await createTestEnv("setup-reset-owner");
+    try {
+      const s = await initHttpSession(env.app);
+      addPasskey(env, { userId: s.ownerUserId });
+      addPasskey(env, { signerOf: s.tenantId });
+      expect(setupStage(env.db)).toBeNull();
+      expect(await signedIn(env, s)).toBe(true);
+
+      expect(resetOwnerPasskeys(env.db)).toEqual({ passkeys: 1, sessions: 1 });
+
+      expect(setupStage(env.db)).toBe("resume");
+      expect(await signedIn(env, s)).toBe(false);
+      const activeSigner = env.db
+        .query("SELECT COUNT(*) AS n FROM webauthn_credentials WHERE signer_identity_id IS NOT NULL AND revoked_at IS NULL")
+        .get() as { n: number };
+      expect(activeSigner.n).toBe(1);
+      const audit = env.db
+        .query("SELECT actor_role FROM audit_events WHERE event_type = 'USER_PASSKEYS_RESET'")
+        .all() as Array<{ actor_role: string }>;
+      expect(audit).toEqual([{ actor_role: "system" }]);
+
+      const res = await resume(env, TEST_SETUP_TOKEN);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { tenantId: string; ownerUserId: string; csrfToken: string };
+      const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0]!;
+      const session = { tenantId: body.tenantId, ownerUserId: body.ownerUserId, cookie, csrfToken: body.csrfToken };
+      expect((await callApi(env.app, "/auth/webauthn/register/options", { body: {}, session })).status).toBe(200);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("refuses before the initial setup", async () => {
+    const env = await createTestEnv("setup-reset-owner-none");
+    try {
+      expect(() => resetOwnerPasskeys(env.db)).toThrow("SETUP_NOT_STARTED");
     } finally {
       env.close();
     }

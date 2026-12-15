@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   if (setupToken) {
     const purpose =
       setupStage(db) === "resume"
-        ? "初期設定の続きのトークン。管理者のパスキーが未登録のため、初期設定の画面でこのトークンを入れると再開できる"
+        ? "初期設定の続きのトークン。有効な管理者のパスキーが無いため、初期設定の画面でこのトークンを入れると再開できる"
         : "初期設定のトークン";
     console.error(`[app-server] setup token (${purpose}、起動ごとに変わる): ${setupToken}`);
   }

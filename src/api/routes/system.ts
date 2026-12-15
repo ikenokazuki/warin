@@ -149,7 +149,8 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     );
   });
 
-  // Setup was finished but the setup session was lost before the first passkey: the startup token brings it back.
+  // No active owner passkey (the setup session was lost before the first one, or the operator ran
+  // reset-owner-passkeys): the startup token brings the setup back.
   // No rate limit, as for /setup/initialize: the token is 32 random bytes.
   r.post("/setup/resume", async (c) => {
     const body = ResumeSchema.parse(await c.req.json());
