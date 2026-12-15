@@ -30,15 +30,18 @@ export function findMatchingDictEnd(str: string, startIdx: number): number {
   throw new Error("Unclosed PDF dictionary << >>");
 }
 
-export function readIndirectObjectDict(text: string, offset: number): { objNum: number; dict: string } {
+/** The object at `offset` and its dictionary; `end` is just past the dictionary's ">>" (the read scanned offset..end). */
+export function readIndirectObjectDict(text: string, offset: number): { objNum: number; dict: string; end: number } {
   const slice = text.slice(offset);
   const hm = slice.match(/^(\d+)\s+\d+\s+obj\b/);
   if (!hm || !hm[1]) throw new Error(`Invalid object at offset ${offset}`);
   const dictStart = slice.indexOf("<<");
+  if (dictStart === -1) throw new Error("Unclosed PDF dictionary << >>");
   const dictEnd = findMatchingDictEnd(slice, dictStart);
   return {
     objNum: Number(hm[1]),
     dict: slice.slice(dictStart, dictEnd + 2),
+    end: offset + dictEnd + 2,
   };
 }
 
@@ -61,6 +64,9 @@ export function parsePdfXrefChain(pdf: Buffer): XrefState {
   let trailerExtra = "";
   let cursor: number | null = latestStartXref;
   const visited = new Set<number>();
+  // Each section (xref table to the end of its trailer dict) is a separate part of the file, so together they fit in it.
+  // More means they overlap or nest, which would make every section rescan the rest of the file.
+  let sectionBytes = 0;
 
   while (cursor !== null) {
     if (visited.has(cursor)) throw new Error("Cycle in xref /Prev chain");
@@ -97,7 +103,10 @@ export function parsePdfXrefChain(pdf: Buffer): XrefState {
 
     const trailerSection = section.slice(trailerIdx);
     const dictStart = trailerSection.indexOf("<<");
+    if (dictStart === -1) throw new Error("trailer dictionary not found");
     const dictEnd = findMatchingDictEnd(trailerSection, dictStart);
+    sectionBytes += trailerIdx + dictEnd + 2;
+    if (sectionBytes > pdf.length) throw new Error("Xref sections overlap");
     const trailerDict = trailerSection.slice(dictStart, dictEnd + 2);
 
     if (latestSize === 0) {
@@ -138,29 +147,38 @@ export function getPageObjectNumbers(
   const pagesMatch = catalog.dict.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
   if (!pagesMatch || !pagesMatch[1]) throw new Error("/Pages ref not found in Catalog");
   const result: number[] = [];
-  // A node listed twice would make the walk exponential (shared kids at every level); a page tree never does that.
-  const seen = new Set<number>();
-  // The nodes of a page tree are separate objects, so their dictionaries together fit in the file; more means they overlap.
-  let dictBytes = 0;
+  // Each node is read once; a node listed twice is walked again from the cache (pdf-lib accepts that, so it is kept).
+  // The nodes are separate objects, so the spans read (header to the dict's end) together fit in the file; more means
+  // they overlap. Visits are capped, so shared kids at every level cannot make the walk exponential.
+  const kidsOf = new Map<number, number[] | null>(); // null: a page
+  const maxVisits = 2 * objects.size;
+  let spanBytes = 0;
+  let visits = 0;
 
   const visit = (nodeNum: number, depth: number) => {
     if (depth > 16) throw new Error("Page tree too deep");
-    if (seen.has(nodeNum)) throw new Error(`Page tree revisits object ${nodeNum}`);
-    seen.add(nodeNum);
-    const offset = objects.get(nodeNum);
-    if (offset === undefined) throw new Error(`Missing PDF object ${nodeNum}`);
-    const node = readIndirectObjectDict(text, offset);
-    dictBytes += node.dict.length;
-    if (dictBytes > text.length) throw new Error("Page tree dictionaries overlap");
-    if (/\/Type\s*\/Page\b/.test(node.dict) && !/\/Type\s*\/Pages\b/.test(node.dict)) {
+    if (++visits > maxVisits) throw new Error("Page tree too large");
+    let kids = kidsOf.get(nodeNum);
+    if (kids === undefined) {
+      const offset = objects.get(nodeNum);
+      if (offset === undefined) throw new Error(`Missing PDF object ${nodeNum}`);
+      const node = readIndirectObjectDict(text, offset);
+      spanBytes += node.end - offset;
+      if (spanBytes > text.length) throw new Error("Page tree dictionaries overlap");
+      if (/\/Type\s*\/Page\b/.test(node.dict) && !/\/Type\s*\/Pages\b/.test(node.dict)) {
+        kids = null;
+      } else {
+        const entry = arrayEntryAt(node.dict, "Kids");
+        if (!entry?.inner) throw new Error("/Kids not found in Pages node");
+        kids = [...entry.inner.matchAll(/\b(\d{1,10})\s{1,32}\d{1,5}\s{1,32}R/g)].map((m) => Number(m[1]));
+      }
+      kidsOf.set(nodeNum, kids);
+    }
+    if (kids === null) {
       result.push(nodeNum);
       return;
     }
-    const kids = arrayEntryAt(node.dict, "Kids");
-    if (!kids?.inner) throw new Error("/Kids not found in Pages node");
-    for (const m of kids.inner.matchAll(/\b(\d{1,10})\s{1,32}\d{1,5}\s{1,32}R/g)) {
-      visit(Number(m[1]), depth + 1);
-    }
+    for (const kid of kids) visit(kid, depth + 1);
   };
 
   visit(Number(pagesMatch[1]), 0);
@@ -254,21 +272,33 @@ export function buildIncrementalPdfAppend(
   return Buffer.concat(chunks);
 }
 
-/** Queues a rewrite of the page (or its indirect /Annots array) that adds the given annotation refs. */
+/**
+ * Queues a rewrite of the page (or its indirect /Annots array) that adds the given annotation refs. A caller that
+ * calls it once per page passes one `scanned` counter: the spans read (page and /Annots objects, each a separate object)
+ * must together fit in the file, so pages pointing at one far-away array cannot each rescan it.
+ */
 export function addAnnotRefsToPage(
   text: string,
   state: XrefState,
   pageObjNum: number,
   refs: string[],
-  objectsToWrite: Array<{ objNum: number; rawBody: Buffer }>
+  objectsToWrite: Array<{ objNum: number; rawBody: Buffer }>,
+  scanned: { bytes: number } = { bytes: 0 }
 ): void {
-  const pageObj = readIndirectObjectDict(text, state.objects.get(pageObjNum)!);
+  const spend = (n: number) => {
+    scanned.bytes += n;
+    if (scanned.bytes > text.length) throw new Error("Page and /Annots objects overlap");
+  };
+  const pageOffset = state.objects.get(pageObjNum)!;
+  const pageObj = readIndirectObjectDict(text, pageOffset);
+  spend(pageObj.end - pageOffset);
   const indirectAnnotsMatch = pageObj.dict.match(/\/Annots\s+(\d+)\s+\d+\s+R/);
   if (indirectAnnotsMatch && indirectAnnotsMatch[1]) {
     const annotsObjNum = Number(indirectAnnotsMatch[1]);
     const annotsSlice = text.slice(state.objects.get(annotsObjNum)!);
     const arrStart = annotsSlice.indexOf("[");
     const arrEnd = annotsSlice.indexOf("]", arrStart);
+    spend(arrStart === -1 || arrEnd === -1 ? annotsSlice.length : arrEnd + 1);
     const inner = annotsSlice.slice(arrStart + 1, arrEnd).trim();
     objectsToWrite.push({
       objNum: annotsObjNum,
@@ -431,8 +461,9 @@ export function appendVisualStampsIncremental(
     pageAnnotRefs.set(pageObjNum, refs);
   }
 
+  const scanned = { bytes: 0 };
   for (const [pageObjNum, refs] of pageAnnotRefs.entries()) {
-    addAnnotRefsToPage(text, state, pageObjNum, refs, objectsToWrite);
+    addAnnotRefsToPage(text, state, pageObjNum, refs, objectsToWrite, scanned);
   }
 
   return buildIncrementalPdfAppend(existingPdf, state, nextObjNum, objectsToWrite);
