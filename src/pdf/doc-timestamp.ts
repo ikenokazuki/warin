@@ -198,11 +198,35 @@ function readDss(pdf: Uint8Array): Pick<ValidationData, "certs" | "ocsps" | "crl
  * More than one document timestamp throws: the sealed version 0 carries at most one.
  */
 export async function rebuildTimestampedPdf(rendered: Uint8Array, pdf: Uint8Array): Promise<Uint8Array> {
-  const stamps = listDocTimestamps(pdf);
-  if (stamps.length === 0) return rendered;
-  if (stamps.length > 1) throw new Error("MORE_THAN_ONE_DOC_TIMESTAMP");
-  const stamped = await appendDocTimestamp(rendered, async () => stamps[0]!.tokenDer);
-  return appendDss(stamped, readDss(pdf));
+  if (listDocTimestamps(pdf).length > 1) throw new Error("MORE_THAN_ONE_DOC_TIMESTAMP");
+  return rebuildTimestampSteps(rendered, pdf);
+}
+
+/**
+ * What `pdf` must be, byte for byte, if it is `base` plus timestamp steps only: `base` + one (document timestamp + DSS)
+ * step per document timestamp `pdf` carries beyond `base`'s, each written as stampPdf writes it, with that step's
+ * token and the DSS streams that step added. Throws if `pdf` is unreadable as such. Stops at the first rebuilt part that
+ * `pdf` does not start with (the result then differs from `pdf`), so a crafted PDF cannot make it grow without bound.
+ */
+export async function rebuildTimestampSteps(base: Uint8Array, pdf: Uint8Array): Promise<Uint8Array> {
+  const added = listDocTimestamps(pdf).slice(listDocTimestamps(base).length);
+  const pdfStartsWith = (b: Uint8Array) => b.length <= pdf.length && Buffer.from(b.buffer, b.byteOffset, b.length).equals(pdf.subarray(0, b.length));
+  let cur = base;
+  for (const [i, ts] of added.entries()) {
+    const stamped = await appendDocTimestamp(cur, async () => ts.tokenDer);
+    if (!pdfStartsWith(stamped)) return stamped;
+    // This step's DSS is the one the next document timestamp's revision still points to (or the last one).
+    const next = added[i + 1];
+    const after = readDss(next ? pdf.subarray(0, next.byteRange[2] + next.byteRange[3]) : pdf);
+    const before = readDss(stamped);
+    cur = appendDss(stamped, {
+      certs: after.certs.slice(before.certs.length),
+      ocsps: after.ocsps.slice(before.ocsps.length),
+      crls: after.crls.slice(before.crls.length),
+    });
+    if (!pdfStartsWith(cur)) return cur;
+  }
+  return cur;
 }
 
 export interface DocTimestampEntry {

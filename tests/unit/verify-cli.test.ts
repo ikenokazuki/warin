@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sha256Hex } from "../../src/crypto/hashing.ts";
+import { renewedContracts } from "../helpers/renewal-fixture.ts";
 
 function runCli(args: string[]) {
   return spawnSync("bun", ["run", "cli/verify.ts", "--package", "/nonexistent/evidence.zip", ...args], {
@@ -42,5 +44,48 @@ describe("verifier CLI fingerprint arguments", () => {
     const run = runCli(["--ots", "/nonexistent/evidence.zip.ots", "--bitcoin-esplora", "ftp://x"]);
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("ftp://x");
+  });
+});
+
+describe("verifier CLI evidence record and renewed PDF", () => {
+  test("--ers and --pdf are read and checked", async () => {
+    const r = await renewedContracts("verify-cli-ers");
+    const dir = mkdtempSync(join(tmpdir(), "verify-cli-ers-"));
+    try {
+      const write = (name: string, bytes: Uint8Array | string) => {
+        writeFileSync(join(dir, name), bytes);
+        return join(dir, name);
+      };
+      const zip = write("evidence.zip", r.a.zipBytes);
+      const trust = write("trust.json", JSON.stringify({ trustedTsaRootPem: r.tsaRootPem }));
+      const ers = write("evidence.zip.ers", r.a.ers);
+      const pdf = write("final.pdf", r.a.pdf);
+      const run = (args: string[]) =>
+        spawnSync("bun", ["run", "cli/verify.ts", "--package", zip, "--package-sha256", sha256Hex(r.a.zipBytes), "--trust-bundle", trust, ...args], {
+          cwd: process.cwd(),
+          encoding: "utf8",
+        });
+
+      const json = run(["--ers", ers, "--pdf", pdf, "--json"]);
+      expect(json.status).toBe(0);
+      const report = JSON.parse(json.stdout) as { checks: { evidenceRecord: { status: string; chain: unknown[] }; pdfPrefix: { status: string } } };
+      expect(report.checks.evidenceRecord.status).toBe("valid");
+      expect(report.checks.evidenceRecord.chain).toHaveLength(1);
+      expect(report.checks.pdfPrefix.status).toBe("valid");
+
+      const text = run(["--ers", ers, "--pdf", pdf]);
+      expect(text.status).toBe(0);
+      expect(text.stdout).toContain("取り直しの記録: 有効（1 回、最後は ");
+      expect(text.stdout).toContain("（日本時間）、認定でない TSA）");
+      expect(text.stdout).toContain("PDF: 締結時の完成 PDF の後ろに追記したもの（先頭が一致）");
+
+      const other = run(["--ers", write("other.ers", r.b.ers), "--pdf", write("other.pdf", r.b.pdf)]);
+      expect(other.status).toBe(1);
+      expect(other.stdout).toContain("ZIP_HASH_MISMATCH");
+      expect(other.stdout).toContain("PDF_PREFIX_MISMATCH");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      r.env.close();
+    }
   });
 });

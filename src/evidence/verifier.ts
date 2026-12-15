@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { decodeStrictCbor } from "../crypto/canonicalization.ts";
 import { sha256Hex, sha384Hex, timingSafeEqualHex } from "../crypto/hashing.ts";
-import { rebuildTimestampedPdf } from "../pdf/doc-timestamp.ts";
+import { rebuildTimestampedPdf, rebuildTimestampSteps } from "../pdf/doc-timestamp.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import type { StampFieldRecord } from "../pdf/render.ts";
 import { verifyAuditChainWithRedactions, type RedactedAuditEvent, type StoredAuditEvent } from "./audit-chain.ts";
@@ -15,6 +15,7 @@ import {
   type ExplorerHeaderAnswer,
 } from "./bitcoin/anchor-check.ts";
 import { classifyAccreditation, type AccreditationResult, type AccreditedTsaList } from "./accredited-tsa.ts";
+import { verifyEvidenceRecord, type ErsChainEntry } from "./ers.ts";
 import type { EvidenceManifest } from "./package.ts";
 import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
 import {
@@ -82,6 +83,10 @@ export interface EvidenceVerificationReport {
     externalAnchor: VerificationItemResult;
     /** Optional Bitcoin record (OpenTimestamps). Only an invalid result affects the overall status. */
     bitcoinAnchor: BitcoinAnchorCheck;
+    /** Optional RFC 4998 evidence record kept beside the ZIP. Only an invalid result affects the overall status. */
+    evidenceRecord: VerificationItemResult & { chain: ErsChainEntry[] };
+    /** Optional later final PDF: document.pdf plus timestamp steps only. Only an invalid result affects the overall status. */
+    pdfPrefix: VerificationItemResult;
   };
   unverifiedItems: string[];
 }
@@ -111,13 +116,22 @@ function readPackageEntriesFromDir(dirPath: string): Record<string, Uint8Array> 
   return entries;
 }
 
+/** The evidence record (.ers) and a later final PDF kept beside the ZIP. */
+export interface LongTermVerifyInput {
+  evidenceRecord?: Uint8Array;
+  pdf?: Uint8Array;
+}
+
+const NOT_PROVIDED = "not provided";
+
 /**
  * Fully independent, DB-free and network-free verifier for exported Evidence Packages.
  */
 export async function verifyEvidencePackageOffline(
   input: { zipBytes: Uint8Array } | { dirPath: string },
   trustBundle: VerifierTrustBundle = {},
-  bitcoin: BitcoinVerifyInput = {}
+  bitcoin: BitcoinVerifyInput = {},
+  longTerm: LongTermVerifyInput = {}
 ): Promise<EvidenceVerificationReport> {
   const verifiedAt = new Date().toISOString();
   const unverifiedItems: string[] = [];
@@ -226,7 +240,10 @@ export async function verifyEvidencePackageOffline(
   };
 
   // 7. RFC 3161 TSA verification (optional / non-blocking)
+  const trustedTsaRootPems = [...bundledTsaRootPems(), ...(trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : [])];
   let tsaTimestamp: EvidenceVerificationReport["checks"]["tsaTimestamp"];
+  /** Certificate expiry of the ZIP's own token, only when this verifier verified it. */
+  let innerTokenNotAfter: string | undefined;
   if (files["tsa/response.tsr"] && files["tsa/meta.json"]) {
     const meta = JSON.parse(Buffer.from(files["tsa/meta.json"]).toString("utf8")) as {
       commitmentSaltB64: string;
@@ -243,12 +260,13 @@ export async function verifyEvidencePackageOffline(
       commitmentPreimage: commitment.preimageBytes,
       expectedMessageImprint: new Uint8Array(Buffer.from(meta.messageImprint, "hex")),
       expectedNonceHex: meta.nonce,
-      trustedRootPems: [...bundledTsaRootPems(), ...(trustBundle.trustedTsaRootPem ? [trustBundle.trustedTsaRootPem] : [])],
+      trustedRootPems: trustedTsaRootPems,
     });
     if (tsaVerify.status !== "valid") {
       // An unverified token never carries an accreditation claim.
       tsaTimestamp = { status: tsaVerify.status, detail: tsaVerify.reason };
     } else {
+      innerTokenNotAfter = tsaVerify.signerNotAfterIso;
       const claim = manifest.tsa.accredited as ClaimFields | null | undefined;
       // A claim that is present but malformed is reported as a mismatch and never shown.
       const malformed = isMalformedClaim(claim);
@@ -330,6 +348,16 @@ export async function verifyEvidencePackageOffline(
     : notProvidedAnchorCheck();
   const bitcoinAnchor: BitcoinAnchorCheck = { ...anchorCheck, notes: [...anchorCheck.notes, ...(bitcoin.notes ?? [])] };
 
+  // 11. Optional evidence record: its first archive timestamp must cover this very ZIP
+  const evidenceRecord = await checkEvidenceRecord(longTerm.evidenceRecord, packageSha256, {
+    trustedRootPems: trustedTsaRootPems,
+    ...(trustBundle.accreditedList ? { accreditedList: trustBundle.accreditedList } : {}),
+    ...(innerTokenNotAfter ? { innerTokenNotAfter } : {}),
+  });
+
+  // 12. Optional later final PDF: the ZIP's document.pdf plus timestamp steps only
+  const pdfPrefix = longTerm.pdf ? await checkPdfPrefix(pdfBytes, longTerm.pdf) : { status: "indeterminate" as const, detail: NOT_PROVIDED };
+
   // Overall status rollup
   const statuses: TrustBundleVerifyStatus[] = [
     packageStructure.status,
@@ -340,6 +368,8 @@ export async function verifyEvidencePackageOffline(
     externalAnchor.status,
     ...(tsaTimestamp.status === "invalid" ? (["invalid"] as const) : []),
     ...(bitcoinAnchor.status === "invalid" ? (["invalid"] as const) : []),
+    ...(evidenceRecord.status === "invalid" ? (["invalid"] as const) : []),
+    ...(pdfPrefix.status === "invalid" ? (["invalid"] as const) : []),
     ...signerConsents.map((c) => c.status),
   ];
 
@@ -371,6 +401,8 @@ export async function verifyEvidencePackageOffline(
       signerConsents,
       externalAnchor,
       bitcoinAnchor,
+      evidenceRecord,
+      pdfPrefix,
     },
     unverifiedItems,
   };
@@ -381,6 +413,40 @@ type ClaimFields = Partial<Record<"service_id" | "service_name" | "list_date", u
 /** A claim that is present without all three fields as non-empty strings. */
 function isMalformedClaim(claim: ClaimFields | null | undefined): boolean {
   return !!claim && ![claim.service_id, claim.service_name, claim.list_date].every((v) => typeof v === "string" && v !== "");
+}
+
+async function checkEvidenceRecord(
+  record: Uint8Array | undefined,
+  packageSha256: string | null,
+  opts: Parameters<typeof verifyEvidenceRecord>[2]
+): Promise<EvidenceVerificationReport["checks"]["evidenceRecord"]> {
+  if (!record) return { status: "indeterminate", detail: NOT_PROVIDED, chain: [] };
+  if (packageSha256 === null) {
+    return { status: "indeterminate", detail: "A directory has no ZIP SHA-256 for the evidence record; verify the ZIP itself", chain: [] };
+  }
+  const res = await verifyEvidenceRecord(record, new Uint8Array(Buffer.from(packageSha256, "hex")), opts);
+  // Each entry's accreditation was judged on a verified token; one with an empty field is hidden, as for the ZIP's token.
+  const chain = res.chain.map((e) =>
+    e.accredited && isMalformedClaim({ service_id: e.accredited.serviceId, service_name: e.accredited.serviceName, list_date: e.accredited.listDate })
+      ? { ...e, accredited: null }
+      : e
+  );
+  return { ...res, chain };
+}
+
+async function checkPdfPrefix(documentPdf: Uint8Array, pdf: Uint8Array): Promise<VerificationItemResult> {
+  if (pdf.length < documentPdf.length || !Buffer.from(documentPdf).equals(pdf.subarray(0, documentPdf.length))) {
+    return { status: "invalid", detail: "PDF_PREFIX_MISMATCH" };
+  }
+  try {
+    // Never a bare prefix match: an appended revision could change page content. Every step is rebuilt byte for byte.
+    if (Buffer.from(await rebuildTimestampSteps(documentPdf, pdf)).equals(pdf)) {
+      return { status: "valid", detail: "The PDF is document.pdf with only document timestamps and their validation data appended" };
+    }
+  } catch {
+    // An appended part that does not read as timestamp steps is reported below.
+  }
+  return { status: "invalid", detail: "PDF_APPENDED_CONTENT_NOT_TIMESTAMPS" };
 }
 
 async function checkFinalPdfRendering(
@@ -467,6 +533,8 @@ function buildFatalReport(verifiedAt: string, reason: string): EvidenceVerificat
       signerConsents: [],
       externalAnchor: { status: "indeterminate", detail: "Skipped due to structure error" },
       bitcoinAnchor: notProvidedAnchorCheck(),
+      evidenceRecord: { status: "indeterminate", detail: "Skipped due to structure error", chain: [] },
+      pdfPrefix: { status: "indeterminate", detail: "Skipped due to structure error" },
     },
     unverifiedItems: [reason],
   };
