@@ -5,7 +5,7 @@ import type {
 } from "@simplewebauthn/server";
 import { z } from "zod";
 import { lookupActiveInvite, lookupSignedInvite } from "../../auth/invitations.ts";
-import { listActiveSignerGroupCredentials } from "../../auth/webauthn.ts";
+import { createWebAuthnAuthenticationChallenge, listActiveSignerGroupCredentials } from "../../auth/webauthn.ts";
 import {
   confirmSigningIntent,
   createInviteSignerWebAuthnRegOptions,
@@ -19,6 +19,7 @@ import {
 } from "../../contracts/workflow.ts";
 import { inviteStatusOf } from "../../contracts/signer-portal.ts";
 import { formatContentDisposition, HttpError } from "../middleware/security.ts";
+import { verifyAndStartSignerSession } from "./signer-portal.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
 function toWorkflowDeps(services: ApiServices): WorkflowDeps {
@@ -100,6 +101,29 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       notice:
         "WebAuthnパスキーによる認証は認証器の所持・ユーザー検証を示すものであり、単独で自然人の実名・代表権を証明するものではありません。招待者の確認根拠とあわせて証跡に記録されます。",
     });
+  });
+
+  // Signer dashboard login from a signed invite URL: the passkey of the invited signer's group.
+  r.post("/:token/portal/options", async (c) => {
+    const signed = lookupSignedInvite(services.db, c.req.param("token"));
+    if (!signed) throw new HttpError(409, "INVITE_NOT_SIGNED", "This invitation has not been signed yet");
+    if (listActiveSignerGroupCredentials(services.db, signed.signerIdentityId).length === 0) {
+      throw new HttpError(409, "NO_SIGNER_PASSKEY", "No active passkey for this signer");
+    }
+    const res = await createWebAuthnAuthenticationChallenge(services.db, {
+      flowType: "auth_signer",
+      rpId: services.config.rpId,
+      expectedOrigin: services.config.expectedOrigin,
+      signerIdentityId: signed.signerIdentityId,
+    });
+    return c.json({ challengeId: res.challengeId, options: res.options });
+  });
+
+  r.post("/:token/portal/verify", async (c) => {
+    const signed = lookupSignedInvite(services.db, c.req.param("token"));
+    if (!signed) throw new HttpError(409, "INVITE_NOT_SIGNED", "This invitation has not been signed yet");
+    const body = z.object({ challengeId: z.string().min(1), response: z.unknown() }).parse(await c.req.json());
+    return verifyAndStartSignerSession(services, c, body, signed.signerIdentityId);
   });
 
   r.get("/:token/document", (c) => {
