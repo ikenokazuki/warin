@@ -214,6 +214,25 @@ export interface AuditChainVerifyResult {
   error?: string;
 }
 
+/** Every column of a record that its CBOR also holds: each must equal the CBOR's (metadata is only in the CBOR). */
+const EVENT_COLUMNS = [
+  "schema_version",
+  "sequence",
+  "id",
+  "tenant_id",
+  "actor_id",
+  "actor_role",
+  "auth_method",
+  "event_type",
+  "object_type",
+  "object_id",
+  "document_version",
+  "document_sha256",
+  "intent_event_id",
+  "time_source",
+  "created_at",
+] as const satisfies ReadonlyArray<keyof StoredAuditEvent>;
+
 /**
  * Pure verifier for an ordered or exported list of audit events.
  * Detects missing sequence numbers, reordering, payload tampering, and hash breaks.
@@ -224,13 +243,7 @@ function checkFullEvent(ev: StoredAuditEvent, expectedSeq: number, expectedPrevH
   const cborBytes = ev.event_cbor instanceof Uint8Array ? ev.event_cbor : new Uint8Array(ev.event_cbor);
   // Re-encode decoded canonical payload to verify deterministic encoding integrity
   const decoded = decodeStrictCbor<Record<string, unknown>>(cborBytes);
-  if (
-    decoded["id"] !== ev.id ||
-    decoded["sequence"] !== ev.sequence ||
-    decoded["event_type"] !== ev.event_type ||
-    decoded["object_id"] !== ev.object_id ||
-    decoded["created_at"] !== ev.created_at
-  ) {
+  if (EVENT_COLUMNS.some((k) => decoded[k] !== ev[k])) {
     return `EVENT_COLUMN_CBOR_MISMATCH at sequence=${ev.sequence}`;
   }
   if (!timingSafeEqualHex(computeEventHash(expectedPrevHash, cborBytes), ev.event_hash)) {
