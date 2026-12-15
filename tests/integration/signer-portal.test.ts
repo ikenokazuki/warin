@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { createSignerSession, revokeSignerSession, verifySignerSession } from "../../src/auth/signer-sessions.ts";
 import { resetSignerPasskeys } from "../../src/contracts/workflow.ts";
-import { uuidv7 } from "../../src/crypto/hashing.ts";
+import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
+import { sha256Hex, uuidv7 } from "../../src/crypto/hashing.ts";
 import {
+  addFrozenContract,
   callApi,
   confirmIntentWithPasskey,
   createFrozenContract,
@@ -323,6 +325,104 @@ describe("signer session lifetime", () => {
       const c = mk(t0);
       revokeSignerSession(env.db, c.session.id);
       expect(verifySignerSession(env.db, c.rawToken, t0 + 1000)).toBeNull();
+    } finally {
+      env.close();
+    }
+  });
+});
+
+describe("signer dashboard API", () => {
+  async function dashboard() {
+    const { env, fc, auth, authB } = await setup();
+    await confirmIntentWithPasskey(env, fc.signers[1]!.inviteToken, authB);
+    // Same email as party A, still unsigned; plus a contract of other people.
+    const pending = await addFrozenContract(env, {
+      tenantId: fc.tenantId,
+      ownerUserId: fc.ownerUserId,
+      parties: [PARTIES[0]!, { displayName: "丙 秘密", organizationName: "丙株式会社", email: "c@example.jp" }],
+    });
+    const other = await addFrozenContract(env, {
+      tenantId: fc.tenantId,
+      ownerUserId: fc.ownerUserId,
+      parties: [
+        { displayName: "丁 一郎", organizationName: "丁株式会社", email: "d@example.jp" },
+        { displayName: "戊 二郎", organizationName: "戊株式会社", email: "e@example.jp" },
+      ],
+    });
+    const cookie = cookieOf(await dashboardLogin(env, auth));
+    return { env, fc, pending, other, cookie, admin: sessionFor(env, fc.tenantId, fc.ownerUserId) };
+  }
+  const audit = (env: TestEnv, contractId: string) =>
+    env.db
+      .query("SELECT event_cbor FROM audit_events WHERE event_type = 'SIGNER_PORTAL_DOWNLOAD' AND object_id = ?1")
+      .all(contractId) as Array<{ event_cbor: Uint8Array }>;
+
+  test("lists the group's contracts only, without other signers' details", async () => {
+    const { env, fc, pending, other, cookie } = await dashboard();
+    try {
+      const res = await get(env, "/signer-portal/contracts", { Cookie: cookie });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).not.toContain("丙 秘密");
+      expect(text).not.toContain("c@example.jp");
+      const { contracts } = JSON.parse(text) as { contracts: Array<Record<string, any>> };
+      expect(contracts.map((x) => x.contractId).sort()).toEqual([fc.contractId, pending.contractId].sort());
+      expect(contracts.map((x) => x.contractId)).not.toContain(other.contractId);
+      const done = contracts.find((x) => x.contractId === fc.contractId)!;
+      const wait = contracts.find((x) => x.contractId === pending.contractId)!;
+      expect(done.contractStatus).toBe("SIGNED");
+      expect(done.signedCount).toBe(2);
+      expect(done.signerCount).toBe(2);
+      expect(done.ownStatus).toBe("SIGNED");
+      expect(done.downloads.zipSha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(done.downloads.ers).toBe(false);
+      expect(done.downloads.tsa.label).toBeNull();
+      expect(wait.downloads).toBeNull();
+      expect(wait.signedCount).toBe(0);
+      expect(Object.keys(wait).sort()).toEqual(
+        ["completedAt", "contractId", "contractStatus", "downloads", "ownSignedAt", "ownStatus", "signedCount", "signerCount", "title"]
+      );
+    } finally {
+      env.close();
+    }
+  });
+
+  test("a completed contract's files match the admin downloads and are audited", async () => {
+    const { env, fc, cookie, admin } = await dashboard();
+    try {
+      const pdf = await get(env, `/signer-portal/contracts/${fc.contractId}/final.pdf`, { Cookie: cookie });
+      expect(pdf.status).toBe(200);
+      const row = env.db.query("SELECT final_pdf_sha256 FROM contract_documents WHERE contract_id = ?1").get(fc.contractId) as {
+        final_pdf_sha256: string;
+      };
+      expect(sha256Hex(new Uint8Array(await pdf.arrayBuffer()))).toBe(row.final_pdf_sha256);
+
+      const zip = new Uint8Array(await (await get(env, `/signer-portal/contracts/${fc.contractId}/evidence.zip`, { Cookie: cookie })).arrayBuffer());
+      const adminZip = new Uint8Array(await (await callApi(env.app, `/contracts/${fc.contractId}/evidence`, { session: admin })).arrayBuffer());
+      expect(zip).toEqual(adminZip);
+
+      expect(audit(env, fc.contractId).map((a) => (decodeStrictCbor(a.event_cbor) as any).metadata.kind)).toEqual(["pdf", "zip"]);
+      const stages = (await (await callApi(env.app, `/contracts/${fc.contractId}/stages`, { session: admin })).json()) as {
+        events: Array<{ event_type: string }>;
+      };
+      expect(stages.events.map((e) => e.event_type)).toContain("SIGNER_PORTAL_DOWNLOAD");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("foreign contracts are 404, unfinished ones 409, no session 401", async () => {
+    const { env, fc, pending, other, cookie } = await dashboard();
+    try {
+      for (const file of ["final.pdf", "evidence.zip", "evidence.zip.ots"]) {
+        expect((await get(env, `/signer-portal/contracts/${other.contractId}/${file}`, { Cookie: cookie })).status).toBe(404);
+        const r = await get(env, `/signer-portal/contracts/${pending.contractId}/${file}`, { Cookie: cookie });
+        expect(r.status).toBe(409);
+        expect(((await r.json()) as { error?: { code?: string } | string }).error).toBeDefined();
+        expect((await get(env, `/signer-portal/contracts/${fc.contractId}/${file}`, {})).status).toBe(401);
+      }
+      expect(audit(env, other.contractId)).toHaveLength(0);
+      expect(audit(env, pending.contractId)).toHaveLength(0);
     } finally {
       env.close();
     }
