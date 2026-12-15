@@ -32,7 +32,7 @@ function derToPem(der: Uint8Array, label: string): string {
 
 /** tamper: sign tokens whose content-type attribute or ESS signing-certificate-v2 hash is wrong (verification must refuse them). */
 export async function createTestTsa(
-  opts: { notAfter?: Date; subjectCn?: string; ocspUrl?: string; crlUrl?: string; tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean } } = {}
+  opts: { notAfter?: Date; genTime?: () => Date; subjectCn?: string; ocspUrl?: string; crlUrl?: string; tamper?: { contentTypeOid?: string; wrongEssCertHash?: boolean } } = {}
 ): Promise<TestTsa> {
   const alg = {
     name: "RSASSA-PKCS1-v1_5",
@@ -150,7 +150,7 @@ export async function createTestTsa(
         policy: "1.2.3.4.1",
         messageImprint: tsReq.messageImprint,
         serialNumber: new asn1js.Integer({ valueHex: crypto.randomBytes(8).buffer }),
-        genTime: new Date(),
+        genTime: opts.genTime?.() ?? new Date(),
         ...(tsReq.nonce ? { nonce: tsReq.nonce } : {}),
       });
       const tstRaw = new Uint8Array(tstInfo.toSchema().toBER(false));

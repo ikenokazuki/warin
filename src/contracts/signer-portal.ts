@@ -83,6 +83,7 @@ export function listSignerPortalContracts(
                 WHERE ba.contract_id = c.id AND ep.document_version = c.current_version) AS bitcoin_status,
               (SELECT ba.proof_ots IS NOT NULL FROM bitcoin_anchors ba JOIN evidence_packages ep ON ep.id = ba.evidence_package_id
                 WHERE ba.contract_id = c.id AND ep.document_version = c.current_version) AS has_ots,
+              EXISTS (SELECT 1 FROM evidence_records er WHERE er.contract_id = c.id AND er.document_version = c.current_version) AS has_ers,
               (SELECT gen_time FROM timestamp_receipts t WHERE t.contract_id = c.id AND t.status = 'attached' ORDER BY created_at DESC LIMIT 1) AS tsa_gen_time,
               (SELECT accredited_service_name FROM timestamp_receipts t WHERE t.contract_id = c.id AND t.status = 'attached' ORDER BY created_at DESC LIMIT 1) AS tsa_service_name,
               (SELECT accredited_list_date FROM timestamp_receipts t WHERE t.contract_id = c.id AND t.status = 'attached' ORDER BY created_at DESC LIMIT 1) AS tsa_list_date,
@@ -105,6 +106,7 @@ export function listSignerPortalContracts(
     signed_count: number;
     bitcoin_status: string | null;
     has_ots: number | null;
+    has_ers: number;
     tsa_gen_time: string | null;
     tsa_service_name: string | null;
     tsa_list_date: string | null;
@@ -125,7 +127,7 @@ export function listSignerPortalContracts(
         ? {
             zipSha256: zip.sha256,
             ots: r.has_ots === 1,
-            ers: false,
+            ers: r.has_ers === 1,
             tsa: { genTime: r.tsa_gen_time, label:
                 r.tsa_attached === 0
                   ? null
