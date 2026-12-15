@@ -158,6 +158,9 @@ export function BitcoinCheckResult({ check }: { check: BitcoinCheckView }) {
       {check.notes.includes("BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER") && (
         <p>このサーバーでは Bitcoin の照合を有効にしていません。下の方法でご自身で確かめられます。</p>
       )}
+      {check.notes.includes("BITCOIN_LOOKUP_BUSY") && (
+        <p>ほかの検証が Bitcoin のブロックを照会中だったため、今回は照会していません。少し待ってからもう一度お試しいただくか、下の方法でご自身で確かめられます。</p>
+      )}
       {aboutThisZip && <ExplorerLinkList links={check.links} />}
       {aboutThisZip && check.transaction && (
         <p>
