@@ -6,6 +6,8 @@ import { buildRfc3161TimeStampReq, timeStampTokenFromResponse } from "../../src/
 import { createTestTsa, type TestTsa } from "../helpers/test-tsa.ts";
 
 const sha = (b: Uint8Array) => new Uint8Array(createHash("sha256").update(b).digest());
+const t0 = Date.now();
+const day = 86_400_000;
 const zip = sha(new TextEncoder().encode("zip"));
 const stampWith = (tsa: TestTsa) => async (imprint: Uint8Array) =>
   timeStampTokenFromResponse(await tsa.provider.submit(buildRfc3161TimeStampReq(imprint).tsqDer));
@@ -44,16 +46,16 @@ describe("RFC 4998 evidence record", () => {
   });
 
   test("refuses a renewal after the previous certificate expired", async () => {
-    const first = await createTestTsa({ notAfter: new Date("2027-01-01T00:00:00Z") });
-    const second = await createTestTsa({ genTime: () => new Date("2027-02-01T00:00:00Z") });
+    const first = await createTestTsa({ notAfter: new Date(t0 + 10 * day) });
+    const second = await createTestTsa({ genTime: () => new Date(t0 + 20 * day) });
     const rec = await renewEvidenceRecord(await buildEvidenceRecord(zip, stampWith(first)), stampWith(second));
     const v = await verifyEvidenceRecord(rec, zip, { trustedRootPems: [first.rootPem, second.rootPem] });
     expect(v).toMatchObject({ status: "invalid", detail: "RENEWAL_AFTER_EXPIRY at 1" });
   });
 
   test("refuses a genTime that does not increase", async () => {
-    const a = await createTestTsa({ genTime: () => new Date("2027-03-01T00:00:00Z") });
-    const b = await createTestTsa({ genTime: () => new Date("2027-02-01T00:00:00Z") });
+    const a = await createTestTsa({ genTime: () => new Date(t0 + 20 * day) });
+    const b = await createTestTsa({ genTime: () => new Date(t0 + 10 * day) });
     const rec = await renewEvidenceRecord(await buildEvidenceRecord(zip, stampWith(a)), stampWith(b));
     expect(await verifyEvidenceRecord(rec, zip, { trustedRootPems: [a.rootPem, b.rootPem] })).toMatchObject({
       status: "invalid",
@@ -64,8 +66,15 @@ describe("RFC 4998 evidence record", () => {
   test("refuses a first timestamp made after the inner token's certificate expired", async () => {
     const tsa = await createTestTsa();
     const rec = await buildEvidenceRecord(zip, stampWith(tsa));
-    const v = await verifyEvidenceRecord(rec, zip, { trustedRootPems: [tsa.rootPem], innerTokenNotAfter: "2026-01-01T00:00:00Z" });
+    const v = await verifyEvidenceRecord(rec, zip, { trustedRootPems: [tsa.rootPem], innerTokenNotAfter: new Date(Date.now() - 86_400_000).toISOString() });
     expect(v).toMatchObject({ status: "invalid", detail: "RENEWAL_AFTER_EXPIRY at 0" });
+  });
+
+  test("an unreadable innerTokenNotAfter fails closed", async () => {
+    const tsa = await createTestTsa();
+    const rec = await buildEvidenceRecord(zip, stampWith(tsa));
+    const v = await verifyEvidenceRecord(rec, zip, { trustedRootPems: [tsa.rootPem], innerTokenNotAfter: "not-a-date" });
+    expect(v).toMatchObject({ status: "invalid", detail: "MALFORMED_RECORD: BAD_INNER_NOT_AFTER" });
   });
 
   test("a token that does not verify is invalid", async () => {
