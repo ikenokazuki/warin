@@ -171,7 +171,17 @@ const NOT_PROVIDED = "not provided";
 /**
  * Fully independent, DB-free and network-free verifier for exported Evidence Packages.
  */
-export async function verifyEvidencePackageOffline(
+export async function verifyEvidencePackageOffline(...args: Parameters<typeof verifyPackage>): Promise<EvidenceVerificationReport> {
+  try {
+    return await verifyPackage(...args);
+  } catch (err) {
+    // A file or manifest not in the shape Warin writes (a JSONL line that is no object, a manifest without a map the
+    // checks read) is not a package Warin sealed: invalid, as an unreadable archive is, never a server or CLI error.
+    return buildFatalReport(new Date().toISOString(), `PACKAGE_MALFORMED: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function verifyPackage(
   input: { zipBytes: Uint8Array } | { dirPath: string },
   trustBundle: VerifierTrustBundle = {},
   bitcoin: BitcoinVerifyInput = {},

@@ -577,4 +577,32 @@ describe("Evidence v4: the TSA files and the disclosed records are the package's
     }
   });
 
+  test("a JSONL line that is not an object, and a manifest without frozen_pdf or final_pdf, are invalid on the API and in the CLI", async () => {
+    const env = await createTestEnv("v4-malformed");
+    const dir = mkdtempSync(join(tmpdir(), "v4-malformed-"));
+    try {
+      const { files } = await sealedTwoPartyZip(env);
+      const audit = Buffer.from(files["audit-events.jsonl"]!).toString("utf8");
+      const m = decodeStrictCbor<Record<string, unknown>>(files["evidence.cbor"]!);
+      const without = (key: string) => encodeCanonicalCbor(Object.fromEntries(Object.entries(m).filter(([k]) => k !== key)));
+      const cases = {
+        "a null line": zipSync({ ...files, "audit-events.jsonl": Buffer.from(audit + "null\n") }),
+        "a number line": zipSync({ ...files, "audit-events.jsonl": Buffer.from("5\n" + audit) }),
+        "no frozen_pdf": zipSync({ ...files, "evidence.cbor": without("frozen_pdf") }),
+        "no final_pdf": zipSync({ ...files, "evidence.cbor": without("final_pdf") }),
+        "a record whose CBOR does not decode": zipSync({ ...files, "audit-events.jsonl": Buffer.from(audit.replace(/"event_cbor_b64":"[^"]*"/, '"event_cbor_b64":"AAAA"')) }),
+      };
+      const path = join(dir, "evidence.zip");
+      for (const [name, zip] of Object.entries(cases)) {
+        const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: zip }) });
+        const overall = res.status === 200 ? ((await res.json()) as { overallStatus: string }).overallStatus : null;
+        writeFileSync(path, zip);
+        const run = spawnSync("bun", ["run", "cli/verify.ts", "--package", path], { cwd: process.cwd(), encoding: "utf8" });
+        expect({ name, http: res.status, overall, cliExit: run.status }).toEqual({ name, http: 200, overall: "invalid", cliExit: 1 });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      env.close();
+    }
+  });
 });
