@@ -42,7 +42,7 @@ start_container() {
     --cap-drop=ALL \
     --security-opt no-new-privileges \
     --pids-limit=128 \
-    --memory=512m \
+    --memory=1g \
     --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
     --secret jc-smoke-data-mwk,type=mount,target=/run/secrets/data-mwk,uid=10001,gid=10001,mode=0400 \
     -v "$DATA_DIR:/data" \

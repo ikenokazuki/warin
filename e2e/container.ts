@@ -57,7 +57,7 @@ export async function startContainer(): Promise<void> {
     "run", "-d", "--name", NAME,
     "-p", `127.0.0.1:${PORT}:3000`,
     "--read-only", "--cap-drop=ALL", "--security-opt", "no-new-privileges",
-    "--pids-limit=128", "--memory=512m",
+    "--pids-limit=128", "--memory=1g",
     "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
     // No name resolution: nothing in the run may reach a calendar, an explorer or a TSA.
     "--dns", "127.0.0.1",

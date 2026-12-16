@@ -647,6 +647,15 @@ const PDF_REASONS: Array<[string, string]> = [
   ["PDF_APPENDED_CONTENT_NOT_TIMESTAMPS", "先頭は一致しますが、後ろにタイムスタンプ以外の追記があります"],
   ["PDF_TOO_MANY_TIMESTAMPS", "後ろに足したタイムスタンプが 100 回を超えるため、確かめていません"],
 ];
+/** Why the server left the whole ZIP unchecked (indeterminate, pointing at the CLI); null when it did not. */
+const ZIP_UNCHECKED_REASONS: Array<[string, string]> = [
+  ["ARCHIVE_TOO_LARGE", "この ZIP は大きいため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
+  ["VERIFY_RESOURCE_LIMIT", "確かめるのに多くのメモリか時間がかかるため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
+];
+const zipUncheckedText = (report: Record<string, unknown> | null) => {
+  const detail = (report?.["checks"] as { packageStructure?: { detail?: string } } | undefined)?.packageStructure?.detail ?? "";
+  return ZIP_UNCHECKED_REASONS.find(([code]) => detail.startsWith(code))?.[1] ?? null;
+};
 const reasonText = (reasons: Array<[string, string]>, detail: string) =>
   `${reasons.find(([code]) => detail.startsWith(code))?.[1] ?? "検証できませんでした"}（${detail}）`;
 
@@ -758,9 +767,7 @@ export function VerifyPage() {
         <input type="file" accept=".pdf,application/pdf" onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)} />
         <button type="submit" className="btn btn-primary">検証を実行</button>
       </form>
-      {(report?.["checks"] as { packageStructure?: { detail?: string } } | undefined)?.packageStructure?.detail?.startsWith("ARCHIVE_TOO_LARGE") && (
-        <p>ZIP: 判定不能（この ZIP は大きいため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください）</p>
-      )}
+      {zipUncheckedText(report) && <p>ZIP: 判定不能（{zipUncheckedText(report)}）</p>}
       {auditCountsOf(report) && (
         <p>監査記録: 全文 {auditCountsOf(report)!.disclosedCount} 件・伏せた {auditCountsOf(report)!.redactedCount} 件</p>
       )}

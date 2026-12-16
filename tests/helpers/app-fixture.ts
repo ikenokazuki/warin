@@ -30,6 +30,7 @@ import {
 import { openDatabase } from "../../src/db/database.ts";
 import type { BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
 import type { TsaOverrides } from "../../src/evidence/tsa-settings.ts";
+import type { ChildLimits } from "../../src/evidence/verify-child.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
@@ -49,7 +50,7 @@ export interface TestEnv {
 /** One app + workflow deps sharing a throwaway data dir. Call close() in finally. */
 export async function createTestEnv(
   prefix: string,
-  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides } = {}
+  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits } = {}
 ): Promise<TestEnv> {
   const setupToken = "setupToken" in opts ? opts.setupToken : TEST_SETUP_TOKEN;
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
@@ -75,6 +76,7 @@ export async function createTestEnv(
     ...(setupToken ? { setupToken } : {}),
     ...(opts.bitcoinNetwork ? { bitcoinNetwork: opts.bitcoinNetwork } : {}),
     ...(opts.tsa ? { tsa: opts.tsa } : {}),
+    ...(opts.verifyLimits ? { verifyLimits: opts.verifyLimits } : {}),
   });
   const deps: WorkflowDeps = {
     db,
