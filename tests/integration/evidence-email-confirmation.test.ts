@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { unzipSync, zipSync } from "fflate";
 import { APP_PROTOCOL_CONSTANTS } from "../../src/config/env.ts";
 import { confirmSigningIntent, createSigningIntentChallenge, declareSignerIdentityAndReview } from "../../src/contracts/workflow.ts";
@@ -22,6 +23,7 @@ import {
   pqConsentSignatureB64,
   registerSignerPasskey,
   sealedPackageId,
+  sessionFor,
   TEST_ORIGIN,
   TEST_RP_ID,
   type FrozenContract,
@@ -152,6 +154,55 @@ describe("evidence with email confirmation", () => {
       expect(intentOf(files, consentDir(fc, 0)).emailConfirmation).toEqual({ status: "skipped", reason: "signer_cannot_send" });
       expect(intentOf(files, consentDir(fc, 1)).emailConfirmation).toEqual({ status: "not_applicable" });
       expect(Object.keys(files).filter((n) => n.includes("email-"))).toEqual([]);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("writes the email confirmation into the certificate", async () => {
+    const { env, fc } = await setup("eec-cert", true);
+    try {
+      const token = fc.signers[0]!.inviteToken;
+      const auth = await registerSignerPasskey(env, token);
+      await sendConfirmation(env, token);
+      await confirmIntentWithPasskey(env, token, auth);
+      const { files } = loadEvidenceZip(env, sealedPackageId(env, fc.contractId));
+      const cert = JSON.parse(Buffer.from(files["completion-certificate.json"]!).toString("utf8")) as {
+        schemaVersion: number;
+        parties: Array<{ emailConfirmation: Record<string, unknown> }>;
+      };
+      expect(cert.schemaVersion).toBe(3);
+      expect(cert.parties[0]!.emailConfirmation).toEqual({
+        status: "confirmed",
+        nameClass: "domain",
+        dkimDomain: "example.jp",
+        label: "確認済み（ドメインの署名: example.jp）",
+      });
+      const pdf = await getDocument({ data: new Uint8Array(files["completion-certificate.pdf"]!), useSystemFonts: true }).promise;
+      let text = "";
+      for (let i = 1; i <= pdf.numPages; i++) text += (await (await pdf.getPage(i)).getTextContent()).items.map((it) => ("str" in it ? it.str : "")).join("");
+      expect(text).toContain("メールアドレスの確認: 確認済み（ドメインの署名: example.jp）");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("shows the state in the contract detail", async () => {
+    const { env, fc } = await setup("eec-detail", true, [A, B]);
+    try {
+      const token = fc.signers[0]!.inviteToken;
+      const auth = await registerSignerPasskey(env, token);
+      await sendConfirmation(env, token);
+      await confirmIntentWithPasskey(env, token, auth);
+      const res = await callApi(env.app, `/contracts/${fc.contractId}`, { session: sessionFor(env, fc.tenantId, fc.ownerUserId) });
+      const { signers } = (await res.json()) as { signers: Array<{ emailConfirmation: Record<string, unknown> }> };
+      expect(signers[0]!.emailConfirmation).toEqual({
+        status: "confirmed",
+        nameClass: "domain",
+        dkimDomain: "example.jp",
+        label: "確認済み（ドメインの署名: example.jp）",
+      });
+      expect(signers[1]!.emailConfirmation).toEqual({ status: "pending", label: "未確認" });
     } finally {
       env.close();
     }

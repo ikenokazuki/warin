@@ -2,6 +2,8 @@ import type { Database } from "bun:sqlite";
 import { pickSigningCredential } from "../auth/webauthn.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import type { MxResolver } from "../email/dns.ts";
+import { emailConfirmationLabel, type EmailConfirmationView } from "../email/labels.ts";
+import type { IntentEmailConfirmation } from "./workflow.ts";
 import { findConfirmation, getEmailConfirmSettings, hasSkip } from "../email/store.ts";
 
 export type SignerEmailState =
@@ -102,4 +104,33 @@ export function composeLinksOf(o: { provider: MailProvider; invitedEmail: string
     default:
       return { composeUrl: null, mailtoUrl };
   }
+}
+
+export type EmailConfirmationShown = {
+  status: "confirmed" | "skipped" | "not_applicable" | "pending";
+  nameClass?: "domain" | "workspace";
+  dkimDomain?: string;
+  label: string;
+};
+
+export function shownEmailConfirmation(c: EmailConfirmationView): EmailConfirmationShown {
+  return {
+    status: c.status,
+    ...(c.status === "confirmed" ? { nameClass: c.nameClass, dkimDomain: c.dkimDomain } : {}),
+    label: emailConfirmationLabel(c),
+  };
+}
+
+/** What a sealed intent says; an intent from before v0.7.0 (v3) has no field, so the feature did not apply. */
+export function sealedEmailConfirmation(canonicalIntentJson: string | null | undefined): IntentEmailConfirmation {
+  const c = canonicalIntentJson ? (JSON.parse(canonicalIntentJson) as { emailConfirmation?: IntentEmailConfirmation }).emailConfirmation : undefined;
+  return c ?? { status: "not_applicable" };
+}
+
+/** The state of a signer who has not signed yet: needed and after_passkey are both "pending". */
+export function pendingEmailConfirmation(s: SignerEmailState): EmailConfirmationView {
+  if (s.state === "confirmed") {
+    return { status: "confirmed", nameClass: s.nameClass, dkimDomain: s.dkimDomain, dkimSelector: "", mailSha256: "", receivedAt: s.confirmedAt };
+  }
+  return s.state === "skipped" ? { status: "skipped", reason: "signer_cannot_send" } : s.state === "not_applicable" ? { status: "not_applicable" } : { status: "pending" };
 }

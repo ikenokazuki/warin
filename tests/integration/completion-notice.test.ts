@@ -80,7 +80,7 @@ describe("Completion notice and invite message endpoints", () => {
         schemaVersion: number;
         parties: Array<{ signerId: string; agreedServerRecordedAt: string }>;
       };
-      expect(cert.schemaVersion).toBe(2);
+      expect(cert.schemaVersion).toBe(3);
       expect(cert.parties).toHaveLength(2);
 
       const pdf = await getDocument({ data: new Uint8Array(files["completion-certificate.pdf"]!), useSystemFonts: true }).promise;

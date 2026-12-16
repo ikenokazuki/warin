@@ -6,6 +6,7 @@ import { sha256Hex, uuidv7 } from "../crypto/hashing.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
 import { loadJapanesePdfFont } from "../pdf/font.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
+import { sealedEmailConfirmation, shownEmailConfirmation, type EmailConfirmationShown } from "../contracts/email-confirmation.ts";
 import { formatJapanTime } from "../contracts/messages.ts";
 import { appendAuditEvent } from "./audit-chain.ts";
 import { accreditationLabel, type AccreditationResult } from "./accredited-tsa.ts";
@@ -34,6 +35,8 @@ export interface CompletionCertificateParty {
   signerKeyFingerprint: string;
   agreedServerRecordedAt: string;
   intentEventId: string;
+  /** What the signer's sealed intent says about the confirmation mail. */
+  emailConfirmation: EmailConfirmationShown & { status: "confirmed" | "skipped" | "not_applicable" };
 }
 
 /**
@@ -172,6 +175,7 @@ async function renderCertificatePdf(payload: CompletionCertificatePayload): Prom
       `   同意の署名（パスキーと耐量子の鍵）: ${p.signerKeyFingerprint ? `あり（鍵の指紋 ${p.signerKeyFingerprint}）` : "なし"}`,
       8.5
     );
+    writeLine(`   メールアドレスの確認: ${p.emailConfirmation.label}`, 8.5);
     writeLine(`   Intent Event: ${p.intentEventId}`, 8);
   }
   y -= 6;
@@ -395,7 +399,7 @@ export async function issueCompletionCertificate(
   const parties: CompletionCertificateParty[] = signers.map((s) => {
     const intent = db
       .query(
-        `SELECT i.id, i.auth_method, i.confirmed_at, wc.public_key, wc.mldsa65_public_key
+        `SELECT i.id, i.auth_method, i.confirmed_at, i.canonical_intent_json, wc.public_key, wc.mldsa65_public_key
          FROM signature_intents i
          LEFT JOIN webauthn_credentials wc ON wc.credential_id = i.webauthn_credential_id
          WHERE i.contract_signer_id = ?1 AND i.confirmed_at IS NOT NULL AND i.consumed_at IS NOT NULL
@@ -405,6 +409,7 @@ export async function issueCompletionCertificate(
       id: string;
       auth_method: string;
       confirmed_at: string;
+      canonical_intent_json: string;
       public_key: Uint8Array | null;
       mldsa65_public_key: Uint8Array | null;
     } | null;
@@ -432,6 +437,7 @@ export async function issueCompletionCertificate(
           : "",
       agreedServerRecordedAt: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
       intentEventId: intent?.id ?? "",
+      emailConfirmation: shownEmailConfirmation(sealedEmailConfirmation(intent?.canonical_intent_json)) as CompletionCertificateParty["emailConfirmation"],
     };
   });
 

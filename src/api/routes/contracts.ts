@@ -18,6 +18,7 @@ import {
   type ContractSearchQuery,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
+import { pendingEmailConfirmation, sealedEmailConfirmation, shownEmailConfirmation, signerEmailStateForInvite } from "../../contracts/email-confirmation.ts";
 import { bitcoinProofOf, evidenceRecordOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
 import { buildCompletionNoticeMessage, buildInviteMessage } from "../../contracts/messages.ts";
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
@@ -178,7 +179,23 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
          FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
          WHERE cs.contract_id = ?1 ORDER BY cs.sequence ASC`
       )
-      .all(id);
+      .all(id) as Array<Record<string, unknown> & { id: string; signer_status: string; signer_identity_id: string }>;
+    // DB only: no DNS, no requests.
+    const signersShown = signers.map((s) => {
+      const sealed =
+        s.signer_status === "SIGNED"
+          ? (services.db
+              .query(
+                "SELECT canonical_intent_json FROM signature_intents WHERE contract_signer_id = ?1 AND confirmed_at IS NOT NULL AND consumed_at IS NOT NULL ORDER BY consumed_at DESC LIMIT 1"
+              )
+              .get(s.id) as { canonical_intent_json: string } | null)
+          : null;
+      const view =
+        s.signer_status === "SIGNED"
+          ? sealedEmailConfirmation(sealed?.canonical_intent_json)
+          : pendingEmailConfirmation(signerEmailStateForInvite(services.db, s.id, s.signer_identity_id));
+      return { ...s, emailConfirmation: shownEmailConfirmation(view) };
+    });
     const stampFields = services.db
       .query(
         "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2"
@@ -208,7 +225,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     return c.json({
       contract,
       documents,
-      signers,
+      signers: signersShown,
       stampFields,
       certificates,
       evidence,

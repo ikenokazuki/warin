@@ -906,6 +906,7 @@ export function ContractDetailPage() {
         organization_name: string;
         signer_status: string;
         signed_at: string | null;
+        emailConfirmation: { status: "confirmed" | "skipped" | "not_applicable" | "pending"; label: string };
       }>;
       certificates: Array<{ id: string; certificate_version: number }>;
       evidence: { id: string; manifest_sha256: string } | null;
@@ -1134,6 +1135,7 @@ export function ContractDetailPage() {
               <th>氏名 / 組織 / 役割</th>
               <th>状態</th>
               <th>締結時刻</th>
+              <th>メールアドレスの確認</th>
               <th>操作 / 招待リンク</th>
             </tr>
           </thead>
@@ -1151,6 +1153,11 @@ export function ContractDetailPage() {
                     </span>
                   </td>
                   <td>{s.signed_at ?? "-"}</td>
+                  <td>
+                    <span className={`badge ${s.emailConfirmation.status === "confirmed" ? "badge-valid" : s.emailConfirmation.status === "skipped" ? "badge-indeterminate" : ""}`}>
+                      {s.emailConfirmation.label}
+                    </span>
+                  </td>
                   <td>
                     {s.signer_status !== "SIGNED" && (
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
