@@ -104,10 +104,13 @@ jobs:
           podman pull ghcr.io/__REPO__@__DIGEST__
           ```
 
-          - 非 root の 1 プロセス (`UID 10001`) で動く distroless コンテナ。サーバーの署名鍵・証明書は持たない
+          - 非 root (`UID 10001`) で動く distroless コンテナ。サーバーの署名鍵・証明書は持たない。検証画面に送られた ZIP だけは、要求ごとに使い捨ての子プロセスで確かめる
           - 本人の端末の鍵による署名: パスキー (WebAuthn) と、パスキーの PRF から端末内で導く `ML-DSA-65` 鍵の両方で同意に署名
-          - 証拠パッケージ (`jp-contract-evidence-v3`) + 独立オフライン Verifier CLI（ZIP の SHA-256 を控えて照合）
-          - DigiCert RFC 3161 TSA オプトイン連携（`DigiCert Trusted Root G4` 同梱）
+          - 署名者のダッシュボード: 締結後も、招待 URL か `/signer` のパスキーのログインから、契約の状態と書類を取れる
+          - TSA は「認定 TSA（総務省の一覧のサービス）」「独自の TSA」「DigiCert」から 1 つ。「認定」は総務省の一覧と証明書の SHA-256 が完全に一致したときだけ表示
+          - 長期の時刻証明: 完成 PDF の文書タイムスタンプと DSS、PDF と ZIP（RFC 4998 の `.ers`）の自動の取り直し
+          - 証拠パッケージ (`jp-contract-evidence-v4`) + 独立オフライン Verifier CLI（ZIP の SHA-256 を控えて照合）
+          - 更新の手順と注意は README の 3 章、変更点は ROADMAP
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" docs/sbom.cdx.json --clobber
