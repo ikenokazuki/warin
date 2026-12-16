@@ -5,6 +5,8 @@ import { formatJapanTime } from "../src/contracts/messages.ts";
 import { sha256Hex } from "../src/crypto/hashing.ts";
 import { DEFAULT_BITCOIN_EXPLORERS, type BitcoinExplorer } from "../src/evidence/bitcoin/explorers.ts";
 import { fetchHeaderAnswers } from "../src/evidence/bitcoin/network.ts";
+import { createSystemDkimResolver } from "../src/email/dns.ts";
+import { markDkimKeysNotChecked, matchDkimKeysWithDns } from "../src/evidence/email-check.ts";
 import {
   SHA256_HEX,
   trustedTsaRootPemsOf,
@@ -24,6 +26,7 @@ function parseArgs(argv: string[]): {
   explorers: BitcoinExplorer[];
   ersPath?: string;
   pdfPath?: string;
+  offline: boolean;
 } {
   let packagePath = "";
   let packageSha256: string | undefined;
@@ -35,6 +38,7 @@ function parseArgs(argv: string[]): {
   const esploras: string[] = [];
   let ersPath: string | undefined;
   let pdfPath: string | undefined;
+  let offline = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -58,11 +62,13 @@ function parseArgs(argv: string[]): {
       ersPath = argv[++i]!;
     } else if (arg === "--pdf" && argv[i + 1]) {
       pdfPath = argv[++i]!;
+    } else if (arg === "--offline") {
+      offline = true;
     }
   }
   if (!packagePath) {
     console.error(
-      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--package-sha256 <sha256 from the completion notice>] [--trust-bundle <trust.json>] [--signer-fingerprint <signer-key-fingerprint>]... [--ots <evidence.zip.ots> [--bitcoin-check] [--bitcoin-esplora <https://.../api>]...] [--ers <evidence.zip.ers>] [--pdf <final.pdf>] [--json]"
+      "Usage: bun run cli/verify.ts --package <evidence.zip|dir> [--package-sha256 <sha256 from the completion notice>] [--trust-bundle <trust.json>] [--signer-fingerprint <signer-key-fingerprint>]... [--ots <evidence.zip.ots> [--bitcoin-check] [--bitcoin-esplora <https://.../api>]...] [--ers <evidence.zip.ers>] [--pdf <final.pdf>] [--offline] [--json]"
     );
     process.exit(2);
   }
@@ -94,6 +100,7 @@ function parseArgs(argv: string[]): {
     explorers,
     ...(ersPath ? { ersPath } : {}),
     ...(pdfPath ? { pdfPath } : {}),
+    offline,
   };
 }
 
@@ -144,12 +151,16 @@ async function main(): Promise<void> {
     ...(args.pdfPath ? { pdf: new Uint8Array(readFileSync(args.pdfPath)) } : {}),
   };
 
-  const report = await verifyEvidencePackageOffline(
+  const offlineReport = await verifyEvidencePackageOffline(
     zipBytes ? { zipBytes } : { dirPath: args.packagePath },
     trustBundle,
     bitcoin,
     longTerm
   );
+  // Only the DKIM key names of the confirmation mails go out, to the system's DNS resolver.
+  const report = args.offline
+    ? markDkimKeysNotChecked(offlineReport, "DNS を引いていません（--offline）。")
+    : await matchDkimKeysWithDns(offlineReport, createSystemDkimResolver());
 
   if (args.json) {
     console.log(JSON.stringify(report, null, 2));
@@ -182,6 +193,9 @@ async function main(): Promise<void> {
       console.log(
         `- Consent #${c.sequence}: ${c.status} (${c.detail}) key=${c.signerKeyFingerprint}`
       );
+    }
+    for (const c of report.checks.emailConfirmations) {
+      console.log(`- Email #${c.sequence}:     ${c.status} (${[c.state, c.dkimDomain, c.nameClass].filter(Boolean).join(", ")}) ${c.detail}`);
     }
     console.log(`- Anchor:       ${report.checks.externalAnchor.status} (${report.checks.externalAnchor.detail})`);
     const btc = report.checks.bitcoinAnchor;

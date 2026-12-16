@@ -699,6 +699,32 @@ function LongTermLines({ report }: { report: Record<string, unknown> | null }) {
   );
 }
 
+const EMAIL_STATE_TEXT: Record<string, string> = { confirmed: "確認済み", skipped: "送れないを選択", not_applicable: "対象外" };
+
+/** The confirmation mail per signer: state, the name the mail was signed in (d=), and the verifier's detail. */
+function EmailConfirmationRows({ report }: { report: Record<string, unknown> | null }) {
+  const rows = (report?.["checks"] as { emailConfirmations?: Array<{ signerId: string; sequence: number; state: string; status: string; detail: string; dkimDomain?: string }> } | undefined)
+    ?.emailConfirmations;
+  if (!rows?.length) return null;
+  return (
+    <table>
+      <thead>
+        <tr><th>署名者</th><th>メールアドレスの確認</th><th>署名の名義</th><th>内容</th></tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.signerId}>
+            <td>#{r.sequence}</td>
+            <td><span className={`badge badge-${r.status}`}>{r.status}</span> {EMAIL_STATE_TEXT[r.state] ?? r.state}</td>
+            <td className="mono">{r.dkimDomain ?? "—"}</td>
+            <td>{r.detail}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function VerifyPage() {
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [packageSha256, setPackageSha256] = useState("");
@@ -782,6 +808,7 @@ export function VerifyPage() {
       <TsaAccreditation report={report} />
       <DocTimestampLine report={report} />
       <LongTermLines report={report} />
+      <EmailConfirmationRows report={report} />
       {bitcoinCheckOf(report) && <BitcoinCheckResult check={bitcoinCheckOf(report)!} />}
       {report && <pre className="mono" style={{ marginTop: 16 }}>{JSON.stringify(report, null, 2)}</pre>}
     </div>

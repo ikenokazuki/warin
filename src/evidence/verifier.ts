@@ -15,6 +15,7 @@ import {
   type ExplorerHeaderAnswer,
 } from "./bitcoin/anchor-check.ts";
 import { classifyAccreditation, type AccreditationResult, type AccreditedTsaList } from "./accredited-tsa.ts";
+import { checkEmailConfirmation, type EmailConfirmationCheck } from "./email-check.ts";
 import { verifyEvidenceRecord, type ErsChainEntry } from "./ers.ts";
 import type { EvidenceManifest } from "./package.ts";
 import { EMAIL_CONFIRMATION_FILE_NAMES, SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
@@ -151,6 +152,8 @@ export interface EvidenceVerificationReport {
       accreditationMismatch?: boolean;
     };
     signerConsents: SignerConsentCheck[];
+    /** The confirmation mail per signer. Only an invalid result affects the overall status. */
+    emailConfirmations: EmailConfirmationCheck[];
     externalAnchor: VerificationItemResult;
     /** Optional Bitcoin record (OpenTimestamps). Only an invalid result affects the overall status. */
     bitcoinAnchor: BitcoinAnchorCheck;
@@ -596,6 +599,9 @@ export async function verifyEvidencePackageOffline(
     });
   }
 
+  // 8b. The confirmation mail per signer, against the signed intent
+  const emailConfirmations = await Promise.all(manifest.signers.map((s) => checkEmailConfirmation(s, files, isV5)));
+
   // 9. External anchor: the ZIP hash from the completion notice, or every signer's key fingerprint
   const packageSha256 = "zipBytes" in input ? sha256Hex(input.zipBytes) : null;
   const externalAnchor = checkExternalAnchor(trustBundle, packageSha256, signerConsents);
@@ -633,6 +639,7 @@ export async function verifyEvidencePackageOffline(
     ...(bitcoinAnchor.status === "invalid" ? (["invalid"] as const) : []),
     ...(evidenceRecord.status === "invalid" ? (["invalid"] as const) : []),
     ...(pdfPrefix.status === "invalid" ? (["invalid"] as const) : []),
+    ...(emailConfirmations.some((c) => c.status === "invalid") ? (["invalid"] as const) : []),
     ...signerConsents.map((c) => c.status),
   ];
 
@@ -668,6 +675,7 @@ export async function verifyEvidencePackageOffline(
       auditChain,
       tsaTimestamp,
       signerConsents,
+      emailConfirmations,
       externalAnchor,
       bitcoinAnchor,
       evidenceRecord,
@@ -852,6 +860,7 @@ export function buildFatalReport(
       },
       tsaTimestamp: { status: "indeterminate", detail: "Skipped due to structure error" },
       signerConsents: [],
+      emailConfirmations: [],
       externalAnchor: { status: "indeterminate", detail: "Skipped due to structure error" },
       bitcoinAnchor: notProvidedAnchorCheck(),
       evidenceRecord: { status: "indeterminate", detail: "Skipped due to structure error", chain: [] },

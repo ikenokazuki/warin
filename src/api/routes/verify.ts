@@ -8,8 +8,10 @@ import { isBitcoinAnchorEnabled } from "../../evidence/bitcoin/anchor-store.ts";
 import { DEFAULT_BITCOIN_NETWORK, defaultHeaderCache, fetchHeaderAnswers } from "../../evidence/bitcoin/network.ts";
 import { MAX_OTS_PROOF_BYTES } from "../../evidence/bitcoin/ots.ts";
 import { loadAccreditedTsaList } from "../../evidence/accredited-tsa.ts";
+import { markDkimKeysNotChecked, matchDkimKeysWithDns } from "../../evidence/email-check.ts";
+import { getEmailConfirmSettings } from "../../email/store.ts";
 import { registeredCustomTsaRootPems } from "../../evidence/tsa-settings.ts";
-import { SHA256_HEX, type BitcoinVerifyInput, type LongTermVerifyInput } from "../../evidence/verifier.ts";
+import { SHA256_HEX, type BitcoinVerifyInput, type EvidenceVerificationReport, type LongTermVerifyInput } from "../../evidence/verifier.ts";
 import { verifyPackageInChild } from "../../evidence/verify-child.ts";
 import { HttpError, requireSession } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
@@ -164,9 +166,10 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
         { "Retry-After": "5" }
       );
     }
+    let report: EvidenceVerificationReport;
     try {
       // In a child process with limits, never here: a crafted package can make a parser take GiB (pdf-lib has no bound).
-      const report = await verifyPackageInChild(
+      report = await verifyPackageInChild(
         [
           { zipBytes },
           {
@@ -182,10 +185,15 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
         ],
         services.verifyLimits
       );
-      return c.json(report);
     } finally {
       release();
     }
+    // After the slot, as the Bitcoin lookup comes before it: this waits on DNS, not on CPU. Only key names go out.
+    return c.json(
+      getEmailConfirmSettings(services.db).enabled
+        ? await matchDkimKeysWithDns(report, services.mail.resolveTxt)
+        : markDkimKeysNotChecked(report, "このサーバーでは鍵を DNS で確かめていません。コマンドの検証器で確かめてください。")
+    );
   });
 
   // The whole chain is checked one record at a time; only one page of records, newest first, is returned.
