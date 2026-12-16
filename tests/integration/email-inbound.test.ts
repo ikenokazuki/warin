@@ -136,6 +136,18 @@ describe("inbound mail", () => {
     test("refuses a body over 256 KiB", async () => {
       expect((await post(auth, new Uint8Array(256 * 1024 + 1))).status).toBe(413);
     });
+    test("refuses a chunked body over 256 KiB that has no Content-Length", async () => {
+      const chunk = new Uint8Array(64 * 1024);
+      const stream = new ReadableStream<Uint8Array>({
+        start(ctl) {
+          for (let i = 0; i < 5; i++) ctl.enqueue(chunk);
+          ctl.close();
+        },
+      });
+      const req = new Request("http://127.0.0.1/inbound/mail", { method: "POST", headers: auth, body: stream, duplex: "half" } as RequestInit);
+      expect(req.headers.get("content-length")).toBeNull();
+      expect((await env.app.fetch(req, { peerIp: "127.0.0.1" })).status).toBe(413);
+    });
     test("answers 404 for an unknown recipient", async () => {
       const res = await post(auth);
       expect(res.status).toBe(404);
