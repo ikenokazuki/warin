@@ -31,6 +31,7 @@ import { openDatabase } from "../../src/db/database.ts";
 import type { BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
 import type { TsaOverrides } from "../../src/evidence/tsa-settings.ts";
 import type { ChildLimits } from "../../src/evidence/verify-child.ts";
+import type { ApiServices } from "../../src/api/types.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
 import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
@@ -38,6 +39,16 @@ import { TestVirtualAuthenticator } from "./virtual-authenticator.ts";
 export const TEST_ORIGIN = "http://127.0.0.1";
 export const TEST_RP_ID = "127.0.0.1";
 export const TEST_SETUP_TOKEN = "test-setup-token-0123456789abcdefghijklmnopq";
+
+/** Mail services whose DNS throws when called: no test reaches the network. */
+export const NO_DNS_MAIL: ApiServices["mail"] = {
+  resolveTxt: async () => {
+    throw new Error("DNS is not available in tests");
+  },
+  resolveMx: async () => {
+    throw new Error("DNS is not available in tests");
+  },
+};
 
 export interface TestEnv {
   dir: string;
@@ -50,7 +61,7 @@ export interface TestEnv {
 /** One app + workflow deps sharing a throwaway data dir. Call close() in finally. */
 export async function createTestEnv(
   prefix: string,
-  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits } = {}
+  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits; mail?: ApiServices["mail"] } = {}
 ): Promise<TestEnv> {
   const setupToken = "setupToken" in opts ? opts.setupToken : TEST_SETUP_TOKEN;
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
@@ -73,6 +84,7 @@ export async function createTestEnv(
     db,
     blobStore,
     dataMwk32,
+    mail: opts.mail ?? NO_DNS_MAIL,
     ...(setupToken ? { setupToken } : {}),
     ...(opts.bitcoinNetwork ? { bitcoinNetwork: opts.bitcoinNetwork } : {}),
     ...(opts.tsa ? { tsa: opts.tsa } : {}),

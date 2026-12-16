@@ -1,11 +1,13 @@
 import { createApp } from "./api/app.ts";
 import { loadAppConfig } from "./config/env.ts";
 import { loadSecretKey32 } from "./crypto/encryption.ts";
+import { createSystemDkimResolver, createSystemMxResolver } from "./email/dns.ts";
 import { openDatabase } from "./db/database.ts";
 import { startBitcoinAnchorJob } from "./evidence/bitcoin/job.ts";
 import { DEFAULT_BITCOIN_NETWORK } from "./evidence/bitcoin/network.ts";
 import { startTimestampRenewalJob } from "./evidence/renewal-job.ts";
 import { issueSetupToken, setupStage } from "./auth/setup-token.ts";
+import { existsSync, readFileSync } from "node:fs";
 import { EncryptedBlobStore } from "./storage/encrypted-blob-store.ts";
 
 async function main(): Promise<void> {
@@ -14,12 +16,20 @@ async function main(): Promise<void> {
   const db = openDatabase(config.dbPath);
   const blobStore = new EncryptedBlobStore(config.blobsDir, dataMwk32, 1);
 
+  const inboundSecret = existsSync(config.mail.inboundSecretFile) ? readFileSync(config.mail.inboundSecretFile, "utf8").trim() : undefined;
+  if (inboundSecret !== undefined && inboundSecret.length < 32) throw new Error("mail inbound secret must be at least 32 characters");
+
   const setupToken = issueSetupToken(db);
   const app = createApp({
     config,
     db,
     blobStore,
     dataMwk32,
+    mail: {
+      resolveTxt: createSystemDkimResolver(),
+      resolveMx: createSystemMxResolver(),
+      ...(inboundSecret ? { inboundSecret } : {}),
+    },
     ...(setupToken ? { setupToken } : {}),
   });
 

@@ -1,0 +1,7 @@
+name = "warin-inbound-mail"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Warin's HTTPS entrance. Set the secret with: wrangler secret put WARIN_INBOUND_SECRET
+WARIN_INBOUND_URL = "https://warin.example.com/inbound/mail"

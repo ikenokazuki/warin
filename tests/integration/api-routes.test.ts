@@ -9,7 +9,7 @@ import { loadAppConfig } from "../../src/config/env.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
-import { pqConsentSignatureB64, TEST_SETUP_TOKEN, verifyForm } from "../helpers/app-fixture.ts";
+import { NO_DNS_MAIL, pqConsentSignatureB64, TEST_SETUP_TOKEN, verifyForm } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 let tempDir: string;
@@ -53,6 +53,7 @@ beforeAll(async () => {
     db,
     blobStore,
     dataMwk32: dataMwk,
+    mail: NO_DNS_MAIL,
     setupToken: TEST_SETUP_TOKEN,
   });
 });

@@ -51,6 +51,7 @@ export const AUDIT_EVENT_TYPES = [
   "BITCOIN_ANCHOR_FAILED",
   "BACKUP_CREATED",
   "BACKUP_RESTORED",
+  "EMAIL_CONFIRMATION_CONFIRMED",
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

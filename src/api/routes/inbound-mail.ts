@@ -1,0 +1,35 @@
+import { Hono } from "hono";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
+import { isLiveConfirmationAddress, receiveInboundMail } from "../../email/inbound.ts";
+import { rateLimitMiddleware, SlidingWindowRateLimiter } from "../middleware/security.ts";
+import type { ApiServices, HonoAppEnv } from "../types.ts";
+
+const digest = (s: string) => createHash("sha256").update(s, "utf8").digest();
+
+/** HTTPS entrance for Cloudflare Email Routing (or any forwarder): POST the raw mail with the shared secret. */
+export function createInboundMailRoutes(services: ApiServices): Hono<HonoAppEnv> {
+  const app = new Hono<HonoAppEnv>();
+  const limiter = new SlidingWindowRateLimiter(60, 60_000);
+  const max = APP_PROTOCOL_CONSTANTS.MAX_INBOUND_MAIL_BYTES;
+  app.use("*", rateLimitMiddleware(limiter, (c) => `inbound:${c.get("clientIp")}`));
+  app.post("/", async (c) => {
+    const secret = services.mail.inboundSecret;
+    if (!secret) return c.json({ error: "NOT_FOUND" }, 404);
+    const given = /^Bearer (.+)$/.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
+    if (!timingSafeEqual(digest(given), digest(secret))) return c.json({ error: "UNAUTHORIZED" }, 401);
+    const envelopeTo = c.req.header("x-envelope-to");
+    if (!envelopeTo) return c.json({ error: "ENVELOPE_TO_REQUIRED" }, 400);
+    const declared = Number(c.req.header("content-length") ?? "0");
+    if (declared > max) return c.json({ error: "PAYLOAD_TOO_LARGE" }, 413);
+    const raw = new Uint8Array(await c.req.arrayBuffer());
+    if (raw.length > max) return c.json({ error: "PAYLOAD_TOO_LARGE" }, 413);
+    if (!isLiveConfirmationAddress(services.db, envelopeTo, new Date())) return c.json({ error: "UNKNOWN_RECIPIENT" }, 404);
+    await receiveInboundMail(
+      { db: services.db, blobStore: services.blobStore, resolveTxt: services.mail.resolveTxt },
+      { envelopeTo, raw, entrance: "https" },
+    );
+    return c.json({ accepted: true });
+  });
+  return app;
+}

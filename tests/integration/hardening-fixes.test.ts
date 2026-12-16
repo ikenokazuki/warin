@@ -30,7 +30,7 @@ import { issueCompletionCertificate } from "../../src/evidence/completion-certif
 import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "../../src/evidence/tsa.ts";
 import { resolveActiveTsa } from "../../src/evidence/tsa-settings.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
-import { enrollSignerPqKey, pqConsentSignatureB64, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
+import { enrollSignerPqKey, NO_DNS_MAIL, pqConsentSignatureB64, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
@@ -77,6 +77,7 @@ describe("Integration: TSA Verify, Stages Contract Scoping, Sequence Enforcement
         db,
         blobStore,
         dataMwk32: dataMwk,
+        mail: NO_DNS_MAIL,
         setupToken: TEST_SETUP_TOKEN,
         tsa: tsaOverrides,
       });
@@ -195,6 +196,7 @@ describe("Integration: TSA Verify, Stages Contract Scoping, Sequence Enforcement
         db,
         blobStore,
         dataMwk32: dataMwk,
+        mail: NO_DNS_MAIL,
         setupToken: TEST_SETUP_TOKEN,
       });
 
@@ -470,6 +472,7 @@ describe("Integration: TSA Verify, Stages Contract Scoping, Sequence Enforcement
         db,
         blobStore,
         dataMwk32: dataMwk,
+        mail: NO_DNS_MAIL,
         setupToken: TEST_SETUP_TOKEN,
       });
 
@@ -731,6 +734,7 @@ describe("Integration: TSA Verify, Stages Contract Scoping, Sequence Enforcement
         db,
         blobStore,
         dataMwk32: dataMwk,
+        mail: NO_DNS_MAIL,
         setupToken: TEST_SETUP_TOKEN,
       });
 

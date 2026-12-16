@@ -15,6 +15,7 @@ import {
   SlidingWindowRateLimiter,
 } from "./middleware/security.ts";
 import { createAuthRoutes } from "./routes/auth.ts";
+import { createInboundMailRoutes } from "./routes/inbound-mail.ts";
 import { createContractRoutes } from "./routes/contracts.ts";
 import { createPublicSigningRoutes } from "./routes/signing.ts";
 import { createSignerPortalRoutes } from "./routes/signer-portal.ts";
@@ -154,6 +155,9 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   apiV1.route("/", createVerifyAndAuditRoutes(services));
 
   app.route("/api/v1", apiV1);
+
+  // Outside /api/*: no session, no CSRF/Origin check; it is guarded by its own shared secret.
+  app.route("/inbound/mail", createInboundMailRoutes(services));
 
   // Never fall back API 404s to SPA index.html
   app.all("/api/*", (c) => {
