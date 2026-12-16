@@ -52,6 +52,7 @@ export const AUDIT_EVENT_TYPES = [
   "BACKUP_CREATED",
   "BACKUP_RESTORED",
   "EMAIL_CONFIRMATION_CONFIRMED",
+  "EMAIL_CONFIRMATION_SKIPPED",
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

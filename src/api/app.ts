@@ -35,6 +35,9 @@ function mapErrorToHttpStatus(err: Error): { status: number; code: string; messa
     };
   }
   const msg = err.message;
+  if (msg === "EMAIL_CONFIRMATION_REQUIRED") {
+    return { status: 409, code: msg, message: "メールアドレスの確認が済んでいません。" };
+  }
   if (msg === "NOT_A_SIGNER_PASSKEY") return { status: 403, code: msg, message: msg };
   if (
     msg.includes("NOT_FOUND") ||

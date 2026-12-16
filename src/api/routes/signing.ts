@@ -17,6 +17,10 @@ import {
   verifyPqEnroll,
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
+import { composeLinksOf, providerOf, signerEmailStateForInvite, signerKeyOf } from "../../contracts/email-confirmation.ts";
+import { buildConfirmationMail } from "../../email/confirmation-mail.ts";
+import { createSignerConfirmRequest, latestRequestFor, recordSkip } from "../../email/store.ts";
+import { appendAuditEvent } from "../../evidence/audit-chain.ts";
 import { inviteStatusOf } from "../../contracts/signer-portal.ts";
 import { formatContentDisposition, HttpError } from "../middleware/security.ts";
 import { verifyAndStartSignerSession } from "./signer-portal.ts";
@@ -98,6 +102,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       declaredOrganization: info["declared_organization"],
       declaredTitle: info["declared_title"],
       passkeyState,
+      emailConfirmation: signerEmailStateForInvite(services.db, invite.contractSignerId, invite.signerIdentityId),
       stampFields,
       expiresAt: invite.expiresAt,
       notice:
@@ -298,6 +303,65 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       mldsa65SignatureB64: body.mldsa65Signature,
     });
     return c.json(res);
+  });
+
+  r.post("/:token/email-confirmation/start", async (c) => {
+    const invite = lookupActiveInvite(services.db, c.req.param("token"));
+    const key = signerKeyOf(services.db, invite.contractSignerId, invite.signerIdentityId);
+    const st = signerEmailStateForInvite(services.db, invite.contractSignerId, invite.signerIdentityId);
+    if (st.state !== "needed" || !key.fingerprint) {
+      throw new HttpError(409, "EMAIL_CONFIRMATION_NOT_NEEDED", "Email confirmation is not needed");
+    }
+    const request = createSignerConfirmRequest(services.db, {
+      tenantId: key.tenantId,
+      contractSignerId: invite.contractSignerId,
+      emailNormalized: key.emailNormalized,
+      signerKeyFingerprint: key.fingerprint,
+      now: new Date(),
+    });
+    const { subject, body } = buildConfirmationMail({
+      serviceHost: new URL(services.config.expectedOrigin).host,
+      number: request.confirmationNumber,
+    });
+    const to = `${request.token}@${request.receiveDomain}`;
+    const provider = await providerOf(key.emailNormalized, services.mail.resolveMx);
+    return c.json({
+      to, subject, body, number: request.confirmationNumber, provider,
+      ...composeLinksOf({ provider, invitedEmail: key.emailNormalized, to, subject, body }),
+      expiresAt: request.expiresAt,
+    });
+  });
+
+  r.get("/:token/email-confirmation", (c) => {
+    const invite = lookupActiveInvite(services.db, c.req.param("token"));
+    const key = signerKeyOf(services.db, invite.contractSignerId, invite.signerIdentityId);
+    const req = key.fingerprint ? latestRequestFor(services.db, invite.contractSignerId, key.fingerprint) : null;
+    return c.json({
+      emailConfirmation: signerEmailStateForInvite(services.db, invite.contractSignerId, invite.signerIdentityId),
+      lastError: req?.lastErrorCode && req.lastErrorAt ? { code: req.lastErrorCode, at: req.lastErrorAt } : null,
+    });
+  });
+
+  r.post("/:token/email-confirmation/skip", async (c) => {
+    const invite = lookupActiveInvite(services.db, c.req.param("token"));
+    z.object({ confirm: z.literal(true) }).strict().parse(await c.req.json());
+    const st = signerEmailStateForInvite(services.db, invite.contractSignerId, invite.signerIdentityId);
+    if (st.state !== "needed") throw new HttpError(409, "EMAIL_CONFIRMATION_NOT_NEEDED", "Email confirmation is not needed");
+    const tenantId = (services.db.query("SELECT tenant_id FROM contracts WHERE id = ?").get(invite.contractId) as { tenant_id: string }).tenant_id;
+    services.db.transaction(() => {
+      recordSkip(services.db, invite.contractSignerId, new Date());
+      appendAuditEvent(services.db, {
+        tenantId,
+        actorId: invite.signerIdentityId,
+        actorRole: "external_signer",
+        authMethod: "invite_token",
+        eventType: "EMAIL_CONFIRMATION_SKIPPED",
+        objectType: "contract",
+        objectId: invite.contractId,
+        metadata: { signerId: invite.contractSignerId, reason: "signer_cannot_send" },
+      });
+    })();
+    return c.json({ emailConfirmation: { state: "skipped" } });
   });
 
   r.post("/:token/intent", async (c) => {

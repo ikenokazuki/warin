@@ -72,6 +72,11 @@ export function listActiveSignerGroupCredentials(db: Database, signerIdentityId:
     .all(...ids) as StoredCredRow[];
 }
 
+/** The passkey the stamp is signed with: the group's first active one carrying an ML-DSA-65 key. */
+export function pickSigningCredential(db: Database, signerIdentityId: string): StoredCredRow | undefined {
+  return listActiveSignerGroupCredentials(db, signerIdentityId).find((c) => c.mldsa65_public_key !== null);
+}
+
 function getExistingCredentials(
   db: Database,
   target: { userId?: string; signerIdentityId?: string }

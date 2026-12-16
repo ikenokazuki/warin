@@ -13,6 +13,7 @@ import {
   createWebAuthnAuthenticationChallenge,
   createWebAuthnRegistrationChallenge,
   listActiveSignerGroupCredentials,
+  pickSigningCredential,
   signerGroupIdentityIds,
   verifyAndStoreWebAuthnRegistration,
   verifyWebAuthnAssertion,
@@ -26,6 +27,7 @@ import {
   signerKeyFingerprint,
   verifyMlDsa65,
 } from "../crypto/pqc/mldsa.ts";
+import { signerEmailStateForInvite } from "./email-confirmation.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import { savePdfTimestamp, stampPdf, type PdfTimestampRecord } from "../evidence/long-term.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
@@ -1167,10 +1169,11 @@ export async function createSigningIntentChallenge(
   }
 
   // The signer's group holds one active passkey; it must carry an enrolled ML-DSA-65 key.
-  const cred = listActiveSignerGroupCredentials(deps.db, invite.signerIdentityId).find(
-    (c) => c.mldsa65_public_key !== null
-  );
+  const cred = pickSigningCredential(deps.db, invite.signerIdentityId);
   if (!cred?.mldsa65_public_key) throw new Error("SIGNER_PQ_KEY_NOT_ENROLLED");
+  if (signerEmailStateForInvite(deps.db, invite.contractSignerId, invite.signerIdentityId).state === "needed") {
+    throw new Error("EMAIL_CONFIRMATION_REQUIRED");
+  }
   const pqPublicKey = new Uint8Array(cred.mldsa65_public_key);
 
   const stamps = loadStampsConfigCanonical(deps.db, invite.contractId, contract.current_version);
