@@ -17,6 +17,9 @@ export const SIGNER_CONSENT_FILE_NAMES = {
   mldsa65Signature: "mldsa65-signature.bin",
 } as const;
 
+/** Only a signer whose intent says "confirmed" has these: the minimized mail and the DKIM key record (TXT) it verified with. */
+export const EMAIL_CONFIRMATION_FILE_NAMES = { mail: "email-confirmation.eml", keyRecord: "email-dkim-key.txt" } as const;
+
 export interface SignerConsentFiles {
   intentJson: Uint8Array;
   stampsConfigJson: Uint8Array;
@@ -49,6 +52,8 @@ export async function verifySignerConsentOffline(opts: {
   documentVersion: number;
   /** Sequences of every signer the manifest lists; the intent must name exactly these. */
   signerSequences: number[];
+  /** contract-sign-intent-v4 in jp-contract-evidence-v5; v3 in v4, and for a signer who consented before v5. */
+  expectedIntentProtocol: "contract-sign-intent-v3" | "contract-sign-intent-v4";
 }): Promise<{ status: TrustBundleVerifyStatus; reason: string; signerKeyFingerprint: string }> {
   const { files, manifest } = opts;
   const fingerprint = signerKeyFingerprint(files.credentialPublicKeyCose, files.mldsa65PublicKey);
@@ -154,7 +159,7 @@ export async function verifySignerConsentOffline(opts: {
       otherSigners?: Array<{ sequence?: unknown }>;
     };
     if (canonicalizeJcs(intent) !== intentText) return invalid("INTENT_NOT_CANONICAL_JCS");
-    if (intent.protocol !== "contract-sign-intent-v3") return invalid("INTENT_PROTOCOL_MISMATCH");
+    if (intent.protocol !== opts.expectedIntentProtocol) return invalid("INTENT_PROTOCOL_MISMATCH");
     if (intent.envelopeId !== opts.contractId) return invalid("INTENT_ENVELOPE_MISMATCH");
     if (intent.documentVersion !== opts.documentVersion) return invalid("INTENT_DOCUMENT_VERSION_MISMATCH");
     if (intent.rpId !== manifest.rp_id) return invalid("INTENT_RP_ID_MISMATCH");

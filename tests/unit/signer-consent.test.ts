@@ -166,7 +166,7 @@ describe("Passkey consent verification (offline)", () => {
 
   test("a manifest in a format Warin never wrote is unsupported", async () => {
     for (const version of [
-      "jp-contract-evidence-v5",
+      "jp-contract-evidence-v6",
       "jp-contract-evidence-v0",
       "something-else",
       "__proto__",
@@ -229,6 +229,7 @@ async function verifyCraftedIntent(rawIntentText: string) {
     contractId: manifest.contract_id,
     documentVersion: manifest.document_version,
     signerSequences: manifest.signers.map((s) => s.sequence),
+    expectedIntentProtocol: "contract-sign-intent-v4",
   });
 }
 

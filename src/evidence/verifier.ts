@@ -17,7 +17,7 @@ import {
 import { classifyAccreditation, type AccreditationResult, type AccreditedTsaList } from "./accredited-tsa.ts";
 import { verifyEvidenceRecord, type ErsChainEntry } from "./ers.ts";
 import type { EvidenceManifest } from "./package.ts";
-import { SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
+import { EMAIL_CONFIRMATION_FILE_NAMES, SIGNER_CONSENT_FILE_NAMES, verifySignerConsentOffline, type SignerConsentFiles } from "./signer-consent.ts";
 import {
   buildSaltedCoreCommitment,
   bundledTsaRootPems,
@@ -38,7 +38,7 @@ export const SHA256_HEX = /^[0-9a-fA-F]{64}$/;
  */
 export const MAX_EVIDENCE_UNCOMPRESSED_BYTES =
   2 * APP_PROTOCOL_CONSTANTS.MAX_PDF_BYTES + APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES;
-/** 9 files plus 9 per signer: over 1,000 signers. */
+/** 9 files plus up to 11 per signer: over 900 signers. */
 export const MAX_EVIDENCE_ENTRIES = 10_000;
 /**
  * Server path: the most bytes of any other entry the verifier parses (JSON, CBOR, DER). Parsed, a crafted entry of small
@@ -66,7 +66,10 @@ export const MAX_STAMPS_CONFIG_MARKS = 1024 * 1024;
  * deflate to about 0.76, so a package within the upload limit holds about 35 MiB of them at most.
  */
 export const MAX_STAMPS_CONFIG_BYTES = 40 * 1024 * 1024;
-/** Server path: the most bytes of each other per-signer file but intent.json (genuine: 37 B to 3,309 B, ML-DSA-65's signature). */
+/**
+ * Server path: the most bytes of each other per-signer file but intent.json and email-confirmation.eml, which has
+ * MAX_INBOUND_MAIL_BYTES (genuine: 37 B to 3,309 B, ML-DSA-65's signature).
+ */
 export const MAX_CONSENT_FILE_BYTES = 8 * 1024;
 /**
  * Server path: the most bytes of all parsed entries together but the PDFs and stamps-config.json (genuine, 20 signers with
@@ -80,6 +83,9 @@ export const MAX_PARSED_TOTAL_BYTES = 4 * 1024 * 1024;
 export const MAX_EVIDENCE_RECORD_PARSE_BYTES = 512 * 1024;
 
 export const CLI_POINTER = "verify it with the command-line verifier (cli/verify.ts), which has no such cap";
+
+/** The formats this verifier checks: the current one, and v4, which is v5 without confirmation mails. */
+const CHECKED_EVIDENCE_FORMATS: ReadonlySet<unknown> = new Set([APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION, "jp-contract-evidence-v4"]);
 
 /** Evidence formats earlier releases sealed, and the last release whose verifier checks each. */
 const EARLIER_EVIDENCE_FORMATS: Readonly<Record<string, string>> = {
@@ -216,7 +222,14 @@ function entryOverParseBound(files: Record<string, Uint8Array>): string | null {
       continue;
     }
     // The log is read a line at a time, under its own bounds; it still counts toward the total.
-    const bound = name === "audit-events.jsonl" ? Infinity : name.startsWith("signer-consents/") && !name.endsWith("/intent.json") ? MAX_CONSENT_FILE_BYTES : MAX_PARSED_ENTRY_BYTES;
+    const bound =
+      name === "audit-events.jsonl"
+        ? Infinity
+        : name.endsWith(`/${EMAIL_CONFIRMATION_FILE_NAMES.mail}`)
+          ? APP_PROTOCOL_CONSTANTS.MAX_INBOUND_MAIL_BYTES
+          : name.startsWith("signer-consents/") && !name.endsWith("/intent.json")
+            ? MAX_CONSENT_FILE_BYTES
+            : MAX_PARSED_ENTRY_BYTES;
     if (bytes.length > bound) return `${name} is too large to parse here`;
     if ((total += bytes.length) > MAX_PARSED_TOTAL_BYTES) return "the files to parse are together too large to parse here";
   }
@@ -316,7 +329,7 @@ export async function verifyEvidencePackageOffline(
   let manifest: EvidenceManifest;
   try {
     manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
-    if (manifest.protocol_version !== APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION) {
+    if (!CHECKED_EVIDENCE_FORMATS.has(manifest.protocol_version)) {
       const version: unknown = manifest.protocol_version;
       const release =
         typeof version === "string" && Object.hasOwn(EARLIER_EVIDENCE_FORMATS, version) ? EARLIER_EVIDENCE_FORMATS[version] : undefined;
@@ -545,6 +558,7 @@ export async function verifyEvidencePackageOffline(
 
   // 8. Passkey and ML-DSA-65 consent per signer: invalid fails the package
   const signerConsents: SignerConsentCheck[] = [];
+  const isV5 = manifest.protocol_version === APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION;
   for (const signer of manifest.signers) {
     const dir = `signer-consents/${String(signer.sequence).padStart(6, "0")}-${signer.signer_id}/`;
     const picked = Object.fromEntries(
@@ -570,6 +584,8 @@ export async function verifyEvidencePackageOffline(
       contractId: manifest.contract_id,
       documentVersion: manifest.document_version,
       signerSequences: manifest.signers.map((s) => s.sequence),
+      // A v5 signer without email_confirmation consented before the upgrade, with a v3 intent.
+      expectedIntentProtocol: isV5 && signer.email_confirmation !== undefined ? "contract-sign-intent-v4" : "contract-sign-intent-v3",
     });
     signerConsents.push({
       signerId: signer.signer_id,

@@ -27,7 +27,8 @@ import {
   signerKeyFingerprint,
   verifyMlDsa65,
 } from "../crypto/pqc/mldsa.ts";
-import { signerEmailStateForInvite } from "./email-confirmation.ts";
+import { signerEmailStateForInvite, signerEmailStateOf } from "./email-confirmation.ts";
+import { findConfirmation } from "../email/store.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import { savePdfTimestamp, stampPdf, type PdfTimestampRecord } from "../evidence/long-term.ts";
 import { sealEvidencePackage } from "../evidence/package.ts";
@@ -1014,8 +1015,14 @@ export interface SigningIntentParty {
   chat: ChatContact | null;
 }
 
-export interface SigningIntentV3 {
-  protocol: "contract-sign-intent-v3";
+/** What the signer's intent says about the confirmation mail; state "needed" never gets here (the gate stops it). */
+export type IntentEmailConfirmation =
+  | { status: "confirmed"; nameClass: "domain" | "workspace"; dkimDomain: string; dkimSelector: string; mailSha256: string; receivedAt: string }
+  | { status: "skipped"; reason: "signer_cannot_send" }
+  | { status: "not_applicable" };
+
+export interface SigningIntentV4 {
+  protocol: "contract-sign-intent-v4";
   envelopeId: string;
   contractTitle: string;
   documentVersion: number;
@@ -1035,14 +1042,27 @@ export interface SigningIntentV3 {
   rpId: string;
   nonce: string;
   expiresAt: string;
+  emailConfirmation: IntentEmailConfirmation;
 }
 
 function chatOrNull(service: string | null, id: string | null): ChatContact | null {
   return service && id ? { service, id } : null;
 }
 
-/** Builds the v3 intent the signer's passkey and ML-DSA-65 key sign over. Every party must have an email. */
-export function buildSigningIntentV3(
+function intentEmailConfirmationOf(
+  db: Database,
+  a: { tenantId: string; contractSignerId: string; emailNormalized: string; fingerprint: string }
+): IntentEmailConfirmation {
+  const state = signerEmailStateOf(db, a).state;
+  if (state === "skipped") return { status: "skipped", reason: "signer_cannot_send" };
+  if (state === "not_applicable") return { status: "not_applicable" };
+  const c = state === "confirmed" ? findConfirmation(db, a.tenantId, a.emailNormalized, a.fingerprint) : null;
+  if (!c) throw new Error("EMAIL_CONFIRMATION_REQUIRED");
+  return { status: "confirmed", nameClass: c.nameClass, dkimDomain: c.dkimDomain, dkimSelector: c.dkimSelector, mailSha256: c.minimizedSha256, receivedAt: c.receivedAt };
+}
+
+/** Builds the v4 intent the signer's passkey and ML-DSA-65 key sign over. Every party must have an email. */
+export function buildSigningIntentV4(
   db: Database,
   opts: {
     contractId: string;
@@ -1053,10 +1073,10 @@ export function buildSigningIntentV3(
     stampsConfigSha256: string;
     signerKeyFingerprint: string;
   }
-): SigningIntentV3 {
+): SigningIntentV4 {
   const contract = db
     .query(
-      `SELECT c.title, c.counterparty_name, c.current_version, c.sender_chat_service, c.sender_chat_id,
+      `SELECT c.tenant_id, c.title, c.counterparty_name, c.current_version, c.sender_chat_service, c.sender_chat_id,
               t.name AS tenant_name, u.display_name AS creator_name, u.email_normalized AS creator_email,
               cd.frozen_pdf_sha256
        FROM contracts c
@@ -1066,6 +1086,7 @@ export function buildSigningIntentV3(
        WHERE c.id = ?1`
     )
     .get(opts.contractId) as {
+    tenant_id: string;
     title: string;
     counterparty_name: string;
     current_version: number;
@@ -1113,8 +1134,9 @@ export function buildSigningIntentV3(
   const self = signerRows.find((r) => r.id === opts.contractSignerId);
   if (!self) throw new Error("SIGNER_NOT_FOUND");
 
+  const signer = { signerId: self.id, ...toParty(self), keyFingerprint: opts.signerKeyFingerprint };
   return {
-    protocol: "contract-sign-intent-v3",
+    protocol: "contract-sign-intent-v4",
     envelopeId: opts.contractId,
     contractTitle: contract.title,
     documentVersion: contract.current_version,
@@ -1126,13 +1148,19 @@ export function buildSigningIntentV3(
       email: contract.creator_email,
       chat: chatOrNull(contract.sender_chat_service, contract.sender_chat_id),
     },
-    signer: { signerId: self.id, ...toParty(self), keyFingerprint: opts.signerKeyFingerprint },
+    signer,
     otherSigners: signerRows.filter((r) => r.id !== self.id).map(toParty),
     counterpartyName: contract.counterparty_name,
     action: "APPROVE_AND_SIGN",
     rpId: opts.rpId,
     nonce: opts.nonce,
     expiresAt: opts.expiresAt,
+    emailConfirmation: intentEmailConfirmationOf(db, {
+      tenantId: contract.tenant_id,
+      contractSignerId: self.id,
+      emailNormalized: signer.email,
+      fingerprint: opts.signerKeyFingerprint,
+    }),
   };
 }
 
@@ -1180,7 +1208,7 @@ export async function createSigningIntentChallenge(
   const nowMs = Date.now();
   const expiresAt = new Date(nowMs + APP_PROTOCOL_CONSTANTS.CHALLENGE_TTL_MS).toISOString();
   const intentId = uuidv7();
-  const intentObj = buildSigningIntentV3(deps.db, {
+  const intentObj = buildSigningIntentV4(deps.db, {
     contractId: invite.contractId,
     contractSignerId: invite.contractSignerId,
     rpId: deps.rpId,
@@ -1329,7 +1357,7 @@ export async function confirmSigningIntent(
     throw new Error("PQ_SIGNATURE_INVALID");
   }
   const keyFingerprint = signerKeyFingerprint(new Uint8Array(cred.public_key), pqPublicKey);
-  const intentPayload = JSON.parse(intentRow.canonical_intent_json) as SigningIntentV3;
+  const intentPayload = JSON.parse(intentRow.canonical_intent_json) as SigningIntentV4;
   if (intentPayload.signer.keyFingerprint !== keyFingerprint) {
     throw new Error("SIGNER_KEY_CHANGED_AFTER_INTENT_ISSUED");
   }

@@ -67,7 +67,7 @@ describe("Evidence package v3", () => {
       expect(files["document-frozen.pdf"]).toBeUndefined();
 
       const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
-      expect(manifest.protocol_version).toBe("jp-contract-evidence-v4");
+      expect(manifest.protocol_version).toBe("jp-contract-evidence-v5");
       expect(manifest.frozen_pdf.sha256).toBe(frozen.frozen_pdf_sha256);
       expect(manifest.frozen_pdf.size_bytes).toBeLessThanOrEqual(files["document.pdf"]!.length);
       expect(sha256Hex(files["document.pdf"]!.subarray(0, manifest.frozen_pdf.size_bytes))).toBe(frozen.frozen_pdf_sha256);

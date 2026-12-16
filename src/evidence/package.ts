@@ -5,9 +5,12 @@ import { decodeStrictCbor, encodeCanonicalCbor } from "../crypto/canonicalizatio
 import { sha256Hex, sha384Hex, uuidv7 } from "../crypto/hashing.ts";
 import { enqueueBitcoinAnchor } from "./bitcoin/anchor-store.ts";
 import { signerKeyFingerprint } from "../crypto/pqc/mldsa.ts";
-import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
+import type { SigningIntentV4 } from "../contracts/workflow.ts";
+import { findConfirmation } from "../email/store.ts";
+import type { EncryptedBlobStore, StoredBlobRef } from "../storage/encrypted-blob-store.ts";
 import { appendAuditEvent, auditRowsOf, verifyAuditChain, type RedactedAuditRange, type StoredAuditEvent } from "./audit-chain.ts";
 import { contractAuditEventIds } from "./contract-audit-scope.ts";
+import { EMAIL_CONFIRMATION_FILE_NAMES } from "./signer-consent.ts";
 import { issueCompletionCertificate } from "./completion-certificate.ts";
 import { getPdfTimestamp } from "./long-term.ts";
 import { buildSaltedCoreCommitment, requestAndRecordTimestamp } from "./tsa.ts";
@@ -36,6 +39,21 @@ export interface SignerConsentManifest {
   /** A passkey of the same email group was revoked (issuer reset) before this one was registered. */
   registered_after_reset: boolean;
 }
+
+/** The signer's intent on the confirmation mail; when confirmed, the files are email-confirmation.eml and email-dkim-key.txt. */
+export type ManifestEmailConfirmation =
+  | {
+      status: "confirmed";
+      name_class: "domain" | "workspace";
+      dkim_domain: string;
+      dkim_selector: string;
+      mail_sha256: string;
+      dkim_key_record_sha256: string;
+      received_at: string;
+      email: string;
+    }
+  | { status: "skipped"; reason: "signer_cannot_send" }
+  | { status: "not_applicable" };
 
 export interface EvidenceManifest {
   protocol_version: string;
@@ -79,6 +97,8 @@ export interface EvidenceManifest {
     auth_method: string;
     agreed_at: string;
     consent: SignerConsentManifest;
+    /** Absent in jp-contract-evidence-v4, and for a signer whose intent is contract-sign-intent-v3 (consented before v5). */
+    email_confirmation?: ManifestEmailConfirmation;
   }>;
   completion_certificate: {
     certificate_id: string;
@@ -119,6 +139,47 @@ export interface SealedEvidencePackage {
 interface SignerConsentEvidence {
   manifest: SignerConsentManifest;
   files: Record<string, Uint8Array>;
+  emailConfirmation: ManifestEmailConfirmation | undefined;
+}
+
+/** The intent's confirmation mail and the key it verified with; never the raw mail, never a mail other than the intent's. */
+function loadEmailConfirmationEvidence(
+  db: Database,
+  blobStore: EncryptedBlobStore,
+  tenantId: string,
+  intent: SigningIntentV4
+): { manifest: ManifestEmailConfirmation; files: Record<string, Uint8Array> } {
+  const c = intent.emailConfirmation;
+  if (c.status === "skipped") return { manifest: { status: c.status, reason: c.reason }, files: {} };
+  if (c.status === "not_applicable") return { manifest: { status: c.status }, files: {} };
+  const row = findConfirmation(db, tenantId, intent.signer.email, intent.signer.keyFingerprint);
+  if (!row) throw new Error(`EMAIL_CONFIRMATION_EVIDENCE_MISSING: ${intent.signer.signerId}`);
+  const ref = JSON.parse(row.minimizedBlobJson) as StoredBlobRef;
+  const mail = blobStore.getBlob(
+    ref.storageKey,
+    ref.wrappedDekJson,
+    { tenantId, objectId: row.id, version: 2, contentType: "message/rfc822" },
+    undefined,
+    ref.keyVersion
+  );
+  const mailSha256 = sha256Hex(mail);
+  if (mailSha256 !== row.minimizedSha256 || mailSha256 !== c.mailSha256) {
+    throw new Error(`EMAIL_CONFIRMATION_MAIL_MISMATCH: ${intent.signer.signerId}`);
+  }
+  const keyRecord = new Uint8Array(Buffer.from(row.dkimKeyRecord, "utf8"));
+  return {
+    manifest: {
+      status: "confirmed",
+      name_class: c.nameClass,
+      dkim_domain: c.dkimDomain,
+      dkim_selector: c.dkimSelector,
+      mail_sha256: mailSha256,
+      dkim_key_record_sha256: sha256Hex(keyRecord),
+      received_at: c.receivedAt,
+      email: intent.signer.email,
+    },
+    files: { [EMAIL_CONFIRMATION_FILE_NAMES.mail]: mail, [EMAIL_CONFIRMATION_FILE_NAMES.keyRecord]: keyRecord },
+  };
 }
 
 /**
@@ -175,8 +236,8 @@ function* exportAuditLines(
   if (range) out.push(JSON.stringify(range));
 }
 
-/** Loads the raw passkey consent of the signer's consumed intent; every field must be present. */
-function loadSignerConsentEvidence(db: Database, contractSignerId: string): SignerConsentEvidence {
+/** Loads the raw passkey consent of the signer's consumed intent, and its confirmation mail; every field must be present. */
+function loadSignerConsentEvidence(db: Database, blobStore: EncryptedBlobStore, contractSignerId: string): SignerConsentEvidence {
   const intent = db
     .query(
       `SELECT id, canonical_intent_json, stamps_config_sha256, stamps_config_canonical_json, confirmed_at,
@@ -294,9 +355,14 @@ function loadSignerConsentEvidence(db: Database, contractSignerId: string): Sign
     registered_at: cred.created_at,
     registered_after_reset: registeredAfterReset,
   };
+  // A v3 intent (consented before the upgrade) says nothing about a confirmation mail.
+  const sealedIntent = JSON.parse(intent.canonical_intent_json) as SigningIntentV4 | { protocol: "contract-sign-intent-v3" };
+  const email = sealedIntent.protocol === "contract-sign-intent-v4" ? loadEmailConfirmationEvidence(db, blobStore, cred.tenant_id, sealedIntent) : undefined;
   return {
     manifest,
+    emailConfirmation: email?.manifest,
     files: {
+      ...email?.files,
       "intent.json": new Uint8Array(intentBytes),
       "stamps-config.json": new Uint8Array(Buffer.from(intent.stamps_config_canonical_json, "utf8")),
       "webauthn-client-data.json": new Uint8Array(intent.webauthn_client_data_json),
@@ -444,7 +510,7 @@ export async function sealEvidencePackage(
       .query("SELECT id FROM contract_signers WHERE contract_id = ?1 ORDER BY sequence ASC")
       .all(opts.contractId) as Array<{ id: string }>
   ).map((r) => r.id);
-  const consentBySigner = new Map(signerIdsInOrder.map((id) => [id, loadSignerConsentEvidence(db, id)]));
+  const consentBySigner = new Map(signerIdsInOrder.map((id) => [id, loadSignerConsentEvidence(db, blobStore, id)]));
 
   // Read the organization's log one record at a time: it grows with every contract.
   const auditPreCheck = verifyAuditChain(auditRowsOf(db, contract.tenant_id));
@@ -573,6 +639,7 @@ export async function sealEvidencePackage(
         auth_method: string;
         confirmed_at: string;
       } | null;
+      const evidence = consentBySigner.get(s.id)!;
       return {
         signer_id: s.id,
         sequence: s.sequence,
@@ -586,7 +653,8 @@ export async function sealEvidencePackage(
         intent_event_id: intent?.id ?? "",
         auth_method: intent?.auth_method ?? "unknown",
         agreed_at: intent?.confirmed_at ?? s.signed_at ?? new Date().toISOString(),
-        consent: consentBySigner.get(s.id)!.manifest,
+        consent: evidence.manifest,
+        ...(evidence.emailConfirmation ? { email_confirmation: evidence.emailConfirmation } : {}),
       };
     }),
     completion_certificate: {

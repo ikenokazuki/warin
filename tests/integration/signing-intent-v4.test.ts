@@ -40,9 +40,9 @@ function signerStatus(env: TestEnv, contractSignerId: string): string {
 const sato = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "Sato@Example.jp" };
 const suzuki = { displayName: "鈴木 一郎", organizationName: "第三者株式会社", email: "suzuki@example.jp" };
 
-describe("Signing intent v3", () => {
+describe("Signing intent v4", () => {
   test("challenge is sha256 of canonical intent", async () => {
-    const env = await createTestEnv("intent-v3-challenge");
+    const env = await createTestEnv("intent-v4-challenge");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -55,10 +55,11 @@ describe("Signing intent v3", () => {
       const challengeHex = Buffer.from(intent.webauthn!.options.challenge, "base64url").toString("hex");
       expect(challengeHex).toBe(sha256Hex(row.canonical_intent_json));
       const payload = intent.intentPayload as unknown as Record<string, any>;
-      expect(payload["protocol"]).toBe("contract-sign-intent-v3");
+      expect(payload["protocol"]).toBe("contract-sign-intent-v4");
       expect(payload["signer"]["email"]).toBe("sato@example.jp");
       expect(payload["issuer"]["email"]).toBe("owner@example.jp");
       expect(payload["rpId"]).toBe(TEST_RP_ID);
+      expect(payload["emailConfirmation"]).toEqual({ status: "not_applicable" });
       expect(row.stamps_config_canonical_json).not.toBeNull();
       expect(sha256Hex(row.stamps_config_canonical_json!)).toBe(payload["stampsConfigSha256"]);
     } finally {
@@ -67,7 +68,7 @@ describe("Signing intent v3", () => {
   });
 
   test("a new intent supersedes the signer's unconfirmed one and drops its stamp snapshot", async () => {
-    const env = await createTestEnv("intent-v3-supersede");
+    const env = await createTestEnv("intent-v4-supersede");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -101,7 +102,7 @@ describe("Signing intent v3", () => {
   });
 
   test("raw assertion is stored", async () => {
-    const env = await createTestEnv("intent-v3-raw");
+    const env = await createTestEnv("intent-v4-raw");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -136,7 +137,7 @@ describe("Signing intent v3", () => {
   });
 
   test("confirm without webauthn is rejected", async () => {
-    const env = await createTestEnv("intent-v3-nowebauthn");
+    const env = await createTestEnv("intent-v4-nowebauthn");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -153,7 +154,7 @@ describe("Signing intent v3", () => {
   });
 
   test("chat contact is included in intent", async () => {
-    const env = await createTestEnv("intent-v3-chat");
+    const env = await createTestEnv("intent-v4-chat");
     try {
       const fc = await createFrozenContract(env, {
         parties: [{ ...sato, chat: { service: "Slack", id: "U012345" } }, suzuki],
@@ -173,7 +174,7 @@ describe("Signing intent v3", () => {
   });
 
   test("another signer's stamp update invalidates a pending intent", async () => {
-    const env = await createTestEnv("intent-v3-stamp-race");
+    const env = await createTestEnv("intent-v4-stamp-race");
     try {
       const fc = await createFrozenContract(env, { parties: [sato, suzuki] });
       const token1 = fc.signers[0]!.inviteToken;
@@ -206,15 +207,15 @@ describe("Signing intent v3", () => {
     }
   });
 
-  test("intent v3 carries the signer key fingerprint", async () => {
-    const env = await createTestEnv("intent-v3-fp");
+  test("intent v4 carries the signer key fingerprint", async () => {
+    const env = await createTestEnv("intent-v4-fp");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
       await registerSignerPasskey(env, token);
       const intent = await createSigningIntentChallenge(env.deps, { inviteToken: token });
       const { cose, pk } = enrolledKeys(env);
-      expect(intent.intentPayload.protocol).toBe("contract-sign-intent-v3");
+      expect(intent.intentPayload.protocol).toBe("contract-sign-intent-v4");
       expect(intent.intentPayload.signer.keyFingerprint).toBe(signerKeyFingerprint(cose, pk));
       expect(intent.pqPublicKeySha256).toBe(sha256Hex(pk));
     } finally {
@@ -223,7 +224,7 @@ describe("Signing intent v3", () => {
   });
 
   test("consent to an intent made before the contract was cancelled is refused", async () => {
-    const env = await createTestEnv("intent-v3-cancelled");
+    const env = await createTestEnv("intent-v4-cancelled");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -253,7 +254,7 @@ describe("Signing intent v3", () => {
   });
 
   test("intent before enrollment is refused", async () => {
-    const env = await createTestEnv("intent-v3-noenroll");
+    const env = await createTestEnv("intent-v4-noenroll");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -265,7 +266,7 @@ describe("Signing intent v3", () => {
   });
 
   test("intent before enrollment answers 400 over HTTP, not 500", async () => {
-    const env = await createTestEnv("intent-v3-noenroll-http");
+    const env = await createTestEnv("intent-v4-noenroll-http");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -279,7 +280,7 @@ describe("Signing intent v3", () => {
   });
 
   test("confirm without ML-DSA signature is rejected", async () => {
-    const env = await createTestEnv("intent-v3-nomldsa");
+    const env = await createTestEnv("intent-v4-nomldsa");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -300,7 +301,7 @@ describe("Signing intent v3", () => {
   });
 
   test("confirm with another key is rejected", async () => {
-    const env = await createTestEnv("intent-v3-otherkey");
+    const env = await createTestEnv("intent-v4-otherkey");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -325,7 +326,7 @@ describe("Signing intent v3", () => {
   });
 
   test("prf output in request is rejected", async () => {
-    const env = await createTestEnv("intent-v3-prf");
+    const env = await createTestEnv("intent-v4-prf");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const token = fc.signers[0]!.inviteToken;
@@ -349,7 +350,7 @@ describe("Signing intent v3", () => {
   });
 
   test("evidence carries both signatures and the verifier checks ML-DSA", async () => {
-    const env = await createTestEnv("intent-v3-evidence");
+    const env = await createTestEnv("intent-v4-evidence");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       const pkgId = await signAllParties(env, fc);
@@ -386,7 +387,7 @@ describe("Signing intent v3", () => {
   });
 
   test("completion notice shows the 64-hex signer key fingerprint", async () => {
-    const env = await createTestEnv("intent-v3-notice");
+    const env = await createTestEnv("intent-v4-notice");
     try {
       const fc = await createFrozenContract(env, { parties: [sato] });
       await signAllParties(env, fc);
