@@ -237,6 +237,33 @@ describe("hostile PDF structure stays cheap to read", () => {
     expect(ms).toBeLessThan(2000);
   });
 
+  test("document timestamps are found from the bytes as a scan of the whole PDF as text finds them", () => {
+    // The scan it replaces, which copied the whole PDF into one string.
+    const wholeText = (pdf: Buffer) =>
+      [...pdf.toString("latin1").matchAll(/\/Type\s{0,32}\/DocTimeStamp[^>]{0,128}?\/ByteRange\s{0,32}\[\s{0,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{0,32}\]/g)].map((m) => m.slice(1, 5).map(Number));
+    const heads = [
+      "/Type/DocTimeStamp",
+      `/Type${" ".repeat(32)}/DocTimeStamp`,
+      `/Type${" ".repeat(33)}/DocTimeStamp`, // one space too many
+      "/Type\xa0\x0b\t/DocTimeStamp", // spaces as \s reads them
+      "/Type /DocTimeStamp /Type /DocTimeStamp", // a second entry inside the first match
+      `/Type /DocTimeStamp${"x".repeat(129)}`, // too far from /ByteRange
+      "/XType /DocTimeStamp",
+      "//Type /DocTimeStamp",
+    ];
+    let text = "%PDF-1.7\n";
+    const ranges = heads.map(() => {
+      const b = text.length;
+      text += "<300302010000>\n";
+      return [b, b + 14];
+    });
+    text += heads.map((head, k) => `${head}/ByteRange[0 ${ranges[k]![0]} ${ranges[k]![1]} 0]\n`).join("");
+    const pdf = Buffer.from(text, "latin1");
+    const found: number[][] = listDocTimestamps(pdf).map((e) => e.byteRange);
+    expect(found).toEqual(wholeText(pdf));
+    expect(found.map(([, b]) => ranges.findIndex(([rb]) => rb === b))).toEqual([0, 1, 3, 4, 7]);
+  });
+
   test("a DSS that lists one stream more times than the PDF could hold is refused", async () => {
     const base = await makePdf();
     const stamped = Buffer.from(await appendDocTimestamp(base, async () => Uint8Array.of(0x30, 0x00)));

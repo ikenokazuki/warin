@@ -250,6 +250,35 @@ export interface DocTimestampEntry {
   tokenDer: Uint8Array;
 }
 
+const DOC_TIMESTAMP_ENTRY =
+  /\/Type\s{0,32}\/DocTimeStamp[^>]{0,128}?\/ByteRange\s{0,32}\[\s{0,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{0,32}\]/y;
+/** The most characters a DOC_TIMESTAMP_ENTRY match spans. */
+const ENTRY_MAX_CHARS = 5 + 32 + 13 + 128 + 10 + 32 + 1 + 32 + 4 * 10 + 3 * 32 + 32 + 1;
+const DOC_TIMESTAMP_WORD = Buffer.from("/DocTimeStamp", "latin1");
+const TYPE_WORD = Buffer.from("/Type", "latin1");
+/** The bytes \s matches in latin1 text. */
+const isRegexSpace = (b: number | undefined) => b !== undefined && ((b >= 0x09 && b <= 0x0d) || b === 0x20 || b === 0xa0);
+
+/**
+ * The matches of DOC_TIMESTAMP_ENTRY that a global scan of the whole PDF as latin1 text gives, in order and not
+ * overlapping, without copying the PDF into one string (it can be as large as the inflation cap): each "/DocTimeStamp"
+ * has one possible start, the "/Type" just before its run of spaces, and only the text from there is read.
+ */
+function* docTimestampMatches(buf: Buffer): Generator<RegExpExecArray> {
+  let from = 0; // a match starts at or after the end of the previous one
+  for (let at = buf.indexOf(DOC_TIMESTAMP_WORD); at !== -1; at = buf.indexOf(DOC_TIMESTAMP_WORD, at + 1)) {
+    let typeEnd = at;
+    while (at - typeEnd <= 32 && isRegexSpace(buf[typeEnd - 1])) typeEnd--;
+    const start = typeEnd - TYPE_WORD.length;
+    if (at - typeEnd > 32 || start < from || !buf.subarray(start, typeEnd).equals(TYPE_WORD)) continue;
+    DOC_TIMESTAMP_ENTRY.lastIndex = 0;
+    const m = DOC_TIMESTAMP_ENTRY.exec(buf.toString("latin1", start, Math.min(buf.length, start + ENTRY_MAX_CHARS)));
+    if (!m) continue;
+    from = start + m[0].length;
+    yield m;
+  }
+}
+
 /**
  * Document timestamps in the order they were written. Linear on any input: the pattern's gaps are bounded (appendDocTimestamp
  * writes about 50 characters between /DocTimeStamp and /ByteRange), a /Contents larger than the reservation is skipped, and
@@ -257,12 +286,9 @@ export interface DocTimestampEntry {
  */
 export function listDocTimestamps(pdf: Uint8Array): DocTimestampEntry[] {
   const buf = Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength);
-  const text = buf.toString("latin1");
-  const re =
-    /\/Type\s{0,32}\/DocTimeStamp[^>]{0,128}?\/ByteRange\s{0,32}\[\s{0,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{1,32}(\d{1,10})\s{0,32}\]/g;
   const out: DocTimestampEntry[] = [];
   let lastEnd = 0;
-  for (const m of text.matchAll(re)) {
+  for (const m of docTimestampMatches(buf)) {
     const br = [m[1], m[2], m[3], m[4]].map(Number) as [number, number, number, number];
     const [a, b, c, d] = br;
     if (a !== 0 || b < 1 || c <= b + 1 || c + d > buf.length || buf[b] !== 0x3c || buf[c - 1] !== 0x3e) continue;
