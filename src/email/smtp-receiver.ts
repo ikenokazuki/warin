@@ -1,0 +1,250 @@
+import type { Socket, SocketHandler } from "bun";
+
+export interface SmtpReceiverOptions {
+  hostname: string;
+  port: number;
+  serverName: string;
+  tls?: { cert: string; key: string };
+  maxMessageBytes: number;
+  isLiveRecipient(address: string): boolean;
+  onMessage(envelopeTo: string[], raw: Uint8Array): Promise<void>;
+  idleTimeoutMs?: number;
+  maxConnections?: number;
+  maxRecipients?: number;
+}
+
+export interface SmtpReceiver {
+  port: number;
+  stop(): void;
+}
+
+const MAX_LINE = 1000;
+const END_OF_DATA = Buffer.from("\r\n.\r\n");
+const CRLF = Buffer.from("\r\n");
+
+interface Session {
+  sock: Socket<unknown>;
+  tlsUp: boolean;
+  buf: Buffer;
+  /** Skipping the rest of an over-long command line. */
+  discarding: boolean;
+  from: boolean;
+  to: string[];
+  /** DATA state: `data` holds a leading CRLF so a bare ".\r\n" first line also matches; `over` means the limit was passed. */
+  data: Buffer | null;
+  over: boolean;
+  chain: Promise<void>;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  counted: boolean;
+  closed: boolean;
+}
+
+/** A receive-only SMTP server: no AUTH, no relay. Recipients are accepted only when isLiveRecipient says so. */
+export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
+  const idleMs = opts.idleTimeoutMs ?? 120_000;
+  const maxConns = opts.maxConnections ?? 50;
+  const maxRcpt = opts.maxRecipients ?? 5;
+  let connections = 0;
+
+  const reply = (s: Session, text: string) => {
+    if (!s.closed) s.sock.write(`${text}\r\n`);
+  };
+  const reset = (s: Session) => {
+    s.from = false;
+    s.to = [];
+    s.data = null;
+    s.over = false;
+  };
+  const arm = (s: Session) => {
+    clearTimeout(s.timer);
+    s.timer = setTimeout(() => {
+      reply(s, "421 4.4.2 timeout, closing");
+      s.sock.end();
+    }, idleMs);
+  };
+
+  async function command(s: Session, line: string): Promise<void> {
+    const verb = line.trimStart().split(/[ \t]/, 1)[0]!.toUpperCase();
+    const rest = line.trimStart().slice(verb.length).trim();
+    switch (verb) {
+      case "EHLO":
+      case "HELO": {
+        reset(s);
+        if (verb === "HELO") return reply(s, `250 ${opts.serverName}`);
+        const lines = [opts.serverName, `SIZE ${opts.maxMessageBytes}`, "8BITMIME", "PIPELINING"];
+        if (opts.tls && !s.tlsUp) lines.push("STARTTLS");
+        return reply(s, lines.map((l, i) => `250${i === lines.length - 1 ? " " : "-"}${l}`).join("\r\n"));
+      }
+      case "STARTTLS": {
+        if (!opts.tls) return reply(s, "502 5.5.1 STARTTLS not available");
+        if (s.tlsUp) return reply(s, "503 5.5.1 TLS already active");
+        // Bytes buffered after this line were sent in plaintext; they must never run (CVE-2011-0411 class).
+        s.buf = Buffer.alloc(0);
+        reset(s);
+        reply(s, "220 2.0.0 ready to start TLS");
+        const [, tlsSock] = s.sock.upgradeTLS({ tls: { cert: opts.tls.cert, key: opts.tls.key }, socket: handlers(s) });
+        s.sock = tlsSock;
+        s.tlsUp = true;
+        return;
+      }
+      case "AUTH":
+        return reply(s, "502 5.5.1 AUTH not supported");
+      case "MAIL": {
+        const m = /^FROM:\s*<([^<>]*)>((?:\s+\S+)*)\s*$/i.exec(rest);
+        if (!m) return reply(s, "501 5.5.4 syntax: MAIL FROM:<address>");
+        if (s.from) return reply(s, "503 5.5.1 nested MAIL command");
+        const size = /\sSIZE=(\d+)/i.exec(m[2]!);
+        if (size && Number(size[1]) > opts.maxMessageBytes) return reply(s, "552 5.3.4 message size exceeds the limit");
+        s.from = true;
+        return reply(s, "250 2.1.0 ok");
+      }
+      case "RCPT": {
+        const m = /^TO:\s*<([^<>]*)>((?:\s+\S+)*)\s*$/i.exec(rest);
+        if (!m) return reply(s, "501 5.5.4 syntax: RCPT TO:<address>");
+        if (!s.from) return reply(s, "503 5.5.1 need MAIL first");
+        if (!opts.isLiveRecipient(m[1]!)) return reply(s, "550 5.1.1 no such recipient here");
+        if (s.to.length >= maxRcpt) return reply(s, "452 4.5.3 too many recipients");
+        s.to.push(m[1]!);
+        return reply(s, "250 2.1.5 ok");
+      }
+      case "DATA":
+        if (!s.from || s.to.length === 0) return reply(s, "503 5.5.1 need MAIL and RCPT first");
+        s.data = Buffer.from(CRLF);
+        s.over = false;
+        return reply(s, "354 end data with <CR><LF>.<CR><LF>");
+      case "RSET":
+        reset(s);
+        return reply(s, "250 2.0.0 ok");
+      case "NOOP":
+        return reply(s, "250 2.0.0 ok");
+      case "QUIT":
+        reply(s, "221 2.0.0 bye");
+        s.sock.end();
+        return;
+      default:
+        return reply(s, "502 5.5.1 command not implemented");
+    }
+  }
+
+  async function finishData(s: Session, body: Buffer): Promise<void> {
+    const to = s.to;
+    const tooBig = s.over || body.length > opts.maxMessageBytes;
+    reset(s);
+    if (tooBig) return reply(s, "552 5.3.4 message size exceeds the limit");
+    try {
+      await opts.onMessage(to, new Uint8Array(body));
+      reply(s, "250 2.0.0 queued");
+    } catch {
+      reply(s, "451 4.3.0 processing failed, try again later");
+    }
+  }
+
+  async function feed(s: Session, chunk: Buffer): Promise<void> {
+    s.buf = s.buf.length ? Buffer.concat([s.buf, chunk]) : chunk;
+    for (;;) {
+      if (s.closed) return;
+      if (s.data) {
+        s.data = Buffer.concat([s.data, s.buf]);
+        s.buf = Buffer.alloc(0);
+        const at = s.data.indexOf(END_OF_DATA);
+        if (at < 0) {
+          // Past the limit keep only a tail long enough to still find the terminator.
+          if (s.data.length - 2 > opts.maxMessageBytes) {
+            s.over = true;
+            s.data = s.data.subarray(-4);
+          }
+          return;
+        }
+        const rest = s.data.subarray(at + END_OF_DATA.length);
+        // Undo dot-stuffing: the leading CRLF makes the first line match as well.
+        const body = Buffer.from(s.data.subarray(2, at + 2).toString("latin1").replace(/(^|\r\n)\.\./g, "$1."), "latin1");
+        s.buf = Buffer.from(rest);
+        s.data = null;
+        await finishData(s, body);
+        if (!s.buf.length) return;
+        continue;
+      }
+      const nl = s.buf.indexOf(10);
+      if (nl < 0) {
+        if (s.buf.length > MAX_LINE) {
+          s.buf = Buffer.alloc(0);
+          if (!s.discarding) reply(s, "500 5.5.2 line too long");
+          s.discarding = true;
+        }
+        return;
+      }
+      const line = s.buf.subarray(0, nl);
+      s.buf = Buffer.from(s.buf.subarray(nl + 1));
+      if (s.discarding) {
+        s.discarding = false;
+        continue;
+      }
+      if (line.length > MAX_LINE) {
+        reply(s, "500 5.5.2 line too long");
+        continue;
+      }
+      const wasTls = s.tlsUp;
+      await command(s, line.toString("latin1").replace(/\r$/, ""));
+      if (!wasTls && s.tlsUp) return; // the buffer was dropped by STARTTLS
+      if (!s.buf.length) return;
+    }
+  }
+
+  function handlers(s: Session): SocketHandler<unknown> {
+    return {
+      open() {},
+      data(sock, chunk) {
+        if (sock !== s.sock) return; // ciphertext on the pre-upgrade socket
+        arm(s);
+        s.chain = s.chain.then(() => feed(s, chunk)).catch(() => void sock.end());
+      },
+      close(sock) {
+        if (sock !== s.sock && s.tlsUp) return;
+        s.closed = true;
+        clearTimeout(s.timer);
+        if (s.counted) connections--;
+        s.counted = false;
+      },
+      error() {},
+    };
+  }
+
+  const server = Bun.listen<unknown>({
+    hostname: opts.hostname,
+    port: opts.port,
+    socket: {
+      open(sock) {
+        const s: Session = {
+          sock, tlsUp: false, buf: Buffer.alloc(0), discarding: false, from: false, to: [], data: null, over: false,
+          chain: Promise.resolve(), timer: undefined, counted: false, closed: false,
+        };
+        const h = handlers(s);
+        // Bun gives each listener one handler set; route this socket's events to its own session.
+        sessions.set(sock, { s, h });
+        if (connections >= maxConns) {
+          sock.write("421 4.3.2 too many connections\r\n");
+          sock.end();
+          return;
+        }
+        connections++;
+        s.counted = true;
+        arm(s);
+        reply(s, `220 ${opts.serverName} ESMTP`);
+      },
+      data(sock, chunk) {
+        const e = sessions.get(sock);
+        if (e && e.s.counted) e.h.data!(sock, chunk);
+      },
+      close(sock) {
+        const e = sessions.get(sock);
+        if (!e) return;
+        sessions.delete(sock);
+        e.h.close!(sock);
+      },
+      error() {},
+    },
+  });
+  const sessions = new Map<Socket<unknown>, { s: Session; h: SocketHandler<unknown> }>();
+
+  return { port: server.port, stop: () => server.stop(true) };
+}

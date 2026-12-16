@@ -1,7 +1,9 @@
 import { createApp } from "./api/app.ts";
-import { loadAppConfig } from "./config/env.ts";
+import { APP_PROTOCOL_CONSTANTS, loadAppConfig } from "./config/env.ts";
 import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { createSystemDkimResolver, createSystemMxResolver } from "./email/dns.ts";
+import { isLiveConfirmationAddress, receiveInboundMail } from "./email/inbound.ts";
+import { startSmtpReceiver } from "./email/smtp-receiver.ts";
 import { openDatabase } from "./db/database.ts";
 import { startBitcoinAnchorJob } from "./evidence/bitcoin/job.ts";
 import { DEFAULT_BITCOIN_NETWORK } from "./evidence/bitcoin/network.ts";
@@ -19,14 +21,19 @@ async function main(): Promise<void> {
   const inboundSecret = existsSync(config.mail.inboundSecretFile) ? readFileSync(config.mail.inboundSecretFile, "utf8").trim() : undefined;
   if (inboundSecret !== undefined && inboundSecret.length < 32) throw new Error("mail inbound secret must be at least 32 characters");
 
+  const hasCert = existsSync(config.mail.tlsCertFile);
+  const hasKey = existsSync(config.mail.tlsKeyFile);
+  if (hasCert !== hasKey) throw new Error("mail TLS needs both the certificate file and the key file (only one exists)");
+
   const setupToken = issueSetupToken(db);
+  const resolveTxt = createSystemDkimResolver();
   const app = createApp({
     config,
     db,
     blobStore,
     dataMwk32,
     mail: {
-      resolveTxt: createSystemDkimResolver(),
+      resolveTxt,
       resolveMx: createSystemMxResolver(),
       ...(inboundSecret ? { inboundSecret } : {}),
     },
@@ -37,6 +44,25 @@ async function main(): Promise<void> {
   const bitcoinJob = startBitcoinAnchorJob({ db, network: DEFAULT_BITCOIN_NETWORK });
   // Does nothing (no traffic) while no TSA is enabled or nothing is due.
   const renewalJob = startTimestampRenewalJob({ db, blobStore, tsa: { dataDir: config.dataDir, secretsDir: config.tsaSecretsDir } });
+
+  // Off unless MAIL_SMTP_PORT is set. Receive-only: no AUTH, no relay.
+  const smtp =
+    config.mail.smtpPort === null
+      ? undefined
+      : startSmtpReceiver({
+          hostname: config.mail.smtpHost,
+          port: config.mail.smtpPort,
+          serverName: config.rpId,
+          ...(hasCert && hasKey
+            ? { tls: { cert: readFileSync(config.mail.tlsCertFile, "utf8"), key: readFileSync(config.mail.tlsKeyFile, "utf8") } }
+            : {}),
+          maxMessageBytes: APP_PROTOCOL_CONSTANTS.MAX_INBOUND_MAIL_BYTES,
+          isLiveRecipient: (address) => isLiveConfirmationAddress(db, address, new Date()),
+          onMessage: async (envelopeTo, raw) => {
+            for (const to of envelopeTo) await receiveInboundMail({ db, blobStore, resolveTxt }, { envelopeTo: to, raw, entrance: "smtp" });
+          },
+        });
+  if (smtp) console.error(`[app-server] SMTP receiver listening on ${config.mail.smtpHost}:${smtp.port}`);
 
   const server = Bun.serve({
     hostname: config.host,
@@ -64,6 +90,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     server.stop(true);
+    smtp?.stop();
     bitcoinJob.stop();
     renewalJob.stop();
     db.close();

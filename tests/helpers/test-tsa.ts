@@ -43,8 +43,8 @@ export interface TestCa {
   pem: string;
 }
 
-/** A CA certificate (keyCertSign and cRLSign), self-signed or issued by `issuer`. cA: false leaves the key usage but not the CA flag. */
-export async function createTestCa(opts: { cn: string; issuer?: TestCa; cA?: boolean; notBefore?: Date; notAfter?: Date }): Promise<TestCa> {
+/** A CA certificate (keyCertSign and cRLSign), self-signed or issued by `issuer`. cA: false leaves the key usage but not the CA flag. keyUsage: the key-usage byte (0x80 adds digitalSignature, which a TLS server certificate needs). */
+export async function createTestCa(opts: { cn: string; issuer?: TestCa; cA?: boolean; keyUsage?: number; notBefore?: Date; notAfter?: Date }): Promise<TestCa> {
   const keys = (await webcrypto.subtle.generateKey(RSA_ALG, true, ["sign", "verify"])) as CryptoKeyPair;
   const cert = new pkijs.Certificate();
   cert.version = 2;
@@ -62,7 +62,7 @@ export async function createTestCa(opts: { cn: string; issuer?: TestCa; cA?: boo
     new pkijs.Extension({
       extnID: "2.5.29.15",
       critical: true,
-      extnValue: new asn1js.BitString({ valueHex: new Uint8Array([0b00000110]) }).toBER(false),
+      extnValue: new asn1js.BitString({ valueHex: new Uint8Array([opts.keyUsage ?? 0b00000110]) }).toBER(false),
     }),
   ];
   await cert.subjectPublicKeyInfo.importKey(keys.publicKey);
