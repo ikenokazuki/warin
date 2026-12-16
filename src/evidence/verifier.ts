@@ -70,7 +70,7 @@ export const MAX_STAMPS_CONFIG_BYTES = 40 * 1024 * 1024;
 export const MAX_CONSENT_FILE_BYTES = 8 * 1024;
 /**
  * Server path: the most bytes of all parsed entries together but the PDFs and stamps-config.json (genuine, 20 signers with
- * the longest names: 0.69 MiB; each intent.json names every signer, so about 60 signers with the longest names fit).
+ * the longest names: 0.69 MiB; each intent.json names every signer, so with the longest names about 44 to 50 signers fit).
  */
 export const MAX_PARSED_TOTAL_BYTES = 4 * 1024 * 1024;
 /**
@@ -471,7 +471,7 @@ export async function verifyEvidencePackageOffline(
           });
     // The times the manifest records must be the token's (null: the seal recorded none, as when it could not verify it).
     const timesDiffer =
-      token.status === "valid" &&
+      (token.status === "valid" || token.noPathToTrustedRoot === true) &&
       ((t.gen_time !== null && t.gen_time !== token.genTimeIso) || (t.cert_not_after !== null && t.cert_not_after !== token.signerNotAfterIso));
     const tsaVerify: TimestampTokenVerifyResult = timesDiffer
       ? { status: "invalid", reason: "TSA_NOT_OF_THIS_PACKAGE: tsa.gen_time or tsa.cert_not_after" }
