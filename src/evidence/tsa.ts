@@ -178,7 +178,7 @@ export interface TimestampTokenVerifyResult {
   signerCertificateDer?: Uint8Array;
   signerNotAfterIso?: string;
   chainDer?: Uint8Array[];
-  /** Set on TSA_CHAIN_INVALID when no name in the token's chain leads to a given root: unchecked, not shown bad. */
+  /** Set on TSA_CHAIN_INVALID when no name in the token's chain leads to a given root: unchecked, not shown bad. genTimeIso and signerNotAfterIso are then set too. */
   noPathToTrustedRoot?: true;
 }
 
@@ -362,7 +362,10 @@ export async function verifyTimeStampToken(opts: {
       return {
         status: "invalid",
         reason: `TSA_CHAIN_INVALID: ${chainResult.resultMessage}`,
-        ...(reachesRootByName(signerCert, others, rootCerts) ? {} : { noPathToTrustedRoot: true as const }),
+        // Without a path the token is still tied to its package by its times: the caller compares them with the manifest.
+        ...(reachesRootByName(signerCert, others, rootCerts)
+          ? {}
+          : { noPathToTrustedRoot: true as const, genTimeIso: genTime.toISOString(), signerNotAfterIso: signerCert.notAfter.value.toISOString() }),
       };
     }
 

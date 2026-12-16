@@ -53,6 +53,17 @@ describe("Evidence v4: a token from a custom TSA whose root was not given", () =
     }
   }, 60_000);
 
+  test("manifest times that are not the token's stay invalid without the operator's certificate", async () => {
+    const tsa = await createTestTsa();
+    const p = await customSealed("custom-root-times", tsa, tsa.rootPem);
+    for (const edit of [{ gen_time: "2001-01-01T00:00:00.000Z" }, { cert_not_after: "2001-01-01T00:00:00.000Z" }]) {
+      const zip = edited(p, edit);
+      const r = await verifyEvidencePackageOffline({ zipBytes: zip }, { packageSha256: sha256Hex(zip) });
+      expect({ edit, tsa: r.checks.tsaTimestamp.status, overall: r.overallStatus }).toEqual({ edit, tsa: "invalid", overall: "invalid" });
+      expect(r.checks.tsaTimestamp.detail).toStartWith("TSA_NOT_OF_THIS_PACKAGE");
+    }
+  }, 60_000);
+
   test("a bad signature, or a path to the given root through an expired intermediate, stays invalid", async () => {
     const tsa = await createTestTsa();
     const p = await customSealed("custom-root-bad-signature", tsa, tsa.rootPem);
