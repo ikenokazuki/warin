@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   containsConfirmationNumber,
+  decodedSubject,
   MailParseError,
   parseMail,
   singleFromAddress,
@@ -118,6 +119,29 @@ describe("mail parsing", () => {
     expect(singleFromAddress(mail("From: (a (b) <victim@example.jp>) attacker@example.jp\r\n\r\nx"))).toBeNull();
     expect(singleFromAddress(mail("From: (a \\) <victim@example.jp>) attacker@example.jp\r\n\r\nx"))).toBeNull();
     expect(singleFromAddress(mail("From: x@example.jp (comment)\r\n\r\nx"))).toBe("x@example.jp");
+  });
+
+  const subjectOf = (head: string) => decodedSubject(mail(`From: a@example.jp\r\n${head}\r\nx`));
+  const KAKUNIN = "メールアドレスの確認";
+
+  test("decodes the single Subject", () => {
+    expect(subjectOf("Subject:  hello \r\n")).toBe("hello");
+    expect(subjectOf("")).toBeNull();
+    expect(subjectOf("Subject: hello\r\nSubject: hello\r\n")).toBeNull();
+  });
+
+  test("joins adjacent encoded-words in the Subject", () => {
+    // "確認" in UTF-8 split inside its first character, folded, with the charset in another case
+    expect(subjectOf("Subject: x =?UTF-8?B?56K66A==?=\r\n =?utf-8?Q?=AA=8D?= y\r\n")).toBe("x 確認 y");
+    expect(subjectOf("Subject: =?UTF-8?Q?a_b?= =?UTF-8?Q?c?=\r\n")).toBe("a bc");
+  });
+
+  test("decodes Japanese charsets in the Subject", () => {
+    expect(subjectOf("Subject: =?ISO-2022-JP?B?GyRCJWEhPCVrJSIlSSVsJTkkTjNORycbKEI=?=\r\n")).toBe(KAKUNIN);
+    expect(subjectOf("Subject: =?Shift_JIS?B?g4GBW4OLg0GDaIOMg1iCzIptlEY=?=\r\n")).toBe(KAKUNIN);
+    expect(subjectOf("Subject: =?windows-31j?Q?=83=81=81=5B=83=8B=83=41=83=68=83=8C=83=58=82=CC=8A=6D=94=46?=\r\n")).toBe(KAKUNIN);
+    expect(subjectOf("Subject: =?cp932?B?g4GBW4OLg0GDaIOMg1iCzIptlEY=?=\r\n")).toBe(KAKUNIN);
+    expect(subjectOf("Subject: =?EUC-JP?B?peGhvKXrpaKlyaXspbmkzrPOx6c=?=\r\n")).toBe(KAKUNIN);
   });
 
   test("stays fast on unclosed comments, quoted strings and tags", () => {

@@ -104,9 +104,31 @@ function decodeTransfer(body: string, cte: string): Uint8Array {
   }
 }
 
+// MIME charset → TextDecoder label. Any other charset, or bytes its decoder refuses, are read as latin1.
+const DECODER_LABELS = new Map([
+  ["utf-8", "utf-8"],
+  ["us-ascii", "utf-8"], // TextDecoder would take us-ascii as windows-1252; ASCII reads the same either way
+  ["iso-2022-jp", "iso-2022-jp"],
+  ["shift_jis", "shift_jis"],
+  ["sjis", "shift_jis"],
+  ["x-sjis", "shift_jis"],
+  ["cp932", "shift_jis"],
+  ["windows-31j", "shift_jis"],
+  ["ms_kanji", "shift_jis"],
+  ["euc-jp", "euc-jp"],
+  ["iso-8859-1", "iso-8859-1"],
+]);
+
 function decodeCharset(b: Uint8Array, charset: string | null): string {
-  const c = (charset ?? "utf-8").toLowerCase();
-  return c === "utf-8" || c === "us-ascii" ? Buffer.from(b).toString("utf8") : latin1(b);
+  const label = DECODER_LABELS.get((charset ?? "utf-8").toLowerCase());
+  if (label) {
+    try {
+      return new TextDecoder(label, { fatal: true }).decode(b);
+    } catch {
+      // not valid in the named charset
+    }
+  }
+  return latin1(b);
 }
 
 function collectText(headers: RawHeader[], body: Uint8Array, depth: number, out: string[]): void {
@@ -139,18 +161,43 @@ function collectText(headers: RawHeader[], body: Uint8Array, depth: number, out:
   out.push(text);
 }
 
+const ENCODED_WORD = /=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g;
+
+const wordBytes = (enc: string, data: string): Uint8Array =>
+  enc.toLowerCase() === "b"
+    ? Buffer.from(data, "base64")
+    : bytesOf(data.replace(/_/g, " ").replace(/=([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))));
+
+/**
+ * RFC 2047: whitespace between adjacent encoded-words is dropped, and adjacent words in one charset are decoded
+ * together, since a multibyte character may be split between them.
+ */
 function decodeEncodedWords(s: string): string {
-  return s.replace(/=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g, (_, cs: string, enc: string, data: string) => {
-    const bytes =
-      enc.toLowerCase() === "b"
-        ? Buffer.from(data, "base64")
-        : bytesOf(
-            data
-              .replace(/_/g, " ")
-              .replace(/=([0-9A-Fa-f]{2})/g, (__, h: string) => String.fromCharCode(parseInt(h, 16))),
-          );
-    return decodeCharset(bytes, cs);
-  });
+  let out = "";
+  let end = 0;
+  let run: { charset: string; parts: Uint8Array[] } | null = null;
+  for (const m of s.matchAll(ENCODED_WORD)) {
+    const gap = s.slice(end, m.index);
+    const charset = m[1]!.toLowerCase();
+    const bytes = wordBytes(m[2]!, m[3]!);
+    const adjacent = run !== null && /^[ \t]*$/.test(gap);
+    if (run && adjacent && run.charset === charset) {
+      run.parts.push(bytes);
+    } else {
+      if (run) out += decodeCharset(Buffer.concat(run.parts), run.charset);
+      if (!adjacent) out += gap;
+      run = { charset, parts: [bytes] };
+    }
+    end = m.index! + m[0].length;
+  }
+  if (run) out += decodeCharset(Buffer.concat(run.parts), run.charset);
+  return out + s.slice(end);
+}
+
+/** The only top-level Subject with RFC 2047 words decoded and outer whitespace trimmed; null unless exactly one. */
+export function decodedSubject(mail: ParsedMail): string | null {
+  const subjects = mail.headers.filter((h) => h.lowerName === "subject");
+  return subjects.length === 1 ? decodeEncodedWords(unfoldedValue(subjects[0]!)).trim() : null;
 }
 
 const squash = (s: string): string =>

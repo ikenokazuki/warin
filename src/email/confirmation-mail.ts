@@ -8,15 +8,25 @@ import {
   signedHeaders,
   verifyDkimSignature,
 } from "./dkim.ts";
-import { containsConfirmationNumber, MailParseError, type ParsedMail, parseMail, singleFromAddress } from "./mime.ts";
+import {
+  containsConfirmationNumber,
+  decodedSubject,
+  MailParseError,
+  type ParsedMail,
+  parseMail,
+  singleFromAddress,
+} from "./mime.ts";
 import { classifyDkimDomain, type DkimNameClass, dkimKeyName } from "./name-class.ts";
 
 /** TXT records of the name, each record's strings joined. Throws when not found or timed out. */
 export type DkimKeyResolver = (name: string) => Promise<string[]>;
 
+/** The only Subject a confirmation mail may carry: a reply ("Re:") or forward ("Fwd:") would carry the issuer's text. */
+export const CONFIRMATION_SUBJECT = "メールアドレスの確認";
+
 export function buildConfirmationMail(opts: { serviceHost: string; number: string }): { subject: string; body: string } {
   return {
-    subject: "メールアドレスの確認",
+    subject: CONFIRMATION_SUBJECT,
     body: `${opts.serviceHost} で、このアドレスのパスキーを登録しました。確認番号: ${opts.number}`,
   };
 }
@@ -24,9 +34,11 @@ export function buildConfirmationMail(opts: { serviceHost: string; number: strin
 export type ConfirmationErrorCode =
   | "MAIL_UNPARSABLE"
   | "FROM_MISMATCH"
+  | "SUBJECT_MISMATCH"
   | "NUMBER_NOT_FOUND"
   | "DKIM_UNVERIFIED"
-  | "DKIM_MICROSOFT365_TENANT";
+  | "DKIM_MICROSOFT365_TENANT"
+  | "DKIM_WORKSPACE_UNSUPPORTED_DOMAIN";
 
 export type MailCheckResult =
   | {
@@ -88,19 +100,21 @@ export async function checkConfirmationMail(
     if (from === null || (opts.expectedFrom !== null && from !== opts.expectedFrom)) {
       return { ok: false, code: "FROM_MISMATCH", from };
     }
-    if (!containsConfirmationNumber(mail, opts.number, { includeSubject: true })) {
+    if (decodedSubject(mail) !== CONFIRMATION_SUBJECT) return { ok: false, code: "SUBJECT_MISMATCH", from };
+    if (!containsConfirmationNumber(mail, opts.number, { includeSubject: false })) {
       return { ok: false, code: "NUMBER_NOT_FOUND", from };
     }
     const fromDomain = domainOf(from);
     const candidates: { sig: DkimSignature; name: string; nameClass: "domain" | "workspace" }[] = [];
-    let microsoft365 = false;
+    const seen = new Set<DkimNameClass>();
     for (const h of mail.headers.filter((x) => x.lowerName === "dkim-signature").slice(0, MAX_SIGNATURES)) {
       const sig = parseDkimSignature(h);
-      if (!sig || sig.l !== null || (sig.x !== null && sig.x * 1000 < opts.now.getTime())) continue;
+      if (!sig || sig.l !== null || !sig.h.includes("subject")) continue;
+      if (sig.x !== null && sig.x * 1000 < opts.now.getTime()) continue;
       const name = dkimKeyName(sig);
       if (name === null) continue;
       const nameClass = classifyDkimDomain(fromDomain, sig.d);
-      if (nameClass === "microsoft365") microsoft365 = true;
+      seen.add(nameClass);
       if (nameClass === "domain" || nameClass === "workspace") candidates.push({ sig, name, nameClass });
     }
     const ordered = [...candidates.filter((c) => c.nameClass === "domain"), ...candidates.filter((c) => c.nameClass === "workspace")];
@@ -118,7 +132,12 @@ export async function checkConfirmationMail(
       if (!again.ok) return { ok: false, code: again.reason === "NUMBER_MISMATCH" ? "NUMBER_NOT_FOUND" : "DKIM_UNVERIFIED", from };
       return { ok: true, from, nameClass, dkimDomain: sig.d, dkimSelector: sig.s, keyRecord: found.record, minimized };
     }
-    return { ok: false, code: microsoft365 ? "DKIM_MICROSOFT365_TENANT" : "DKIM_UNVERIFIED", from };
+    const code = seen.has("microsoft365")
+      ? "DKIM_MICROSOFT365_TENANT"
+      : seen.has("workspace_unsupported")
+        ? "DKIM_WORKSPACE_UNSUPPORTED_DOMAIN"
+        : "DKIM_UNVERIFIED";
+    return { ok: false, code, from };
   } catch {
     return { ok: false, code: "MAIL_UNPARSABLE", from }; // never throw on hostile input
   }
@@ -138,7 +157,10 @@ export function minimizeMail(mail: ParsedMail, sig: DkimSignature): Uint8Array {
 
 export type StoredMailCheck =
   | { ok: true; nameClass: DkimNameClass }
-  | { ok: false; reason: "UNPARSABLE" | "SIGNATURE_NOT_FOUND" | "DKIM_FAILED" | "FROM_MISMATCH" | "NUMBER_MISMATCH" };
+  | {
+      ok: false;
+      reason: "UNPARSABLE" | "SIGNATURE_NOT_FOUND" | "DKIM_FAILED" | "FROM_MISMATCH" | "SUBJECT_MISMATCH" | "NUMBER_MISMATCH";
+    };
 
 /** For the verifier: re-checks a stored minimized mail with the stored key record. The verifier judges the class. */
 export async function verifyStoredConfirmationMail(
@@ -161,7 +183,10 @@ export async function verifyStoredConfirmationMail(
     if (!key || !(await verifyDkimSignature(mail, sig, key))) return { ok: false, reason: "DKIM_FAILED" };
     const from = singleFromAddress(mail);
     if (from === null || from !== opts.expectedFrom) return { ok: false, reason: "FROM_MISMATCH" };
-    if (!containsConfirmationNumber(mail, opts.number, { includeSubject: sig.h.includes("subject") })) {
+    if (!sig.h.includes("subject") || decodedSubject(mail) !== CONFIRMATION_SUBJECT) {
+      return { ok: false, reason: "SUBJECT_MISMATCH" };
+    }
+    if (!containsConfirmationNumber(mail, opts.number, { includeSubject: false })) {
       return { ok: false, reason: "NUMBER_MISMATCH" };
     }
     return { ok: true, nameClass: classifyDkimDomain(domainOf(from), sig.d) };

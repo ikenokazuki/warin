@@ -2,7 +2,7 @@
 // DB-free: shared by the server and the offline verifier.
 import type { DkimSignature } from "./dkim.ts";
 
-export type DkimNameClass = "domain" | "workspace" | "microsoft365" | "unknown";
+export type DkimNameClass = "domain" | "workspace" | "workspace_unsupported" | "microsoft365" | "unknown";
 
 // Consumer providers that sign with another domain they own. Empty on purpose: only pairs confirmed by
 // checking real mail (design chapter 8) are added, in a later version.
@@ -19,8 +19,11 @@ export function classifyDkimDomain(fromDomain: string, d: string): DkimNameClass
   ) {
     return "domain";
   }
-  // Google names the key after the Workspace's primary domain with dots as hyphens.
-  if (WORKSPACE.exec(d)?.[1] === fromDomain.replaceAll(".", "-")) return "workspace";
+  // Google names the key after the Workspace's primary domain with dots as hyphens. That label maps back to one
+  // domain only for a one-dot domain without "-": example-co.jp would share example.co.jp's label.
+  if (WORKSPACE.exec(d)?.[1] === fromDomain.replaceAll(".", "-")) {
+    return fromDomain.split(".").length === 2 && !fromDomain.includes("-") ? "workspace" : "workspace_unsupported";
+  }
   // Tenant names are free-form, so they cannot be tied to the From domain (design 4.4).
   if (d.endsWith(".onmicrosoft.com")) return "microsoft365";
   return "unknown";
