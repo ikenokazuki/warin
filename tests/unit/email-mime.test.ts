@@ -88,6 +88,8 @@ describe("mail parsing", () => {
   test("rejects a quoted local part and keeps a quoted display name", () => {
     expect(singleFromAddress(mail('From: "a b"@example.jp\r\n\r\nx'))).toBeNull();
     expect(singleFromAddress(mail('From: <"a b"@example.jp>\r\n\r\nx'))).toBeNull();
+    for (const v of ['"a".b@example.jp', '"x"y@example.jp', '<"x"y@example.jp>'])
+      expect(singleFromAddress(mail(`From: ${v}\r\n\r\nx`))).toBeNull();
     expect(singleFromAddress(mail('From: "Yamada, Taro" <taro@example.jp>\r\n\r\nx'))).toBe("taro@example.jp");
   });
 

@@ -70,15 +70,15 @@ export function unfoldedValue(h: RawHeader): string {
 export function singleFromAddress(mail: ParsedMail): string | null {
   const froms = mail.headers.filter((h) => h.lowerName === "from");
   if (froms.length !== 1) return null;
-  // shortcut: comments/quoted strings are blanked, not parsed; a quoted local part becomes a space and so gives null.
+  // shortcut: comments/quoted strings are blanked, not parsed; a quoted string blanked to "" must not appear in the addr-spec, so quoted local parts give null.
   const v = unfoldedValue(froms[0]!)
-    .replace(/"(?:[^"\\]|\\.)*"/g, " ")
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
     .replace(/\([^)]*\)/g, "");
   if (/[,;:]/.test(v)) return null;
   const angles = v.match(/<([^<>]*)>/g) ?? [];
   if (angles.length > 1 || (angles.length === 0 && /[<>]/.test(v))) return null;
   const addr = (angles.length === 1 ? angles[0]!.slice(1, -1) : v).trim();
-  if (!/^[^\s@<>]+@[^\s@<>]+$/.test(addr)) return null;
+  if (!/^[^\s@<>"]+@[^\s@<>"]+$/.test(addr)) return null;
   return normalizeEmail(addr);
 }
 
