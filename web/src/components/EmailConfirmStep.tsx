@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { MailProvider, SignerEmailState } from "../../../src/contracts/email-confirmation.ts";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 import { signatureNameLabel } from "../../../src/email/labels.ts";
-import { apiFetch } from "../lib/api.ts";
+import { ApiError, apiFetch } from "../lib/api.ts";
 import { QrCode } from "./QrCode.tsx";
 
 interface ConfirmationMail {
@@ -66,29 +66,42 @@ export function EmailConfirmStep({
   const [sent, setSent] = useState(false);
   const [copyNote, setCopyNote] = useState("");
   const [err, setErr] = useState("");
+  const [startFailed, setStartFailed] = useState(false);
+  const [linkGone, setLinkGone] = useState(false);
   const started = useRef(false);
   const mailRef = useRef<HTMLTableElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   // A touch screen is most likely the phone the mail is sent from: its mail app first, no QR code.
   const [coarse] = useState(() => window.matchMedia("(pointer: coarse)").matches);
-  const waiting = state.state === "needed" && current.state === "needed";
+  const waiting = state.state === "needed" && current.state === "needed" && !linkGone;
 
-  useEffect(() => {
-    // Once per visit, never per render or poll. The ref also absorbs StrictMode's second run.
-    if (state.state !== "needed" || started.current) return;
-    started.current = true;
+  // Once per visit, never per render or poll; again only from the retry button.
+  const start = () => {
+    setStartFailed(false);
     apiFetch<ConfirmationMail>(`/sign/${token}/email-confirmation/start`, { method: "POST" })
       .then(setMail)
-      .catch((e: unknown) => setErr(e instanceof Error && e.message ? e.message : "送信の準備に失敗しました"));
+      .catch(() => setStartFailed(true));
+  };
+  useEffect(() => {
+    // The ref absorbs StrictMode's second run.
+    if (state.state !== "needed" || started.current) return;
+    started.current = true;
+    start();
   }, [token, state.state]);
 
   useEffect(() => {
     // From the start, not only after a button: a mail sent from the QR code on a phone arrives without one.
+    // The sign rate limit is per IP and shared by every signing call, so a hidden tab does not poll.
     if (!waiting) return;
     let live = true;
+    let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
+      clearTimeout(timer);
+      if (!live || inFlight || document.hidden) return; // a hidden tab resumes on visibilitychange
+      inFlight = true;
+      let next = 3000;
       try {
         const r = await apiFetch<{ emailConfirmation: SignerEmailState; lastError: LastError }>(`/sign/${token}/email-confirmation`);
         if (!live) return;
@@ -101,15 +114,27 @@ export function EmailConfirmStep({
           onDone(r.emailConfirmation);
           return;
         }
-      } catch {
-        // A dropped request does not end the wait; the next poll tries again.
+      } catch (e) {
+        if (!live) return;
+        if (e instanceof ApiError && e.status === 429) next = 15000;
+        else if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+          // The invite was revoked, expired or used: asking again cannot help.
+          setLinkGone(true);
+          return;
+        }
+        // Otherwise (network, server) the next poll tries again.
+      } finally {
+        inFlight = false;
       }
-      if (live) timer = setTimeout(() => void poll(), 3000);
+      if (live) timer = setTimeout(() => void poll(), next);
     };
-    timer = setTimeout(() => void poll(), 3000);
+    const onVisibility = () => void poll();
+    document.addEventListener("visibilitychange", onVisibility);
+    void poll();
     return () => {
       live = false;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [waiting, token, onDone]);
 
@@ -122,6 +147,17 @@ export function EmailConfirmStep({
           {invitedEmail} は、{formatJapanTime(state.confirmedAt)}にこのパスキーで確認済みです。今回は何もする必要はありません。
         </p>
         <p style={muted}>もう一度送っていただくのは、パスキーを作り直したときだけです。</p>
+      </div>
+    );
+  }
+
+  if (linkGone) {
+    return (
+      <div className="card">
+        <h2 style={{ marginTop: 0, fontSize: 18 }}>メールアドレスの確認</h2>
+        <div className="notice notice-error" role="alert" style={{ margin: 0 }}>
+          この署名用のリンクは使えなくなりました（期限切れ・取り消しなど）。発行者に連絡してください。
+        </div>
       </div>
     );
   }
@@ -277,6 +313,14 @@ export function EmailConfirmStep({
                 )}
               </div>
             </div>
+            {startFailed && (
+              <div className="notice notice-error" role="alert" style={{ margin: 0 }}>
+                <p style={{ margin: "0 0 8px" }}>送るメールの内容を用意できませんでした。通信の状態を確かめて、もう一度お試しください。</p>
+                <button type="button" className="btn" onClick={start}>
+                  もう一度試す
+                </button>
+              </div>
+            )}
             {err && (
               <div className="notice notice-error" role="alert" style={{ margin: 0 }}>
                 {err}
@@ -307,7 +351,7 @@ export function EmailConfirmStep({
               </p>
               <p style={muted}>同じパスキーなら、次の契約からこの手順はありません。</p>
             </>
-          ) : sent ? (
+          ) : !mail ? null : sent ? (
             <div style={divider}>
               <strong style={{ fontSize: 15 }}>到着を待っています</strong>
               <p style={{ margin: "4px 0 8px" }}>届くと自動で次の手順に進みます。ふつうは 1 分以内です。</p>
