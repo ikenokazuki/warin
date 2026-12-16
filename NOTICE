@@ -17,5 +17,6 @@ Key runtime and library notices (Step 0 PoC baseline):
 - fflate (MIT)
 - pkijs / asn1js (BSD-3-Clause)
 - pvutils (MIT)
+- uqr (MIT)
 - zod (MIT)
 - BIZ UDGothic font (SIL OFL-1.1, Morisawa Inc.)

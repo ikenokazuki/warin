@@ -61,7 +61,7 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
 
 ### 3.3 同意
 
-- 署名意思（`contract-sign-intent-v3`）は、確定 PDF の SHA-256、押印設定（`stamps_config`）の正規化 JSON の SHA-256、発行者と全署名者の名前・組織・メールアドレス（必須）・チャットの連絡先（任意）、署名者の鍵の指紋（`signer.keyFingerprint`）を JCS で正規化したもの。その SHA-256 の 32 バイトをそのまま WebAuthn のチャレンジにする。
+- 署名意思（`contract-sign-intent-v4`）は、確定 PDF の SHA-256、押印設定（`stamps_config`）の正規化 JSON の SHA-256、発行者と全署名者の名前・組織・メールアドレス（必須）・チャットの連絡先（任意）、署名者の鍵の指紋（`signer.keyFingerprint`）、メールアドレスの確認の状態（`emailConfirmation`、[evidence-format/SPEC.md](evidence-format/SPEC.md) の 10 章）を JCS で正規化したもの。その SHA-256 の 32 バイトをそのまま WebAuthn のチャレンジにする。
 - ブラウザは get() に PRF の入力を付け、返った PRF の出力から鍵を作り、公開鍵が登録済みのものと同じか（`pqPublicKeySha256`）を確かめてから、同じ 32 バイトに ML-DSA-65 で署名する（context `"warin-signer-consent-v1"`）。
 - サーバーは assertion と ML-DSA 署名の両方を検証し、同意を記録する。この記録がその署名者の署名の完了になる（署名者は `SIGNED`、招待は使用済み）。
 - 署名の順番は強制しない。署名者の並び（甲・乙）は表示用に残す。

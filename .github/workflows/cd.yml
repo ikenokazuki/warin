@@ -109,7 +109,8 @@ jobs:
           - 署名者のダッシュボード: 締結後も、招待 URL か `/signer` のパスキーのログインから、契約の状態と書類を取れる
           - TSA は「認定 TSA（総務省の一覧のサービス）」「独自の TSA」「DigiCert」から 1 つ。「認定」は総務省の一覧と証明書の SHA-256 が完全に一致したときだけ表示
           - 長期の時刻証明: 完成 PDF の文書タイムスタンプと DSS、PDF と ZIP（RFC 4998 の `.ers`）の自動の取り直し
-          - 証拠パッケージ (`jp-contract-evidence-v4`) + 独立オフライン Verifier CLI（ZIP の SHA-256 を控えて照合）
+          - メールアドレスの確認（任意・既定は無効）: 署名者が招待されたアドレスから送る確認のメールの DKIM 署名で、そのアドレスとパスキーを結び付け、証拠パッケージに入れて検証プログラムで確かめる
+          - 証拠パッケージ (`jp-contract-evidence-v5`、署名意思は `contract-sign-intent-v4`) + 独立オフライン Verifier CLI（ZIP の SHA-256 を控えて照合。v0.6.x の `jp-contract-evidence-v4` も検証）
           - 更新の手順と注意は README の 3 章、変更点は ROADMAP
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then

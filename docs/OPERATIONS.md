@@ -27,7 +27,7 @@
      run /app/src/reset-owner-passkeys.ts
    ```
 
-   `<同じイメージ>` には、アプリを動かしているイメージ（例: `ghcr.io/ikenokazuki/warin:v0.6.1`）を入れます。データディレクトリも、アプリを動かしているときと同じものにしてください。
+   `<同じイメージ>` には、アプリを動かしているイメージ（例: `ghcr.io/ikenokazuki/warin:v0.7.0`）を入れます。データディレクトリも、アプリを動かしているときと同じものにしてください。
 3. アプリを起動する（例: `podman start warin`、Quadlet なら `systemctl --user start japanese-contract`）。
 4. 起動ログの「setup token」の行のトークンをサイトの初期設定の画面に入れ、新しいパスキーを登録する（初期設定の再開と同じ手順です。4. の 5 を参照）。
 
@@ -241,3 +241,118 @@ podman run --rm -v <データ>:/data:Z \
 - 設定した TSA の接続先（管理者が決める。守りの対象外で、管理者を信頼する。[THREAT_MODEL.md](THREAT_MODEL.md)）。
 - TSA の証明書のチェーンに書かれた OCSP・CRL の URL だけ（失効の情報）。`http` だけを使い（`https` の URL は断る）、名前を引いた先が内部のアドレス（ループバック・プライベート・リンクローカルなど）なら接続しない。リダイレクトを追わず、応答は 1 MiB・10 秒まで。取れなければ証明書だけを DSS に入れて進め、「失効の情報なし」（`revocation_status: missing`）を記録する。
 - 中間証明書を URL から取りに行くこと（AIA）はしない。
+
+## 9. メールアドレスの確認（任意）
+
+相手方（自社の署名者も）が、パスキーを登録した直後に、招待されたアドレスから短いメールを 1 通、受け取り用のドメインの使い捨てのアドレスへ送ります。Warin は届いたメールの DKIM 署名を確かめ、「招待されたアドレス × パスキー（署名者の鍵の指紋）」を結んだ記録として、そのメールと DKIM の公開鍵を証拠パッケージに入れます。確かめ方と検証は [evidence-format/SPEC.md](evidence-format/SPEC.md) の 10 章、防げることと防げないことは [THREAT_MODEL.md](THREAT_MODEL.md) にあります。
+
+既定は無効です。受け口（SMTP と HTTPS）は、9.2 の設定（`MAIL_SMTP_PORT` か、合言葉のファイル）をしたときだけ動きます。設定しなければ、この機能のための受け口も外への通信も増えません。
+
+### 9.1 有効にする
+
+1. 受け口を用意する（9.3 のつなぎ方のどれか 1 つ）。
+2. owner か admin で管理画面（設定）の「メールアドレスの確認」を開き、受け取り用のドメイン（例: `confirm.example.jp`）を入れて「保存」する（直前の再認証が要る）。ドメインを変えると、機能は無効に戻り、テストもやり直しになる。
+3. 「入れる DNS の値」の MX を DNS に入れる。SMTP の受け口を設定しているときは `confirm.example.jp. MX 10 contract.example.jp.`（`EXPECTED_ORIGIN` のホスト名）のように出る。既存のメールサーバーから回すとき（9.3 の (2)）は、そのメールサーバーを指す MX にする。Cloudflare Email Routing では Cloudflare が MX を入れる。
+4. 「入口の状態」で、使う入口が「使えます」になっているかを確かめる（SMTP はポートと STARTTLS の有無も出る）。
+5. 「テスト用のアドレスを出す」を押し、出た宛先・件名・本文のメールを自分のメールから送る。件名は変えず、返信や転送ではなく新しいメールで送る。画面が 3 秒ごとに確かめ、「届きました（<名義> の署名）」か「届きましたが確認できません: <理由>」と出る。テストでは差出人のアドレスは問わないが、DKIM の確かめ方は相手方のときと同じ（会社で自社名義の署名を設定していない Microsoft 365 からのメールなどは通らない）。テスト用のアドレスは 7 日で使えなくなる。
+6. テストが通ったら「有効にする」を押す（直前の再認証が要る）。テストが通るまでは有効にできない。設定の変更は監査記録に `EMAIL_CONFIRMATION_SETTINGS_CHANGED` として残る。
+
+有効にしたあとは、まだ署名していない署名者に、パスキーの登録のあと「メールアドレスの確認（初回だけ）」の手順が出ます。同じアドレスとパスキーで確認済みなら、次の契約からは「確認済み」と出るだけです。相手方は「メールを送れない場合」から確認なしで押印に進めます（証拠・合意締結証明書・契約の詳細画面に「メールの確認なし（相手方が送れないを選択）」と残ります）。無効にすると、確認済みでない署名者には手順が出なくなり、証拠には「対象外（機能が無効）」と残ります。確認済みのアドレスとパスキーは、無効にしたあとも確認済みのままです。
+
+### 9.2 受け口の設定（環境変数とシークレット）
+
+| 名前 | 既定 | 意味 |
+| :--- | :--- | :--- |
+| `MAIL_SMTP_PORT` | なし（SMTP の受け口を起動しない） | SMTP の受け口のポート（コンテナの中）。コンテナは capability なしで動くので、1024 より上にする |
+| `MAIL_SMTP_HOST` | `HOST` と同じ（イメージでは `0.0.0.0`） | SMTP の受け口が待ち受けるアドレス |
+| `MAIL_TLS_CERT_FILE` | `/run/secrets/mail-tls-cert` | STARTTLS の証明書（PEM） |
+| `MAIL_TLS_KEY_FILE` | `/run/secrets/mail-tls-key` | STARTTLS の秘密鍵（PEM） |
+| `MAIL_INBOUND_SECRET_FILE` | `/run/secrets/mail-inbound-secret` | HTTPS の入口の合言葉（32 文字以上）。このファイルがあるときだけ入口 `/inbound/mail` が開く（無ければ 404） |
+
+- STARTTLS は、証明書と秘密鍵の両方があるときだけ出す（片方だけだと起動を断る）。STARTTLS には Bun 1.4.0 以降が要る（配布のイメージは満たす。それより古いと、起動ログに出して TLS なしで受ける）。証明書・秘密鍵・合言葉は起動時に読むので、差し替えたら起動し直す（Podman secret を作り直したときは、コンテナを作り直して付け直す）。
+- SMTP の受け口は受信専用で、AUTH も中継もしない。受け付ける宛先は、確認待ちの使い捨てのアドレスだけ（ほかは RCPT の段階で 550 で断り、保存もしない）。1 通 256 KiB まで、同時の接続 50 まで、宛先は 5 つまで、無操作 120 秒で切る。
+- TLS なしで受けたメールも、DKIM の確かめには影響しない（経路の途中で中身を読まれうるだけ）。
+
+```sh
+podman secret create mail-tls-cert ./mail-tls-cert.pem
+podman secret create mail-tls-key ./mail-tls-key.pem
+# README の 3.3 の podman run に足す
+  --secret mail-tls-cert,type=mount,target=/run/secrets/mail-tls-cert,uid=10001,gid=10001,mode=0400 \
+  --secret mail-tls-key,type=mount,target=/run/secrets/mail-tls-key,uid=10001,gid=10001,mode=0400 \
+```
+
+### 9.3 つなぎ方
+
+#### (1) 25 番を直接 Warin に渡す
+
+ほかにメールサーバーが無いホストで、受け取り用のドメインの MX をこのホストに向けるとき。rootless Podman では、ホストの 1024 未満のポートを開けません。コンテナは高いポート（例: 2525）で受け、ホストで 25 番をそのポートに回します。
+
+```sh
+# README の 3.3 の podman run に足す（9.2 の証明書と秘密鍵のシークレットも）
+  -p 2525:2525 \
+  -e MAIL_SMTP_PORT=2525 \
+```
+
+ホストの 25 番を 2525 番に回す例（nftables、root で設定する）:
+
+```
+table inet warin_mail {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    tcp dport 25 redirect to :2525
+  }
+}
+```
+
+ファイアウォールで 25 番の受信を通してください。STARTTLS の証明書は、MX のホスト名（例: `contract.example.jp`）のものを使えます。証明書を更新したら、シークレットを作り直して起動し直します。
+
+#### (2) 既存のメールサーバーから回す
+
+すでにメールサーバーがあるときは、受け取り用のサブドメイン宛てだけを Warin の SMTP の受け口に回し、ほかのメールは今までどおりにします。受け取り用のドメインの MX は、そのメールサーバーに向けます。Warin の受け口はホストの中だけに開きます（例: `-p 127.0.0.1:2525:2525 -e MAIL_SMTP_PORT=2525`）。
+
+Postfix の例（`transport_maps`）:
+
+```
+# /etc/postfix/main.cf（relay_domains に値があれば、その後ろに足す）
+relay_domains = confirm.example.jp
+transport_maps = hash:/etc/postfix/transport
+
+# /etc/postfix/transport
+confirm.example.jp  smtp:[127.0.0.1]:2525
+```
+
+`postmap /etc/postfix/transport` のあと `postfix reload` で反映します。Stalwart では、配送の振り分け（routing）の規則で、受け取り用のサブドメイン宛てを Warin のポートを中継先にした経路に回し、そのドメインを中継してよい宛先に入れます（設定の名前は版で変わるので、使っている版の文書で確かめてください）。
+
+- このサブドメイン宛てのメールの件名と本文を、メールサーバーで書き換えないでください（迷惑メールの印を件名に付ける、免責文を本文に足すなど）。DKIM の署名が合わなくなるか、件名が一致しなくなります。`Received` などのヘッダを足すのは構いません。
+- Warin は知らない宛先を 550 で断ります。メールサーバーが先に受け取っていると、送り主に不達の通知を返すことがあります。
+
+#### (3) Cloudflare Email Routing と Worker（25 番を開けない）
+
+受け取り用のドメインの DNS が Cloudflare にあるときは、25 番を開けずに受けられます。メールは Cloudflare の Worker から、HTTPS の入口 `/inbound/mail` に届きます。
+
+1. 合言葉を作り、シークレットにして渡す。起動し直すと、「入口の状態」の HTTPS が「使えます」になる。
+
+   ```sh
+   openssl rand -hex 32 > mail-inbound-secret
+   podman secret create mail-inbound-secret ./mail-inbound-secret
+   # README の 3.3 の podman run に足す
+     --secret mail-inbound-secret,type=mount,target=/run/secrets/mail-inbound-secret,uid=10001,gid=10001,mode=0400 \
+   ```
+
+2. `examples/cloudflare-email-worker/` の `wrangler.toml.example` を `wrangler.toml` に写し、`WARIN_INBOUND_URL` を `https://contract.example.jp/inbound/mail` にする。`wrangler secret put WARIN_INBOUND_SECRET` で同じ合言葉を入れ、`wrangler deploy` で置く。
+3. Cloudflare の Email Routing で受け取り用のドメインを有効にし（Cloudflare が MX を入れる）、そのドメインの全部の宛先（catch-all）をこの Worker に送る。
+
+入口は `POST /inbound/mail` で、`Authorization: Bearer <合言葉>`、`X-Envelope-To: <封筒の宛先>`、本文にメールの原文（RFC 5322 のまま、256 KiB まで）を受けます。合言葉が違えば 401、知らない宛先は 404（Worker はそのメールを断ります）、送信元ごとに 1 分 60 回までです。前に置いた Caddy の設定は今のままで構いません（`/inbound/mail` もアプリに渡ります）。
+
+#### 実物でまだ確かめていないこと
+
+試験は、手元で DKIM 署名を付けたメールで行っています。Cloudflare の Worker から原文を DKIM が壊れない形で送れるか、Stalwart でサブドメインだけを回せるか、各提供元（Yahoo!メール・キャリアメール・iCloud など）の署名の名義、会社のメールの仕組みが本文を書き換えるときに通るかは、まだ確かめていません（[ROADMAP.md](../ROADMAP.md)）。
+
+### 9.4 外への通信の先
+
+- 受け取り用のドメインを入れていない間は、この機能のための外への通信はありません。検証画面と `POST /api/v1/verify/package` も、機能が無効のサーバーでは DNS を引きません（証拠の確認メールの項目は `indeterminate` のままで、CLI で確かめるよう案内します）。
+- テストのメールと、有効にしたあとの確認のメールが届いたとき: そのメールの DKIM 署名の鍵の TXT レコード（`<セレクタ>._domainkey.<名義>`）を、コンテナの DNS のリゾルバに問い合わせます（1 通に 3 つまで、5 秒で時間切れ）。
+- 有効のとき、署名者がメールアドレスの確認の手順を始めたとき: 招待されたアドレスのドメインの MX を問い合わせます（作成画面のボタンを選ぶためだけ。gmail.com・outlook.com などの決まったドメインは問い合わせません。3 秒で時間切れ）。
+- 有効のとき、検証画面と `POST /api/v1/verify/package`: 証拠に入った確認メールの鍵の TXT レコードを問い合わせます（1 回の検証で 16 の名前まで）。
+- メールの受信は、送り主のメールサーバー（(2) では既存のメールサーバー、(3) では Cloudflare）からだけです。Warin からメールは送りません。
+- 検証プログラム（CLI）は、既定で確認メールの鍵の TXT レコードを問い合わせます。`--offline` を付けると問い合わせません（README の 4 章）。
