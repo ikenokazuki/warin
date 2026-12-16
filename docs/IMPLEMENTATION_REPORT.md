@@ -1,6 +1,6 @@
 # 実装完了報告書 (IMPLEMENTATION_REPORT)
 
-> v0.1.0 時点（2026-12-12）の記録。ここに書いた 2 つの UID の分離（Signer Worker・UDS・C の起動プログラム・`SIGNING_KEK`）、PAdES 署名とローカル CA、運営者の `ML-DSA-65` の鍵（段階の証明・マニフェストの封印）、署名者の TOTP は、v0.2.0〜v0.3.0 で撤去した。今のサーバーは非 root の 1 プロセス（UID 10001、capability なし）で動き、署名用の鍵も電子証明書も持たない。現在の仕組みは [ARCHITECTURE.md](ARCHITECTURE.md)、変更の経緯と理由は [ROADMAP.md](../ROADMAP.md)。以下は履歴として残す。
+> v0.1.0 時点（2026-12-12）の記録。ここに書いた 2 つの UID の分離（Signer Worker・UDS・C の起動プログラム・`SIGNING_KEK`）、PAdES 署名とローカル CA、運営者の `ML-DSA-65` の鍵（段階の証明・マニフェストの封印）、署名者の TOTP は、v0.2.0〜v0.3.0 で撤去した。管理者のログインの TOTP と復旧コードは v0.5.0 で撤去した（ログインはパスキーだけ）。今のサーバーは非 root の 1 プロセス（UID 10001、capability なし）で動き、署名用の鍵も電子証明書も持たない。現在の仕組みは [ARCHITECTURE.md](ARCHITECTURE.md)、変更の経緯と理由は [ROADMAP.md](../ROADMAP.md)。以下は履歴として残す。
 
 - 基準日: 2026-12-12
 - 対象仕様: Warin 基本設計仕様（自己ホスト型電子契約インフラ要件）

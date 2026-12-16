@@ -17,12 +17,14 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
          ├── SQLite (/data/db/app.sqlite, WAL + foreign_keys=ON + FULL)
          ├── EncryptedBlobStore (/data/blobs, DATA_MWK -> per-object DEK)
          ├── Audit Hash Chain + Final PDF + Completion Certificate + Evidence ZIP
+         ├── Verify child per uploaded package (fresh bun, empty env, same UID;
+         │      killed over 640 MiB RSS or after 60 s)
          └── Timers: Bitcoin anchoring (60 s) / timestamp renewal (60 s after start, then 6 h)
                 └── outbound only when an administrator consented: the configured TSA and the
                     OCSP/CRL URLs in its certificates (TSA secrets read from /run/secrets)
 ```
 
-サーバーは署名用の鍵も電子証明書も持たない。署名するのは各署名者の端末だけである。コンテナは SIGTERM を受けると接続を閉じ、DB を閉じて終了する。
+サーバーは署名用の鍵も電子証明書も持たない。署名するのは各署名者の端末だけである。コンテナは SIGTERM を受けると接続を閉じ、DB を閉じて終了する。常に動くのはサーバーの 1 プロセスで、検証画面に送られた ZIP を確かめるときだけ、要求ごとに使い捨ての子プロセスを動かす（6 章）。
 
 ## 2. 鍵とアクセス境界
 
@@ -102,6 +104,8 @@ ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と�
 - メール送信機能は持たない。招待文と完了通知（最終 PDF・確定 PDF・ZIP の SHA-256 と署名者の鍵の指紋を全桁で記載、時刻は日本時間）を API が組み立て、発行者が画面からコピーして送る。
 - パスキーでログインすると、ログイン中のセッションは失効させ、パスキーの持ち主に新しいセッションを発行する。
 - 長期の時刻証明の検証（任意）: `.ers` を渡すと、その最初のタイムスタンプが ZIP の SHA-256 を包むこと・各タイムスタンプのチェーン・時刻の並びを確かめる。取り直した完成 PDF を渡すと、先頭が ZIP の中の `document.pdf` と同じで、後ろが文書タイムスタンプと DSS の段だけであることを、段を作り直して確かめる（100 段まで）。どちらも `invalid` のときだけ全体を `invalid` にする。PDF に埋め込んだ文書タイムスタンプのトークンの署名は、検証器はそれだけでは確かめない（PDF のバイト列は封印したマニフェストで固定される）。
+- 公開の検証（`/verify` の画面と `POST /api/v1/verify/package`）は、`multipart/form-data` の本文を受け取り終えてから順番を取り（同時に 1 件だけ。処理中なら 503 `VERIFY_BUSY`）、ZIP と部分を要求ごとに使い捨ての子プロセス（`src/evidence/verify-child.ts`。同じ bun を環境変数なしで起動）で確かめる。要るもの（ZIP と部分・登録済みの独自の TSA の証明書・総務省の一覧・Bitcoin の照会の答え）は標準入力でデータとして渡し、報告を標準出力で受け取る。子の標準エラーはログに出さない。子の RSS を 25 ms ごとに見て 640 MiB を超えるか、起動から 60 秒を超えると SIGKILL で止め、`indeterminate`（`VERIFY_RESOURCE_LIMIT`、CLI で確かめるよう案内する）を返す。子は DB もシークレットのファイルも自分では開かないが、OS では隔てていない（サーバーと同じ uid・同じマウント）。
+- 子の中の検証は、解析の上限を効かせる（`capInflatedSize`）。ZIP は展開する前に申告の大きさの合計と数を、展開した中身は解析する前に大きさを確かめ、監査記録は 1 行ずつ読む。超えれば展開・解析せずに `indeterminate`（`ARCHIVE_TOO_LARGE`）。値は [evidence-format/SPEC.md](evidence-format/SPEC.md) の 7 章。CLI とバックアップの復元の確認は、子を使わず上限なしでその場で確かめる。
 
 ## 7. 署名者のセッションとダッシュボード
 
