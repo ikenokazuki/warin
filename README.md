@@ -168,7 +168,7 @@ TSA のトークン（ZIP の中と `.ers`）を確かめる起点は、同梱�
 { "trustedTsaRootPems": ["-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n"] }
 ```
 
-運営者が種類「独自の TSA」で同梱の起点につながらない TSA を使っていたときは、運営者が登録した証明書（ルートとは限らず、中間の証明書のこともあります）を受け取って、こうして渡します。渡さないと ZIP の中のトークンが `TSA_CHAIN_INVALID` になって全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になります（[docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）。画面の検証と `POST /api/v1/verify/package` は、運営者がこれまでに登録した証明書を全部足します（TSA の種類を変えたり証明書を入れ替えたりした後も、前に付けたタイムスタンプを確かめられます）。
+運営者が種類「独自の TSA」で同梱の起点につながらない TSA を使っていたときは、運営者が登録した証明書（ルートとは限らず、中間の証明書のこともあります）を受け取って、こうして渡します。渡さないと、トークンの証明書が渡された起点のどれにもつながらないので、ZIP の中のトークンは `TSA_CUSTOM_ROOT_NOT_GIVEN`、`.ers` は `TSA_CUSTOM_ROOT_NOT_GIVEN at <i>` の `indeterminate` になります。全体の判定には影響しませんが、タイムスタンプは確かめていないことになります（[docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）。起点につながるのに途中の証明書が正しくない（署名や、トークンの時刻での期限）ときは、これまでどおり `TSA_CHAIN_INVALID`（`.ers` は `TOKEN_INVALID at <i>`）で `invalid` です。画面の検証と `POST /api/v1/verify/package` は、運営者がこれまでに登録した証明書を全部足します（TSA の種類を変えたり証明書を入れ替えたりした後も、前に付けたタイムスタンプを確かめられます）。
 
 `--ots` を付けると、Bitcoin への記録の証明がその ZIP のものかを確かめます（`checks.bitcoinAnchor`）。別の ZIP の証明や壊れた証明、照合したブロックがどれも証明と合わないとき（`ALL_MISMATCH`）は全体を `invalid` にしますが、証明が無くても・照合できなくても全体の判定は変わりません。`--ots` だけならネットワークに接続しません。`--bitcoin-check`（既定の 2 つの explorer）か `--bitcoin-esplora <URL>`（自分で選んだ Esplora 形式の API、何度でも）を付けたときだけ、ブロックの番号を問い合わせてヘッダと照合します。
 

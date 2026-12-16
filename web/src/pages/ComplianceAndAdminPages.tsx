@@ -608,6 +608,9 @@ function TsaAccreditation({ report }: { report: Record<string, unknown> | null }
   if (t?.detail?.startsWith("TSA_NOT_VERIFIED_AT_SEAL")) {
     return <p>第三者RFC 3161タイムスタンプ: 判定不能（封印時にも検証できなかったトークンです。全体の判定には影響しません）</p>;
   }
+  if (t?.detail?.startsWith("TSA_CUSTOM_ROOT_NOT_GIVEN")) {
+    return <p>第三者RFC 3161タイムスタンプ: 判定不能（運営者が独自に設定した TSA のトークンで、その証明書が渡されていません。全体の判定には影響しません）</p>;
+  }
   if (!t?.genTime) return null;
   const sealShown = t.accreditedAtSeal !== undefined;
   return (
@@ -637,6 +640,7 @@ const ERS_REASONS: Array<[string, string]> = [
   ["ZIP_HASH_MISMATCH", "この ZIP の記録ではありません"],
   ["CHAIN_HASH_MISMATCH", "記録の中のつながりが壊れています"],
   ["TOKEN_INVALID", "記録の中のタイムスタンプを検証できません"],
+  ["TSA_CUSTOM_ROOT_NOT_GIVEN", "運営者が独自に設定した TSA のタイムスタンプで、その証明書が渡されていません"],
   ["GEN_TIME_NOT_INCREASING", "記録の中の時刻が前より後になっていません"],
   ["RENEWAL_AFTER_EXPIRY", "前のタイムスタンプの証明書が切れたあとに取り直されています"],
   ["MALFORMED_RECORD", ".ers を読めませんでした"],

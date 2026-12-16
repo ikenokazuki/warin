@@ -81,7 +81,7 @@ export async function verifyEvidenceRecord(
   record: Uint8Array,
   zipSha256: Uint8Array,
   opts: { trustedRootPems: readonly string[]; accreditedList?: AccreditedTsaList; innerTokenNotAfter?: string }
-): Promise<{ status: "valid" | "invalid"; detail: string; chain: ErsChainEntry[] }> {
+): Promise<{ status: "valid" | "invalid" | "indeterminate"; detail: string; chain: ErsChainEntry[] }> {
   const chain: ErsChainEntry[] = [];
   const fail = (detail: string) => ({ status: "invalid" as const, detail, chain });
   try {
@@ -93,6 +93,8 @@ export async function verifyEvidenceRecord(
     for (const [i, tokenDer] of stamps.entries()) {
       const v = await verifyTimeStampToken({ tokenDer, expectedMessageImprint: imprint, expectedNonceHex: null, trustedRootPems: opts.trustedRootPems });
       if (v.status !== "valid" && v.reason === "MESSAGE_IMPRINT_MISMATCH") return fail(i === 0 ? "ZIP_HASH_MISMATCH" : `CHAIN_HASH_MISMATCH at ${i}`);
+      // A renewal token may be from the operator's own TSA (the record names no kind): no path to a given root is unchecked.
+      if (v.status !== "valid" && v.noPathToTrustedRoot) return { status: "indeterminate" as const, detail: `TSA_CUSTOM_ROOT_NOT_GIVEN at ${i}`, chain };
       if (v.status !== "valid" || !v.genTimeIso || !v.signerNotAfterIso || !v.signerCertificateDer) return fail(`TOKEN_INVALID at ${i}`);
       const gen = Date.parse(v.genTimeIso);
       if (gen <= prevGen) return fail(`GEN_TIME_NOT_INCREASING at ${i}`);
