@@ -1165,7 +1165,7 @@ export function buildSigningIntentV4(
 }
 
 /** Consent is open only while the contract waits for signatures (not cancelled, not yet complete). */
-function assertContractOpenForConsent(db: Database, contractId: string): void {
+export function assertContractOpenForConsent(db: Database, contractId: string): void {
   const { status } = db.query("SELECT status FROM contracts WHERE id = ?1").get(contractId) as {
     status: ContractStatus;
   };

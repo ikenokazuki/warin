@@ -7,6 +7,7 @@ import { z } from "zod";
 import { lookupActiveInvite, lookupSignedInvite } from "../../auth/invitations.ts";
 import { createWebAuthnAuthenticationChallenge, listActiveSignerGroupCredentials } from "../../auth/webauthn.ts";
 import {
+  assertContractOpenForConsent,
   confirmSigningIntent,
   createInviteSignerWebAuthnRegOptions,
   createPqEnrollChallenge,
@@ -308,6 +309,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
 
   r.post("/:token/email-confirmation/start", async (c) => {
     const invite = lookupActiveInvite(services.db, c.req.param("token"));
+    assertContractOpenForConsent(services.db, invite.contractId);
     const key = signerKeyOf(services.db, invite.contractSignerId, invite.signerIdentityId);
     const st = signerEmailStateForInvite(services.db, invite.contractSignerId, invite.signerIdentityId);
     if (st.state !== "needed" || !key.fingerprint) {
@@ -345,6 +347,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
 
   r.post("/:token/email-confirmation/skip", async (c) => {
     const invite = lookupActiveInvite(services.db, c.req.param("token"));
+    assertContractOpenForConsent(services.db, invite.contractId);
     z.object({ confirm: z.literal(true) }).strict().parse(await c.req.json());
     const st = signerEmailStateForInvite(services.db, invite.contractSignerId, invite.signerIdentityId);
     if (st.state !== "needed") throw new HttpError(409, "EMAIL_CONFIRMATION_NOT_NEEDED", "Email confirmation is not needed");

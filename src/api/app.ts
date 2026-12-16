@@ -39,6 +39,7 @@ function mapErrorToHttpStatus(err: Error): { status: number; code: string; messa
     return { status: 409, code: msg, message: "メールアドレスの確認が済んでいません。" };
   }
   if (msg === "NOT_A_SIGNER_PASSKEY") return { status: 403, code: msg, message: msg };
+  if (msg === "SIGNER_NOT_ACTIVE") return { status: 409, code: msg, message: "この招待は取り消されたか、辞退されています。" };
   if (
     msg.includes("NOT_FOUND") ||
     msg === "CONTRACT_NOT_FOUND" ||

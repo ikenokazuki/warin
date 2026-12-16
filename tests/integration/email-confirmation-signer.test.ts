@@ -9,7 +9,7 @@ import {
 } from "../../src/email/store.ts";
 import { dkimTxtForTest, signMailForTest } from "../helpers/dkim-sign.ts";
 import {
-  addFrozenContract, callApi, createFrozenContract, createTestEnv, registerSignerPasskey, type FrozenContract, type TestEnv,
+  addFrozenContract, callApi, createFrozenContract, createTestEnv, registerSignerPasskey, sessionFor, type FrozenContract, type TestEnv,
 } from "../helpers/app-fixture.ts";
 
 const encodedWord = (s: string) => `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`;
@@ -241,6 +241,41 @@ describe("signer email confirmation", () => {
       const own = await addFrozenContract(env, { tenantId: fc.tenantId, ownerUserId: fc.ownerUserId, parties: [{ ...A, email: "owner@example.jp", organizationName: "株式会社テスト" }] });
       await registerSignerPasskey(env, own.signers[0]!.inviteToken);
       expect((await state(env, own.signers[0]!.inviteToken)).state).toBe("needed");
+    } finally { env.close(); }
+  });
+
+  test("answers 409, not 500, to a signer who is no longer active", async () => {
+    const { env, fc } = await setup("sec-inactive", true);
+    try {
+      const t = fc.signers[0]!.inviteToken;
+      await registerSignerPasskey(env, t);
+      for (const status of ["REVOKED", "DECLINED"]) {
+        env.db.query("UPDATE contract_signers SET signer_status = ?1 WHERE id = ?2").run(status, fc.signers[0]!.contractSignerId);
+        for (const path of [`/sign/${t}/email-confirmation`, `/sign/${t}`]) {
+          const res = await get(env, path);
+          expect(res.status).toBe(409);
+          expect(((await res.json()) as { error: string }).error).toBe("SIGNER_NOT_ACTIVE");
+        }
+      }
+    } finally { env.close(); }
+  });
+
+  test("start and skip are refused on a cancelled contract", async () => {
+    const { env, fc } = await setup("sec-cancelled", true);
+    try {
+      const t = fc.signers[0]!.inviteToken;
+      await registerSignerPasskey(env, t);
+      const cancel = await callApi(env.app, `/contracts/${fc.contractId}/cancel`, { session: sessionFor(env, fc.tenantId, fc.ownerUserId), body: {} });
+      expect(cancel.status).toBe(200);
+      const requestsBefore = env.db.query("SELECT COUNT(*) AS n FROM email_confirm_requests WHERE purpose = 'signer'").get();
+      const skipsBefore = [...auditRowsOf(env.db, fc.tenantId)].filter((e) => e.event_type === "EMAIL_CONFIRMATION_SKIPPED").length;
+      const started = await post(env, `/sign/${t}/email-confirmation/start`);
+      expect(started.status).toBe(409);
+      expect(((await started.json()) as { error: string }).error).toBe("INVALID_CONTRACT_TRANSITION");
+      const skipped = await post(env, `/sign/${t}/email-confirmation/skip`, { confirm: true });
+      expect(skipped.status).toBe(409);
+      expect(env.db.query("SELECT COUNT(*) AS n FROM email_confirm_requests WHERE purpose = 'signer'").get()).toEqual(requestsBefore);
+      expect([...auditRowsOf(env.db, fc.tenantId)].filter((e) => e.event_type === "EMAIL_CONFIRMATION_SKIPPED")).toHaveLength(skipsBefore);
     } finally { env.close(); }
   });
 
