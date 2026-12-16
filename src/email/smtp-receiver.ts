@@ -11,6 +11,13 @@ export interface SmtpReceiverOptions {
   idleTimeoutMs?: number;
   maxConnections?: number;
   maxRecipients?: number;
+  /** Overrides Bun.version (tests only): decides whether STARTTLS is offered. */
+  bunVersion?: string;
+}
+
+/** Server-side upgradeTLS leaves the listener dead after one use on Bun before 1.4.0 (measured on 1.3.3). */
+export function starttlsSupported(version: string): boolean {
+  return Bun.semver.satisfies(version, ">=1.4.0");
 }
 
 export interface SmtpReceiver {
@@ -21,7 +28,6 @@ export interface SmtpReceiver {
 const MAX_LINE = 1000;
 const QUEUE_SLACK = 64 * 1024;
 const END_OF_DATA = Buffer.from("\r\n.\r\n");
-const CRLF = Buffer.from("\r\n");
 
 interface Session {
   sock: Socket<unknown>;
@@ -31,8 +37,13 @@ interface Session {
   discarding: boolean;
   from: boolean;
   to: string[];
-  /** DATA state: `data` holds a leading CRLF so a bare ".\r\n" first line also matches; `over` means the limit was passed. */
-  data: Buffer | null;
+  /** Seen EHLO/HELO since the connection (or the TLS upgrade) began. */
+  greeted: boolean;
+  /**
+   * DATA state. `tail` is the last (up to) 4 bytes already seen, started as a virtual CRLF so a bare ".\r\n" first line
+   * also matches; only the tail plus each new chunk is searched. `over` means the limit was passed (chunks are no longer kept).
+   */
+  data: { chunks: Buffer[]; len: number; tail: Buffer } | null;
   over: boolean;
   chain: Promise<void>;
   /** Bytes received but not yet processed (waiting behind a pending onMessage). */
@@ -47,6 +58,7 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
   const idleMs = opts.idleTimeoutMs ?? 120_000;
   const maxConns = opts.maxConnections ?? 50;
   const maxRcpt = opts.maxRecipients ?? 5;
+  const tlsOn = opts.tls !== undefined && starttlsSupported(opts.bunVersion ?? Bun.version);
   let connections = 0;
 
   const reply = (s: Session, text: string) => {
@@ -73,17 +85,19 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
       case "EHLO":
       case "HELO": {
         reset(s);
+        s.greeted = true;
         if (verb === "HELO") return reply(s, `250 ${opts.serverName}`);
         const lines = [opts.serverName, `SIZE ${opts.maxMessageBytes}`, "8BITMIME", "PIPELINING"];
-        if (opts.tls && !s.tlsUp) lines.push("STARTTLS");
+        if (tlsOn && !s.tlsUp) lines.push("STARTTLS");
         return reply(s, lines.map((l, i) => `250${i === lines.length - 1 ? " " : "-"}${l}`).join("\r\n"));
       }
       case "STARTTLS": {
-        if (!opts.tls) return reply(s, "502 5.5.1 STARTTLS not available");
+        if (!tlsOn || !opts.tls) return reply(s, "502 5.5.1 STARTTLS not available");
         if (s.tlsUp) return reply(s, "503 5.5.1 TLS already active");
         // Bytes buffered after this line were sent in plaintext; they must never run (CVE-2011-0411 class).
         s.buf = Buffer.alloc(0);
         reset(s);
+        s.greeted = false;
         reply(s, "220 2.0.0 ready to start TLS");
         const [, tlsSock] = s.sock.upgradeTLS({ tls: { cert: opts.tls.cert, key: opts.tls.key }, socket: handlers(s) });
         s.sock = tlsSock;
@@ -95,6 +109,7 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
       case "MAIL": {
         const m = /^FROM:\s*<([^<>]*)>((?:\s+\S+)*)\s*$/i.exec(rest);
         if (!m) return reply(s, "501 5.5.4 syntax: MAIL FROM:<address>");
+        if (!s.greeted) return reply(s, "503 5.5.1 send EHLO first");
         if (s.from) return reply(s, "503 5.5.1 nested MAIL command");
         const size = /\sSIZE=(\d+)/i.exec(m[2]!);
         if (size && Number(size[1]) > opts.maxMessageBytes) return reply(s, "552 5.3.4 message size exceeds the limit");
@@ -112,7 +127,7 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
       }
       case "DATA":
         if (!s.from || s.to.length === 0) return reply(s, "503 5.5.1 need MAIL and RCPT first");
-        s.data = Buffer.from(CRLF);
+        s.data = { chunks: [], len: 0, tail: Buffer.from("\r\n") };
         s.over = false;
         return reply(s, "354 end data with <CR><LF>.<CR><LF>");
       case "RSET":
@@ -137,7 +152,8 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
     try {
       await opts.onMessage(to, new Uint8Array(body));
       reply(s, "250 2.0.0 queued");
-    } catch {
+    } catch (err) {
+      console.error("smtp receiver: onMessage failed:", err);
       reply(s, "451 4.3.0 processing failed, try again later");
     }
   }
@@ -147,23 +163,29 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
     for (;;) {
       if (s.closed) return;
       if (s.data) {
-        s.data = Buffer.concat([s.data, s.buf]);
+        const d = s.data;
+        const chunkIn = s.buf;
         s.buf = Buffer.alloc(0);
-        const at = s.data.indexOf(END_OF_DATA);
+        const seen = Buffer.concat([d.tail, chunkIn]);
+        const at = seen.indexOf(END_OF_DATA);
         if (at < 0) {
-          // Past the limit keep only a tail long enough to still find the terminator.
-          if (s.data.length - 2 > opts.maxMessageBytes) {
+          d.tail = Buffer.from(seen.subarray(-4));
+          d.len += chunkIn.length;
+          // Past the limit keep nothing but the tail, which still finds a terminator split across writes.
+          if (d.len > opts.maxMessageBytes) {
             s.over = true;
-            s.data = s.data.subarray(-4);
-          }
+            d.chunks = [];
+          } else d.chunks.push(chunkIn);
           return;
         }
-        const rest = s.data.subarray(at + END_OF_DATA.length);
-        // Undo dot-stuffing: the leading CRLF makes the first line match as well.
-        const body = Buffer.from(s.data.subarray(2, at + 2).toString("latin1").replace(/(^|\r\n)\.\./g, "$1."), "latin1");
-        s.buf = Buffer.from(rest);
+        const used = at + END_OF_DATA.length - d.tail.length; // bytes of chunkIn up to and including the terminator
+        d.chunks.push(chunkIn.subarray(0, used));
+        // Drop the final ".\r\n"; undo dot-stuffing (the body starts at a line start).
+        const full = Buffer.concat(d.chunks);
+        const text = full.subarray(0, full.length - 3).toString("latin1").replace(/(^|\r\n)\.\./g, "$1.");
+        s.buf = Buffer.from(chunkIn.subarray(used));
         s.data = null;
-        await finishData(s, body);
+        await finishData(s, Buffer.from(text, "latin1"));
         if (!s.buf.length) return;
         continue;
       }
@@ -208,18 +230,27 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
           return;
         }
         s.chain = s.chain
-          .then(() => feed(s, chunk))
-          .catch(() => void sock.end())
+          // A chunk queued before STARTTLS was accepted belongs to the plaintext phase: drop it.
+          .then(() => (sock === s.sock ? feed(s, chunk) : undefined))
+          .catch((err) => {
+            console.error("smtp receiver: session error:", err);
+            sock.end();
+          })
           .finally(() => (s.queued -= chunk.length));
       },
       close(sock) {
-        if (sock !== s.sock && s.tlsUp) return;
+        if (sock !== s.sock && s.tlsUp) return; // the pre-upgrade socket: the TLS socket's close ends the session
         s.closed = true;
         clearTimeout(s.timer);
         if (s.counted) connections--;
         s.counted = false;
       },
-      error() {},
+      handshake(_sock, ok, err) {
+        if (!ok) console.error("smtp receiver: TLS handshake failed:", err);
+      },
+      error(_sock, err) {
+        console.error("smtp receiver: socket error:", err);
+      },
     };
   }
 
@@ -229,7 +260,7 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
     socket: {
       open(sock) {
         const s: Session = {
-          sock, tlsUp: false, buf: Buffer.alloc(0), discarding: false, from: false, to: [], data: null, over: false,
+          sock, tlsUp: false, buf: Buffer.alloc(0), discarding: false, from: false, greeted: false, to: [], data: null, over: false,
           chain: Promise.resolve(), queued: 0, timer: undefined, counted: false, closed: false,
         };
         const h = handlers(s);
@@ -255,7 +286,9 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
         sessions.delete(sock);
         e.h.close!(sock);
       },
-      error() {},
+      error(_sock, err) {
+        console.error("smtp receiver: socket error:", err);
+      },
     },
   });
   const sessions = new Map<Socket<unknown>, { s: Session; h: SocketHandler<unknown> }>();

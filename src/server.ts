@@ -3,7 +3,7 @@ import { APP_PROTOCOL_CONSTANTS, loadAppConfig } from "./config/env.ts";
 import { loadSecretKey32 } from "./crypto/encryption.ts";
 import { createSystemDkimResolver, createSystemMxResolver } from "./email/dns.ts";
 import { isLiveConfirmationAddress, receiveInboundMail } from "./email/inbound.ts";
-import { startSmtpReceiver } from "./email/smtp-receiver.ts";
+import { startSmtpReceiver, starttlsSupported } from "./email/smtp-receiver.ts";
 import { openDatabase } from "./db/database.ts";
 import { startBitcoinAnchorJob } from "./evidence/bitcoin/job.ts";
 import { DEFAULT_BITCOIN_NETWORK } from "./evidence/bitcoin/network.ts";
@@ -62,6 +62,7 @@ async function main(): Promise<void> {
             for (const to of envelopeTo) await receiveInboundMail({ db, blobStore, resolveTxt }, { envelopeTo: to, raw, entrance: "smtp" });
           },
         });
+  if (smtp && hasCert && !starttlsSupported(Bun.version)) console.error("[app-server] STARTTLS needs Bun 1.4.0 or later; receiving without TLS");
   if (smtp) console.error(`[app-server] SMTP receiver listening on ${config.mail.smtpHost}:${smtp.port}`);
 
   const server = Bun.serve({

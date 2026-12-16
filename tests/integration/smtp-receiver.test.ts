@@ -2,9 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createPrivateKey } from "node:crypto";
 import * as net from "node:net";
 import * as tls from "node:tls";
-import { startSmtpReceiver, type SmtpReceiver, type SmtpReceiverOptions } from "../../src/email/smtp-receiver.ts";
+import { startSmtpReceiver, starttlsSupported, type SmtpReceiver, type SmtpReceiverOptions } from "../../src/email/smtp-receiver.ts";
 import { createTestCa } from "../helpers/test-tsa.ts";
 
+const tlsOk = starttlsSupported(Bun.version);
 const LIVE = "t0ken@confirm.example.jp";
 const receivers: SmtpReceiver[] = [];
 const sockets: net.Socket[] = [];
@@ -230,6 +231,62 @@ describe("smtp receiver", () => {
     expect(calls).toBe(1);
   });
 
+  test("starttlsSupported follows the Bun version", () => {
+    expect(starttlsSupported("1.3.3")).toBe(false);
+    expect(starttlsSupported("1.4.0")).toBe(true);
+    expect(starttlsSupported("1.4.5")).toBe(true);
+  });
+
+  test("does not offer STARTTLS on an unsupported Bun version", async () => {
+    const { r } = start({ tls: { cert: "x", key: "y" }, bunVersion: "1.3.3" });
+    const c = client(r.port);
+    await c.reply();
+    c.send("EHLO x\r\n");
+    expect((await c.reply()).join("\n")).not.toContain("STARTTLS");
+    c.send("STARTTLS\r\n");
+    expect((await c.reply())[0]).toStartWith("502");
+  });
+
+  test("requires EHLO before MAIL", async () => {
+    const { r } = start();
+    const c = client(r.port);
+    c.send("MAIL FROM:<a@example.com>\r\nEHLO x\r\nMAIL FROM:<a@example.com>\r\n");
+    expect(await c.codes(4)).toEqual(["220", "503", "250", "250"]);
+  });
+
+  test("reads a body written in many tiny writes", async () => {
+    const { r, got } = start();
+    const c = client(r.port);
+    c.send(`EHLO x\r\nMAIL FROM:<a@example.com>\r\nRCPT TO:<${LIVE}>\r\nDATA\r\n`);
+    await c.codes(5);
+    const body = "line one\r\n..dotted\r\n" + "abc\r\n".repeat(300);
+    const all = body + ".\r\n";
+    for (let i = 0; i < all.length; i += 3) {
+      c.send(all.slice(i, i + 3));
+      if (i % 90 === 0) await Bun.sleep(0);
+    }
+    expect((await c.reply())[0]).toStartWith("250");
+    expect(new TextDecoder().decode(got[0]!.raw)).toBe(body.replace("..dotted", ".dotted"));
+  });
+
+  test("finds a terminator split across writes after the size limit", async () => {
+    const { r, got } = start({ maxMessageBytes: 1024 });
+    const c = client(r.port);
+    c.send(`EHLO x\r\nMAIL FROM:<a@example.com>\r\nRCPT TO:<${LIVE}>\r\nDATA\r\n`);
+    await c.codes(5);
+    c.send(("x".repeat(98) + "\r\n").repeat(20));
+    await Bun.sleep(20);
+    c.send("more\r\n");
+    await Bun.sleep(20);
+    c.send("\r\n.");
+    await Bun.sleep(20);
+    c.send("\r\n");
+    expect((await c.reply())[0]).toStartWith("552 5.3.4");
+    c.send(`MAIL FROM:<a@example.com>\r\nRCPT TO:<${LIVE}>\r\nDATA\r\nsmall\r\n.\r\n`);
+    expect(await c.codes(4)).toEqual(["250", "250", "354", "250"]);
+    expect(got.length).toBe(1);
+  });
+
   test("answers STARTTLS with 502 when TLS is not configured", async () => {
     const { r } = start();
     const c = client(r.port);
@@ -247,7 +304,59 @@ describe("smtp receiver", () => {
       return { cert: ca.pem, key };
     }
 
-    test("upgrades with STARTTLS", async () => {
+    async function starttls(port: number) {
+      const c = client(port);
+      await c.reply();
+      c.send("EHLO x\r\nSTARTTLS\r\n");
+      await c.reply();
+      expect((await c.reply())[0]).toStartWith("220");
+      c.s.removeAllListeners("data");
+      return client(port, tls.connect({ socket: c.s, rejectUnauthorized: false }));
+    }
+
+    test.skipIf(!tlsOk)("a second connection after STARTTLS still gets a greeting", async () => {
+      const { r, got } = start({ tls: await tlsMaterial(), maxConnections: 1 });
+      const c2 = await starttls(r.port);
+      c2.send(`EHLO x\r\nMAIL FROM:<a@example.com>\r\nRCPT TO:<${LIVE}>\r\nDATA\r\nm\r\n.\r\nQUIT\r\n`);
+      expect(await c2.codes(6)).toEqual(["250", "250", "250", "354", "250", "221"]);
+      await c2.closed;
+      await Bun.sleep(50);
+      const d = client(r.port);
+      expect(await d.codes(1)).toEqual(["220"]);
+      d.send(`EHLO x\r\nMAIL FROM:<a@example.com>\r\nRCPT TO:<${LIVE}>\r\nDATA\r\nn\r\n.\r\n`);
+      expect(await d.codes(5)).toEqual(["250", "250", "250", "354", "250"]);
+      expect(got.length).toBe(2);
+    });
+
+    test.skipIf(!tlsOk)("requires EHLO again after STARTTLS", async () => {
+      const { r } = start({ tls: await tlsMaterial() });
+      const c2 = await starttls(r.port);
+      c2.send("MAIL FROM:<a@example.com>\r\nEHLO x\r\nMAIL FROM:<a@example.com>\r\n");
+      expect(await c2.codes(3)).toEqual(["503", "250", "250"]);
+    });
+
+    test.skipIf(!tlsOk)("drops input queued behind a pending message when STARTTLS is accepted", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((res) => (release = res));
+      const { r } = start({ tls: await tlsMaterial(), onMessage: () => gate });
+      const c = client(r.port);
+      c.send(`EHLO x\r\nMAIL FROM:<a@example.com>\r\nRCPT TO:<${LIVE}>\r\nDATA\r\nb\r\n.\r\n`);
+      expect(await c.codes(5)).toEqual(["220", "250", "250", "250", "354"]);
+      c.send("STARTTLS\r\n");
+      await Bun.sleep(20);
+      c.send("EHLO x\r\nMAIL FROM:<x@example.jp>\r\n");
+      await Bun.sleep(20);
+      release();
+      expect((await c.reply())[0]).toStartWith("250 2.0.0");
+      expect((await c.reply())[0]).toStartWith("220");
+      c.s.removeAllListeners("data");
+      const c2 = client(r.port, tls.connect({ socket: c.s, rejectUnauthorized: false }));
+      // The injected EHLO and MAIL were dropped, so there is no mail transaction.
+      c2.send(`RCPT TO:<${LIVE}>\r\n`);
+      expect(await c2.codes(1)).toEqual(["503"]);
+    });
+
+    test.skipIf(!tlsOk)("upgrades with STARTTLS", async () => {
       const { r, got } = start({ tls: await tlsMaterial() });
       const c = client(r.port);
       c.send("EHLO x\r\n");
@@ -267,7 +376,7 @@ describe("smtp receiver", () => {
       expect((await c2.reply())[0]).toStartWith("503");
     });
 
-    test("ignores commands injected before the TLS handshake", async () => {
+    test.skipIf(!tlsOk)("ignores commands injected before the TLS handshake", async () => {
       const { r } = start({ tls: await tlsMaterial() });
       const c = client(r.port);
       await c.reply();
