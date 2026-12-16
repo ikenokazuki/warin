@@ -68,8 +68,7 @@ describe("confirmation mail", () => {
     expect(classifyDkimDomain("example.jp", "example-jp.20230601.gappssmtp.com")).toBe("workspace");
     // only a one-dot domain without "-" maps back from the label to a single domain
     expect(classifyDkimDomain("example.co.jp", "example-co-jp.20230601.gappssmtp.com")).toBe("workspace_unsupported");
-    expect(classifyDkimDomain("example-co.jp", "example-co-jp.20230601.gappssmtp.com")).toBe("workspace_unsupported");
-    expect(classifyDkimDomain("my-company.jp", "my-company-jp.20230601.gappssmtp.com")).toBe("workspace_unsupported");
+    expect(classifyDkimDomain("my-company.example", "my-company-example.20230601.gappssmtp.com")).toBe("workspace_unsupported");
     expect(classifyDkimDomain("example.jp", "other-jp.20230601.gappssmtp.com")).toBe("unknown");
     expect(classifyDkimDomain("example.co.jp", "other-co-jp.20230601.gappssmtp.com")).toBe("unknown");
   });
@@ -91,12 +90,12 @@ describe("confirmation mail", () => {
 
   test("accepts a company's own DKIM", async () => {
     const { resolve } = resolverOf({
-      "sel._domainkey.my-company.co.jp": txt,
+      "sel._domainkey.sales-dept.example.co.jp": txt,
       "sel._domainkey.example.co.jp": txt,
       "sel._domainkey.example-co-jp.20230601.gappssmtp.com": txt,
     });
-    const own = await check(await sign(mail("taro@my-company.co.jp"), "my-company.co.jp"), "taro@my-company.co.jp", resolve);
-    expect(own).toMatchObject({ ok: true, nameClass: "domain", dkimDomain: "my-company.co.jp" });
+    const own = await check(await sign(mail("taro@sales-dept.example.co.jp"), "sales-dept.example.co.jp"), "taro@sales-dept.example.co.jp", resolve);
+    expect(own).toMatchObject({ ok: true, nameClass: "domain", dkimDomain: "sales-dept.example.co.jp" });
     const parent = await check(await sign(mail("taro@mail.example.co.jp"), "example.co.jp"), "taro@mail.example.co.jp", resolve);
     expect(parent).toMatchObject({ ok: true, nameClass: "domain", dkimDomain: "example.co.jp" });
     const both = await sign(await sign(mail("taro@example.co.jp"), "example.co.jp"), "example-co-jp.20230601.gappssmtp.com");

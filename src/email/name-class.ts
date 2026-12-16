@@ -20,7 +20,7 @@ export function classifyDkimDomain(fromDomain: string, d: string): DkimNameClass
     return "domain";
   }
   // Google names the key after the Workspace's primary domain with dots as hyphens. That label maps back to one
-  // domain only for a one-dot domain without "-": example-co.jp would share example.co.jp's label.
+  // domain only for a one-dot domain without "-": a look-alike with "-" for one of the dots shares the label.
   if (WORKSPACE.exec(d)?.[1] === fromDomain.replaceAll(".", "-")) {
     return fromDomain.split(".").length === 2 && !fromDomain.includes("-") ? "workspace" : "workspace_unsupported";
   }
