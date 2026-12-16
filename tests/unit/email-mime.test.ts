@@ -144,6 +144,22 @@ describe("mail parsing", () => {
     expect(subjectOf("Subject: =?EUC-JP?B?peGhvKXrpaKlyaXspbmkzrPOx6c=?=\r\n")).toBe(KAKUNIN);
   });
 
+  test("decodes a Subject split into self-contained ISO-2022-JP words", () => {
+    // each word returns to ASCII (RFC 2047), so the joined bytes hold ESC ( B ESC $ B
+    expect(subjectOf("Subject: =?ISO-2022-JP?B?GyRCJWEhPCVrJSIlSSVsJTkbKEI=?=\r\n =?ISO-2022-JP?B?GyRCJE4zTkcnGyhC?=\r\n")).toBe(
+      KAKUNIN,
+    );
+  });
+
+  test("decodes a raw UTF-8 Subject", () => {
+    expect(subjectOf(`Subject: ${KAKUNIN}\r\n`)).toBe(KAKUNIN);
+  });
+
+  test("decodes the charset labels utf8 and UTF-8*ja", () => {
+    expect(subjectOf("Subject: =?utf8?B?44Oh44O844Or44Ki44OJ44Os44K544Gu56K66KqN?=\r\n")).toBe(KAKUNIN);
+    expect(subjectOf("Subject: =?UTF-8*ja?B?44Oh44O844Or44Ki44OJ44Os44K544Gu56K66KqN?=\r\n")).toBe(KAKUNIN);
+  });
+
   test("stays fast on unclosed comments, quoted strings and tags", () => {
     const started = performance.now();
     expect(singleFromAddress(mail(`From: ${"(".repeat(60_000)} a@example.jp\r\n\r\nx`))).toBeNull();

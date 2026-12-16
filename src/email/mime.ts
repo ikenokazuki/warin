@@ -104,7 +104,8 @@ function decodeTransfer(body: string, cte: string): Uint8Array {
   }
 }
 
-// MIME charset → TextDecoder label. Any other charset, or bytes its decoder refuses, are read as latin1.
+// MIME charset → TextDecoder label. Any other charset goes to TextDecoder as is; an unknown one, or bytes its
+// decoder refuses, are read as latin1.
 const DECODER_LABELS = new Map([
   ["utf-8", "utf-8"],
   ["us-ascii", "utf-8"], // TextDecoder would take us-ascii as windows-1252; ASCII reads the same either way
@@ -119,17 +120,16 @@ const DECODER_LABELS = new Map([
   ["iso-8859-1", "iso-8859-1"],
 ]);
 
-function decodeCharset(b: Uint8Array, charset: string | null): string {
-  const label = DECODER_LABELS.get((charset ?? "utf-8").toLowerCase());
-  if (label) {
-    try {
-      return new TextDecoder(label, { fatal: true }).decode(b);
-    } catch {
-      // not valid in the named charset
-    }
+function tryDecode(b: Uint8Array, charset: string | null): string | null {
+  const cs = (charset ?? "utf-8").toLowerCase().replace(/\*.*$/, ""); // RFC 2231 language suffix: UTF-8*ja
+  try {
+    return new TextDecoder(DECODER_LABELS.get(cs) ?? cs, { fatal: true }).decode(b);
+  } catch {
+    return null; // an unknown label, or bytes not valid in the named charset
   }
-  return latin1(b);
 }
+
+const decodeCharset = (b: Uint8Array, charset: string | null): string => tryDecode(b, charset) ?? latin1(b);
 
 function collectText(headers: RawHeader[], body: Uint8Array, depth: number, out: string[]): void {
   const get = (n: string) => {
@@ -168,6 +168,13 @@ const wordBytes = (enc: string, data: string): Uint8Array =>
     ? Buffer.from(data, "base64")
     : bytesOf(data.replace(/_/g, " ").replace(/=([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))));
 
+type Run = { charset: string; parts: Uint8Array[] };
+// Self-contained words (each ISO-2022-JP word ends in ASCII) can fail when joined; then each is decoded alone.
+const decodeRun = (r: Run): string =>
+  tryDecode(Buffer.concat(r.parts), r.charset) ?? r.parts.map((p) => decodeCharset(p, r.charset)).join("");
+// Text outside encoded-words: raw UTF-8 if it is valid UTF-8, else the latin1 characters it already is.
+const plainText = (s: string): string => (/[\x80-\xff]/.test(s) ? (tryDecode(bytesOf(s), "utf-8") ?? s) : s);
+
 /**
  * RFC 2047: whitespace between adjacent encoded-words is dropped, and adjacent words in one charset are decoded
  * together, since a multibyte character may be split between them.
@@ -175,7 +182,7 @@ const wordBytes = (enc: string, data: string): Uint8Array =>
 function decodeEncodedWords(s: string): string {
   let out = "";
   let end = 0;
-  let run: { charset: string; parts: Uint8Array[] } | null = null;
+  let run: Run | null = null;
   for (const m of s.matchAll(ENCODED_WORD)) {
     const gap = s.slice(end, m.index);
     const charset = m[1]!.toLowerCase();
@@ -184,14 +191,14 @@ function decodeEncodedWords(s: string): string {
     if (run && adjacent && run.charset === charset) {
       run.parts.push(bytes);
     } else {
-      if (run) out += decodeCharset(Buffer.concat(run.parts), run.charset);
-      if (!adjacent) out += gap;
+      if (run) out += decodeRun(run);
+      if (!adjacent) out += plainText(gap);
       run = { charset, parts: [bytes] };
     }
     end = m.index! + m[0].length;
   }
-  if (run) out += decodeCharset(Buffer.concat(run.parts), run.charset);
-  return out + s.slice(end);
+  if (run) out += decodeRun(run);
+  return out + plainText(s.slice(end));
 }
 
 /** The only top-level Subject with RFC 2047 words decoded and outer whitespace trimmed; null unless exactly one. */
