@@ -21,6 +21,8 @@ Environment=RP_ID=contract.example.jp
 
 [Service]
 Restart=always
+# The kernel OOM killer picks the verify child first; the unit must go on (a killed server ends the container, and Restart= applies).
+OOMPolicy=continue
 TimeoutStartSec=30
 
 [Install]
