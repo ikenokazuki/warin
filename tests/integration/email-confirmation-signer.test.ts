@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
 import { resetSignerPasskeys } from "../../src/contracts/workflow.ts";
 import { auditRowsOf } from "../../src/evidence/audit-chain.ts";
 import { buildConfirmationMail, CONFIRMATION_SUBJECT } from "../../src/email/confirmation-mail.ts";
@@ -95,6 +96,8 @@ describe("signer email confirmation", () => {
       expect(s.to.endsWith("@confirm.example.jp")).toBe(true);
       expect(s.body).toContain(s.number);
       expect((await start(env, t)).to).toBe(s.to);
+      const pending = env.db.query("SELECT COUNT(*) AS n FROM email_confirm_requests WHERE purpose = 'signer' AND status = 'pending'").get();
+      expect(pending).toEqual({ n: 1 });
       expect(await send(env, "sato@example.jp", s)).toMatchObject({ result: "confirmed" });
       const poll = (await (await get(env, `/sign/${t}/email-confirmation`)).json()) as StateRes;
       expect(poll.emailConfirmation.state).toBe("confirmed");
@@ -155,6 +158,8 @@ describe("signer email confirmation", () => {
       const ev = [...auditRowsOf(env.db, fc.tenantId)].filter((e) => e.event_type === "EMAIL_CONFIRMATION_SKIPPED");
       expect(ev).toHaveLength(1);
       expect(ev[0]!.object_id).toBe(fc.contractId);
+      const meta = decodeStrictCbor<{ metadata: Record<string, unknown> }>(new Uint8Array(ev[0]!.event_cbor)).metadata;
+      expect(meta).toEqual({ signerId: fc.signers[0]!.contractSignerId, reason: "signer_cannot_send" });
       const fc2 = await addFrozenContract(env, { tenantId: fc.tenantId, ownerUserId: fc.ownerUserId, parties: [A] });
       expect((await state(env, fc2.signers[0]!.inviteToken)).state).toBe("needed");
     } finally { env.close(); }
@@ -165,7 +170,11 @@ describe("signer email confirmation", () => {
     try {
       await registerSignerPasskey(env, fc.signers[0]!.inviteToken);
       await confirmed(env, fc);
-      expect((await post(env, `/sign/${fc.signers[0]!.inviteToken}/email-confirmation/skip`, { confirm: true })).status).toBe(409);
+      const t = fc.signers[0]!.inviteToken;
+      const res = await post(env, `/sign/${t}/email-confirmation/skip`, { confirm: true });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toBe("EMAIL_CONFIRMATION_NOT_NEEDED");
+      expect((await state(env, t)).state).toBe("confirmed");
     } finally { env.close(); }
   });
 
