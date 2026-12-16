@@ -43,7 +43,7 @@ export const MAX_EVIDENCE_ENTRIES = 10_000;
 /**
  * Server path: the most bytes of any other entry the verifier parses (JSON, CBOR, DER). Parsed, a crafted entry of small
  * values costs about 30 (JSON) to 115 (CBOR) times its bytes. Genuine, 20 signers with long titles: 68 KiB at most
- * (completion-certificate.json; evidence.cbor 47 KiB).
+ * (completion-certificate.json, about 3.4 KiB per signer, so about 150 signers fit; evidence.cbor 47 KiB).
  */
 export const MAX_PARSED_ENTRY_BYTES = 512 * 1024;
 /** Server path: the most bytes of one line of audit-events.jsonl (genuine, 20 signers with long titles: 2.9 KiB). */
@@ -54,11 +54,30 @@ export const MAX_AUDIT_LINE_BYTES = 64 * 1024;
  */
 export const MAX_AUDIT_LINES = 10_000;
 /**
- * Server path: stamps-config.json holds every stamp's PNG (up to 50 KB of base64 each; 2.5 MiB for 20 signers with three
- * stamps each), so it is bounded by its JSON values: at most this many `,` `:` `[` `{` bytes (genuine: 1,860), and the
- * package limit in bytes.
+ * Server path: each signer's stamps-config.json is the whole contract's stamp fields with every image set so far (a PNG
+ * of up to 256 KiB each), so the files grow with the square of the signers. They are bounded by their JSON values, all
+ * files together: at most this many `,` `:` `[` `{` bytes (genuine, 20 signers with three stamps each: 34,920; about 110
+ * signers with three stamps each fit), and by MAX_STAMPS_CONFIG_BYTES.
  */
-export const MAX_STAMPS_CONFIG_MARKS = 65_536;
+export const MAX_STAMPS_CONFIG_MARKS = 1024 * 1024;
+/**
+ * Server path: the most bytes of all stamps-config.json together. Parsed, their text costs up to twice its bytes, and as
+ * much again in the strings parsed from it. Genuine, 20 signers with three stamps each: 31.7 MiB; their base64 PNGs
+ * deflate to about 0.76, so a package within the upload limit holds about 35 MiB of them at most.
+ */
+export const MAX_STAMPS_CONFIG_BYTES = 40 * 1024 * 1024;
+/** Server path: the most bytes of each other per-signer file but intent.json (genuine: 37 B to 3,309 B, ML-DSA-65's signature). */
+export const MAX_CONSENT_FILE_BYTES = 8 * 1024;
+/**
+ * Server path: the most bytes of all parsed entries together but the PDFs and stamps-config.json (genuine, 20 signers with
+ * the longest names: 0.69 MiB; each intent.json names every signer, so about 60 signers with the longest names fit).
+ */
+export const MAX_PARSED_TOTAL_BYTES = 4 * 1024 * 1024;
+/**
+ * Server path: the most bytes of an evidence record (.ers) to parse (genuine: 2.1 KiB per timestamp with the test TSA, up
+ * to about 7 KiB with a TSA's certificate chain, so over 70 renewals fit).
+ */
+export const MAX_EVIDENCE_RECORD_PARSE_BYTES = 512 * 1024;
 
 const CLI_POINTER = "verify it with the command-line verifier (cli/verify.ts), which has no such cap";
 
@@ -176,15 +195,23 @@ function unzipWithinCaps(zip: Uint8Array): Record<string, Uint8Array> {
 
 const jsonMarks = (bytes: Uint8Array) => bytes.reduce((n, b) => (b === 0x2c || b === 0x3a || b === 0x5b || b === 0x7b ? n + 1 : n), 0);
 
-/** The first entry over its parse bound (MAX_PARSED_ENTRY_BYTES and the like); null when there is none. */
+/** What is over its parse bound (MAX_PARSED_ENTRY_BYTES and the like), as the rest of a sentence; null when nothing is. */
 function entryOverParseBound(files: Record<string, Uint8Array>): string | null {
+  let total = 0;
+  let stampBytes = 0;
+  let stampMarks = 0;
   for (const [name, bytes] of Object.entries(files)) {
-    // A genuine PDF is as large as the upload limit allows, so only the inflation cap bounds the PDFs; the log is read a line at a time.
-    if (name === "document.pdf" || name === "completion-certificate.pdf" || name === "audit-events.jsonl") continue;
-    const over = name.endsWith("/stamps-config.json")
-      ? bytes.length > APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES || jsonMarks(bytes) > MAX_STAMPS_CONFIG_MARKS
-      : bytes.length > MAX_PARSED_ENTRY_BYTES;
-    if (over) return name;
+    // A genuine PDF is as large as the upload limit allows, so only the inflation cap bounds the PDFs.
+    if (name === "document.pdf" || name === "completion-certificate.pdf") continue;
+    if (name.endsWith("/stamps-config.json")) {
+      if ((stampBytes += bytes.length) > MAX_STAMPS_CONFIG_BYTES) return "the stamps-config.json files are together too large to parse here";
+      if ((stampMarks += jsonMarks(bytes)) > MAX_STAMPS_CONFIG_MARKS) return "the stamps-config.json files hold too many values to parse here";
+      continue;
+    }
+    // The log is read a line at a time, under its own bounds; it still counts toward the total.
+    const bound = name === "audit-events.jsonl" ? Infinity : name.startsWith("signer-consents/") && !name.endsWith("/intent.json") ? MAX_CONSENT_FILE_BYTES : MAX_PARSED_ENTRY_BYTES;
+    if (bytes.length > bound) return `${name} is too large to parse here`;
+    if ((total += bytes.length) > MAX_PARSED_TOTAL_BYTES) return "the files to parse are together too large to parse here";
   }
   return null;
 }
@@ -206,7 +233,10 @@ export interface LongTermVerifyInput {
 
 /** Limits for a verifier that runs on someone else's input. */
 export interface VerifyOptions {
-  /** Leave a ZIP that would inflate past MAX_EVIDENCE_*, or holds an entry or log line over its parse bound, unchecked. On for the server; the CLI has no cap. */
+  /**
+   * Leave a ZIP that would inflate past MAX_EVIDENCE_*, or holds an entry, a log line or a total over its parse bound,
+   * unchecked; likewise an evidence record over MAX_EVIDENCE_RECORD_PARSE_BYTES. On for the server; the CLI has no cap.
+   */
   capInflatedSize?: boolean;
 }
 
@@ -262,7 +292,7 @@ export async function verifyEvidencePackageOffline(
   }
   // Parsing builds many times the bytes it reads: an entry over its bound is unchecked, as over the inflation cap.
   const overBound = options.capInflatedSize ? entryOverParseBound(files) : null;
-  if (overBound) return buildFatalReport(verifiedAt, `ARCHIVE_TOO_LARGE: ${overBound} is too large to parse here; ${CLI_POINTER}`, "indeterminate");
+  if (overBound) return buildFatalReport(verifiedAt, `ARCHIVE_TOO_LARGE: ${overBound}; ${CLI_POINTER}`, "indeterminate");
 
   const requiredFiles = [
     "document.pdf",
@@ -538,11 +568,15 @@ export async function verifyEvidencePackageOffline(
   const bitcoinAnchor: BitcoinAnchorCheck = { ...anchorCheck, notes: [...anchorCheck.notes, ...(bitcoin.notes ?? [])] };
 
   // 11. Optional evidence record: its first archive timestamp must cover this very ZIP
-  const evidenceRecord = await checkEvidenceRecord(longTerm.evidenceRecord, packageSha256, {
-    trustedRootPems: trustedTsaRootPems,
-    ...(trustBundle.accreditedList ? { accreditedList: trustBundle.accreditedList } : {}),
-    ...(innerTokenNotAfter ? { innerTokenNotAfter } : {}),
-  });
+  // Parsed, a crafted record of small elements costs about 80 times its bytes: over the bound it is unchecked, not bad.
+  const evidenceRecord =
+    options.capInflatedSize && (longTerm.evidenceRecord?.length ?? 0) > MAX_EVIDENCE_RECORD_PARSE_BYTES
+      ? { status: "indeterminate" as const, detail: `ARCHIVE_TOO_LARGE: the evidence record is too large to parse here; ${CLI_POINTER}`, chain: [] }
+      : await checkEvidenceRecord(longTerm.evidenceRecord, packageSha256, {
+          trustedRootPems: trustedTsaRootPems,
+          ...(trustBundle.accreditedList ? { accreditedList: trustBundle.accreditedList } : {}),
+          ...(innerTokenNotAfter ? { innerTokenNotAfter } : {}),
+        });
 
   // 12. Optional later final PDF: the ZIP's document.pdf plus timestamp steps only
   const pdfPrefix = longTerm.pdf ? await checkPdfPrefix(pdfBytes, longTerm.pdf) : { status: "indeterminate" as const, detail: NOT_PROVIDED };

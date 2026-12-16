@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { heapStats } from "bun:jsc";
+import * as UPNGNamespace from "@pdf-lib/upng";
 import { unzipSync, zipSync } from "fflate";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -9,6 +10,8 @@ import { createHash } from "node:crypto";
 import { APP_PROTOCOL_CONSTANTS } from "../../src/config/env.ts";
 import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
+import { signerKeyFingerprint } from "../../src/crypto/pqc/mldsa.ts";
+import { updateSignerOwnStampFields } from "../../src/contracts/workflow.ts";
 import type { AccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
 import { buildEvidenceRecord } from "../../src/evidence/ers.ts";
 import { serializeOtsFile } from "../../src/evidence/bitcoin/ots.ts";
@@ -18,6 +21,9 @@ import {
   MAX_AUDIT_LINES,
   MAX_EVIDENCE_ENTRIES,
   MAX_EVIDENCE_UNCOMPRESSED_BYTES,
+  MAX_PARSED_ENTRY_BYTES,
+  MAX_PARSED_TOTAL_BYTES,
+  MAX_STAMPS_CONFIG_BYTES,
   MAX_STAMPS_CONFIG_MARKS,
   verifyEvidencePackageOffline,
   type EvidenceVerificationReport,
@@ -34,9 +40,12 @@ import {
 import {
   addFrozenContract,
   callApi,
+  confirmIntentWithPasskey,
   createFrozenContract,
   createTestEnv,
   loadEvidenceZip,
+  registerSignerPasskey,
+  sealedPackageId,
   sessionFor,
   signAllParties,
   verifyForm,
@@ -45,6 +54,7 @@ import {
 import { renewedContracts } from "../helpers/renewal-fixture.ts";
 import { createTestCa, createTestTsa } from "../helpers/test-tsa.ts";
 
+const UPNG = ((UPNGNamespace as unknown as { default?: typeof UPNGNamespace }).default ?? UPNGNamespace) as typeof UPNGNamespace;
 const sato = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
 const suzuki = { displayName: "鈴木 一郎", organizationName: "第三者株式会社", email: "suzuki@example.jp" };
 
@@ -438,6 +448,37 @@ describe("Evidence v3: a hostile PDF stays cheap to check", () => {
   });
 });
 
+/**
+ * The growth of the live heap (after a full GC) while `run` runs, sampled when JSON.parse returns (its result still held)
+ * at calls 1, 2, 4, 8, … (a log has millions of lines), and at the end.
+ */
+async function sampledHeapGrowth<T>(run: () => Promise<T>): Promise<{ result: T; growthMiB: number }> {
+  const liveHeap = () => {
+    Bun.gc(true);
+    return heapStats().heapSize;
+  };
+  const parse = JSON.parse;
+  const before = liveHeap();
+  let peak = before;
+  let calls = 0;
+  let nextSample = 1;
+  JSON.parse = ((...args: Parameters<typeof parse>) => {
+    const result = parse(...args) as unknown;
+    if (++calls === nextSample) {
+      nextSample *= 2;
+      peak = Math.max(peak, liveHeap());
+    }
+    return result;
+  }) as typeof JSON.parse;
+  try {
+    const result = await run();
+    peak = Math.max(peak, liveHeap());
+    return { result, growthMiB: Math.round((peak - before) / (1024 * 1024)) };
+  } finally {
+    JSON.parse = parse;
+  }
+}
+
 describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
   const serverCap = { capInflatedSize: true };
   // Unchecked, not proven bad: indeterminate, pointing at the CLI, which has no cap.
@@ -524,48 +565,20 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
     cborList.set([0x9a, 0, 0x3f, 0xff, 0xfb]);
     // Made one at a time: each holds 82 MiB until it is zipped.
     const crafted: Record<string, () => Record<string, Uint8Array>> = {
-      'lines of {"redacted_range":0}': () => ({ ...base, "audit-events.jsonl": repeat('{"redacted_range":0}\n') }),
-      "lines of {}": () => ({ ...base, "audit-events.jsonl": repeat("{}\n") }),
+      // The logs just under the parse budget, so that they are read (a line at a time) rather than refused.
+      'lines of {"redacted_range":0}': () => ({ ...base, "audit-events.jsonl": repeat('{"redacted_range":0}\n', MAX_PARSED_TOTAL_BYTES - MiB) }),
+      "lines of {}": () => ({ ...base, "audit-events.jsonl": repeat("{}\n", MAX_PARSED_TOTAL_BYTES - MiB) }),
       "completion-certificate.json of [{},{},…]": () => ({ ...base, "completion-certificate.json": Buffer.concat([Buffer.from("["), repeat("{},", inflated - 3), Buffer.from("{}]")]) }),
       "evidence.cbor of a list of empty maps": () => ({ ...base, "evidence.cbor": cborList }),
     };
-    // Live heap after a full GC, sampled when JSON.parse returns (its result still held): at calls 1, 2, 4, 8, … (a log has millions of lines).
-    const liveHeap = () => {
-      Bun.gc(true);
-      return heapStats().heapSize;
-    };
-    const parse = JSON.parse;
-    let peak = 0;
-    let calls = 0;
-    let nextSample = 1;
-    let samples = 0;
-    JSON.parse = ((...args: Parameters<typeof parse>) => {
-      const result = parse(...args) as unknown;
-      if (++calls === nextSample) {
-        nextSample *= 2;
-        samples += 1;
-        peak = Math.max(peak, liveHeap());
-      }
-      return result;
-    }) as typeof JSON.parse;
     const seen: Array<{ name: string; overall: string; growthMiB: number }> = [];
-    try {
-      for (const [name, make] of Object.entries(crafted)) {
-        const zipBytes = zipSync(make(), { level: 9 });
-        expect(zipBytes.length).toBeLessThan(256 * 1024);
-        const before = liveHeap();
-        peak = before;
-        calls = 0;
-        nextSample = 1;
-        const report = await verifyEvidencePackageOffline({ zipBytes }, {}, {}, {}, { capInflatedSize: true });
-        peak = Math.max(peak, liveHeap());
-        seen.push({ name, overall: report.overallStatus, growthMiB: Math.round((peak - before) / MiB) });
-      }
-    } finally {
-      JSON.parse = parse;
+    for (const [name, make] of Object.entries(crafted)) {
+      const zipBytes = zipSync(make(), { level: 9 });
+      expect(zipBytes.length).toBeLessThan(256 * 1024);
+      const { result: report, growthMiB } = await sampledHeapGrowth(() => verifyEvidencePackageOffline({ zipBytes }, {}, {}, {}, { capInflatedSize: true }));
+      seen.push({ name, overall: report.overallStatus, growthMiB });
     }
     console.log(`heap growth per crafted ZIP: ${seen.map((s) => `${s.name} ${s.growthMiB} MiB`).join(", ")}`);
-    expect(samples).toBeGreaterThan(0);
     // The two big parses are refused unchecked (as over the inflation cap); the logs stop at their first line.
     const expected = { 'lines of {"redacted_range":0}': "invalid", "lines of {}": "invalid", "completion-certificate.json of [{},{},…]": "indeterminate", "evidence.cbor of a list of empty maps": "indeterminate" };
     expect(seen.map(({ name, overall }) => ({ name, overall }))).toEqual(Object.entries(expected).map(([name, overall]) => ({ name, overall })));
@@ -575,7 +588,7 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
     for (const s of seen) expect({ name: s.name, withinBound: s.growthMiB < bound }).toEqual({ name: s.name, withinBound: true });
   }, 180_000);
 
-  test("a log over its lines or with a line too long, and a stamps-config.json of too many values, are left unchecked on the server only", async () => {
+  test("a log over its lines or with a line too long, and stamps-config.json files of too many values or bytes, are left unchecked on the server only", async () => {
     const env = await createTestEnv("v3-parse-bounds");
     try {
       const { files } = await sealedTwoPartyZip(env);
@@ -588,10 +601,15 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
         return line;
       });
       const stamps = Object.keys(files).find((name) => name.endsWith("/stamps-config.json"))!;
+      // One long string each, with a character beyond Latin-1 so that the text is parsed as two bytes a character.
+      const stampFiles = Object.keys(files).filter((name) => name.endsWith("/stamps-config.json"));
+      const each = Math.ceil(MAX_STAMPS_CONFIG_BYTES / stampFiles.length);
+      const longStamps = Object.fromEntries(stampFiles.map((name) => [name, Buffer.from(JSON.stringify([{ label: "印", renderedPngBase64: "A".repeat(each) }]))]));
       const cases = {
         "too many lines": { ...files, "audit-events.jsonl": Buffer.from(ranges.join("\n") + "\n") },
         "a line too long": { ...files, "audit-events.jsonl": Buffer.from(" ".repeat(MAX_AUDIT_LINE_BYTES + 1) + "\n") },
         "too many values": { ...files, [stamps]: Buffer.from("[" + "0,".repeat(MAX_STAMPS_CONFIG_MARKS) + "0]") },
+        "too many bytes together": { ...files, ...longStamps },
       };
       for (const [name, entries] of Object.entries(cases)) {
         const zipBytes = zipSync(entries);
@@ -603,6 +621,102 @@ describe("Evidence v3: a zip bomb is refused before it is inflated", () => {
       env.close();
     }
   });
+
+  test("consent files of small values for many signers, and a crafted .ers part, are left unchecked on the server with the heap bounded", async () => {
+    const MiB = 1024 * 1024;
+    // The re-review's shape, about 340 KiB zipped: 161 signers whose webauthn-client-data.json is [{},{},…] just under 512 KiB.
+    const tiny = new Uint8Array([1]);
+    const clientData = Buffer.from("[" + "{},".repeat(174_756) + "{}]");
+    const count = Math.floor((MAX_EVIDENCE_UNCOMPRESSED_BYTES - MiB) / (clientData.length + 600));
+    const files: Record<string, Uint8Array> = {
+      "document.pdf": Buffer.from("x"),
+      "completion-certificate.pdf": new Uint8Array(1),
+      "completion-certificate.json": Buffer.from("{}"),
+      "audit-events.jsonl": new Uint8Array(0),
+    };
+    const signers = Array.from({ length: count }, (_, k) => {
+      const dir = `signer-consents/${String(k + 1).padStart(6, "0")}-s${k + 1}/`;
+      for (const name of ["intent.json", "webauthn-authenticator-data.bin", "webauthn-signature.bin", "webauthn-credential-public-key.cose", "webauthn-credential.json", "mldsa65-public-key.bin", "mldsa65-signature.bin"]) {
+        files[dir + name] = tiny;
+      }
+      files[dir + "stamps-config.json"] = Buffer.from("[]");
+      files[dir + "webauthn-client-data.json"] = clientData;
+      // Hashes that match, so that the consent check reaches the client data.
+      const consent = { credential_public_key_sha256: sha256Hex(tiny), mldsa65_public_key_sha256: sha256Hex(tiny), signer_key_fingerprint: signerKeyFingerprint(tiny, tiny), credential_record_sha256: sha256Hex(tiny), intent_sha256: sha256Hex(tiny) };
+      return { sequence: k + 1, signer_id: `s${k + 1}`, consent };
+    });
+    const hex = "0".repeat(64);
+    files["evidence.cbor"] = encodeCanonicalCbor({
+      protocol_version: APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION,
+      canonicalization: "rfc8949-core-deterministic",
+      contract_id: "c",
+      document_version: 1,
+      final_pdf: { sha256: sha256Hex(files["document.pdf"]!), sha384: hex, size_bytes: 1 },
+      frozen_pdf: { sha256: sha256Hex(files["document.pdf"]!), size_bytes: 1 },
+      completion_certificate: { json_sha256: hex, pdf_sha256: hex },
+      audit_chain: { root_hash: hex, event_count: 0, disclosed_event_count: 0 },
+      tsa: { status: "not_requested" },
+      signers,
+    });
+    const zipBytes = zipSync(files, { level: 9 });
+    expect(zipBytes.length).toBeLessThan(512 * 1024);
+    const { result: report, growthMiB } = await sampledHeapGrowth(() => verifyEvidencePackageOffline({ zipBytes }, {}, {}, {}, serverCap));
+    console.log(`heap growth for ${count} signers' large client data: ${growthMiB} MiB`);
+    refused(report);
+    // The inflated entries are held while it is checked (81 MiB): parsing every client data grew it by about 350 MiB.
+    expect(growthMiB).toBeLessThan(Math.round(MAX_EVIDENCE_UNCOMPRESSED_BYTES / MiB) + 32);
+
+    // A 1 MiB .ers (the part's cap) that is one DER SEQUENCE of NULLs: an ASN.1 object per two bytes.
+    const n = Math.floor((MiB - 8) / 2);
+    const ers = new Uint8Array(6 + n * 2);
+    ers.set([0x30, 0x84, (n * 2) >>> 24, ((n * 2) >>> 16) & 0xff, ((n * 2) >>> 8) & 0xff, (n * 2) & 0xff]);
+    for (let i = 0; i < n; i++) ers.set([0x05, 0x00], 6 + i * 2);
+    const env = await createTestEnv("v3-ers-bound");
+    try {
+      const genuine = (await sealedTwoPartyZip(env)).zipBytes;
+      const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: genuine, packageSha256: sha256Hex(genuine), evidenceRecord: ers }) });
+      const body = (await res.json()) as EvidenceVerificationReport;
+      // Unchecked, not bad: the package stays valid.
+      expect(body.overallStatus).toBe("valid");
+      expect(body.checks.evidenceRecord.status).toBe("indeterminate");
+      expect(body.checks.evidenceRecord.detail).toStartWith("ARCHIVE_TOO_LARGE");
+      expect(body.checks.evidenceRecord.detail).toContain("cli/verify.ts");
+      // The CLI reads it, and finds it malformed.
+      const cli = await verifyEvidencePackageOffline({ zipBytes: genuine }, { packageSha256: sha256Hex(genuine) }, {}, { evidenceRecord: ers });
+      expect(cli.checks.evidenceRecord.detail).toStartWith("MALFORMED_RECORD");
+    } finally {
+      env.close();
+    }
+  }, 180_000);
+
+  test("the parse budget admits a genuine package of 20 signers with stamp images, and leaves one over it unchecked", async () => {
+    const env = await createTestEnv("v3-parse-budget");
+    try {
+      const parties = Array.from({ length: 20 }, (_, i) => ({ displayName: `署名者 ${i + 1}`, organizationName: `組織 ${i + 1} 株式会社`, email: `signer${i + 1}@example.jp` }));
+      const fc = await createFrozenContract(env, { parties });
+      const rgba = new Uint8Array(64 * 64 * 4).map((_, i) => (i * 37) & 0xff);
+      const png = Buffer.from(UPNG.encode([rgba.buffer], 64, 64, 0)).toString("base64");
+      // Each signer sets an image before consenting, so each stamps-config.json holds the images set so far.
+      for (const s of fc.signers) {
+        const auth = await registerSignerPasskey(env, s.inviteToken);
+        updateSignerOwnStampFields(env.deps, { inviteToken: s.inviteToken, fields: [{ fieldId: s.stampFieldId, label: "印", renderedPngBase64: png }] });
+        await confirmIntentWithPasskey(env, s.inviteToken, auth);
+      }
+      const { zipBytes, files } = loadEvidenceZip(env, sealedPackageId(env, fc.contractId));
+      const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: zipBytes, packageSha256: sha256Hex(zipBytes) }) });
+      const body = (await res.json()) as EvidenceVerificationReport;
+      expect(body.overallStatus).toBe("valid");
+      expect(body.checks.finalPdfRendering.status).toBe("valid");
+
+      // Entries of the largest size each, until the parsed files together pass the budget.
+      const parsed = Object.entries(files).filter(([name]) => !name.endsWith(".pdf") && !name.endsWith("/stamps-config.json")).reduce((n, [, b]) => n + b.length, 0);
+      const pads = Math.ceil((MAX_PARSED_TOTAL_BYTES - parsed + 1) / MAX_PARSED_ENTRY_BYTES);
+      const padding = Object.fromEntries(Array.from({ length: pads }, (_, i) => [`padding/${i}.json`, new Uint8Array(MAX_PARSED_ENTRY_BYTES)]));
+      refused(await verifyEvidencePackageOffline({ zipBytes: zipSync({ ...files, ...padding }) }, {}, {}, {}, serverCap));
+    } finally {
+      env.close();
+    }
+  }, 180_000);
 
   test("a request body over the limit on the verify API points at the CLI", async () => {
     const env = await createTestEnv("v3-verify-body-limit");

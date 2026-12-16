@@ -640,6 +640,7 @@ const ERS_REASONS: Array<[string, string]> = [
   ["GEN_TIME_NOT_INCREASING", "記録の中の時刻が前より後になっていません"],
   ["RENEWAL_AFTER_EXPIRY", "前のタイムスタンプの証明書が切れたあとに取り直されています"],
   ["MALFORMED_RECORD", ".ers を読めませんでした"],
+  ["ARCHIVE_TOO_LARGE", "記録が大きいため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
 ];
 const PDF_REASONS: Array<[string, string]> = [
   ["PDF_PREFIX_MISMATCH", "締結時の完成 PDF と先頭が一致しません（別の PDF です）"],
