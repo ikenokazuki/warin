@@ -148,8 +148,13 @@ export const router = createBrowserRouter([
         path: "admin/settings",
         loader: async () => {
           await requireSessionOrRedirect();
-          const [tsa, bitcoin] = await Promise.all([apiFetch("/settings/timestamp"), apiFetch("/settings/bitcoin-anchor")]);
-          return { tsa, bitcoin };
+          // Only owner/admin may read this one; the page stays usable for the other roles.
+          const emailConfirm = apiFetch("/settings/email-confirmation").catch((e: unknown) => {
+            if (e instanceof Error && e.message.includes("Insufficient role privileges")) return null;
+            throw e;
+          });
+          const [tsa, bitcoin, email] = await Promise.all([apiFetch("/settings/timestamp"), apiFetch("/settings/bitcoin-anchor"), emailConfirm]);
+          return { tsa, bitcoin, email };
         },
         Component: AdminSettingsPage,
       },

@@ -42,7 +42,13 @@ import {
 import { DEFAULT_BITCOIN_NETWORK } from "../../evidence/bitcoin/network.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  createAdminTestRequest, EmailConfirmNotTestedError, getEmailConfirmSettings, latestAdminTestRequest,
+  setEmailConfirmEnabled, setReceiveDomain,
+} from "../../email/store.ts";
+import { buildConfirmationMail } from "../../email/confirmation-mail.ts";
+import { starttlsSupported } from "../../email/smtp-receiver.ts";
 import { HttpError, requireSession, SESSION_COOKIE_NAME } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
@@ -380,6 +386,87 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     });
 
     return c.json({ ok: true, settings: getTsaSettings(services.db) });
+  });
+
+  const emailConfirmAudit = (session: ReturnType<typeof requireSession>) => {
+    const s = getEmailConfirmSettings(services.db);
+    appendAuditEvent(services.db, {
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorRole: session.role,
+      authMethod: session.authMethod,
+      eventType: "EMAIL_CONFIRMATION_SETTINGS_CHANGED",
+      objectType: "email_confirmation",
+      objectId: "settings",
+      metadata: { receiveDomain: s.receiveDomain, enabled: s.enabled },
+    });
+  };
+
+  r.get("/settings/email-confirmation", (c) => {
+    requireSession(c, ["owner", "admin"]);
+    const s = getEmailConfirmSettings(services.db);
+    const { smtpPort, tlsCertFile, tlsKeyFile } = services.config.mail;
+    const t = latestAdminTestRequest(services.db);
+    const now = new Date().toISOString();
+    let test: Record<string, unknown> = { state: "none" };
+    if (t && t.receiveDomain === s.receiveDomain) {
+      const live = { to: `${t.token}@${t.receiveDomain}`, number: t.confirmationNumber, expiresAt: t.expiresAt };
+      if (t.status === "confirmed") {
+        const r = (t.result ?? {}) as { from?: string; nameClass?: string; dkimDomain?: string };
+        test = { state: "passed", from: r.from, nameClass: r.nameClass, dkimDomain: r.dkimDomain };
+      } else if (t.status === "pending" && t.expiresAt > now) {
+        test = t.lastErrorCode === null ? { state: "pending", ...live } : { state: "failed", errorCode: t.lastErrorCode, ...live };
+      }
+    }
+    return c.json({
+      ...s,
+      entrances: {
+        // Presence only: the certificate and key files are never read here.
+        smtp: { configured: smtpPort !== null, port: smtpPort, starttls: existsSync(tlsCertFile) && existsSync(tlsKeyFile) && starttlsSupported(Bun.version) },
+        https: { configured: services.mail.inboundSecret !== undefined, path: "/inbound/mail" },
+      },
+      mxHost: new URL(services.config.expectedOrigin).hostname,
+      test,
+    });
+  });
+
+  r.put("/settings/email-confirmation", async (c) => {
+    const session = requireSession(c, ["owner", "admin"]);
+    requireRecentReauth(session);
+    const body = z.object({ receiveDomain: z.string().max(253).nullable() }).parse(await c.req.json());
+    try {
+      setReceiveDomain(services.db, body.receiveDomain, new Date());
+    } catch {
+      throw new HttpError(400, "EMAIL_CONFIRM_DOMAIN_INVALID", "受け取り用のドメインはホスト名の形（例: confirm.example.jp）で入れてください");
+    }
+    emailConfirmAudit(session);
+    return c.json({ ok: true });
+  });
+
+  r.post("/settings/email-confirmation/test", (c) => {
+    const session = requireSession(c, ["owner", "admin"]);
+    if (getEmailConfirmSettings(services.db).receiveDomain === null) {
+      throw new HttpError(409, "EMAIL_CONFIRM_DOMAIN_REQUIRED", "先に受け取り用のドメインを保存してください。");
+    }
+    const t = createAdminTestRequest(services.db, { tenantId: session.tenantId, now: new Date() });
+    const mail = buildConfirmationMail({ serviceHost: new URL(services.config.expectedOrigin).host, number: t.confirmationNumber });
+    return c.json({ to: `${t.token}@${t.receiveDomain}`, ...mail, number: t.confirmationNumber, expiresAt: t.expiresAt });
+  });
+
+  r.put("/settings/email-confirmation/enabled", async (c) => {
+    const session = requireSession(c, ["owner", "admin"]);
+    requireRecentReauth(session);
+    const body = z.object({ enabled: z.boolean() }).parse(await c.req.json());
+    try {
+      setEmailConfirmEnabled(services.db, body.enabled, new Date());
+    } catch (e) {
+      if (e instanceof EmailConfirmNotTestedError) {
+        throw new HttpError(409, "EMAIL_CONFIRM_NOT_TESTED", "テスト用のアドレスへの送信が確認できるまで有効にできません。");
+      }
+      throw e;
+    }
+    emailConfirmAudit(session);
+    return c.json({ ok: true });
   });
 
   r.post("/settings/timestamp/test", async (c) => {

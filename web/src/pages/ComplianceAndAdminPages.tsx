@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useLoaderData, useRevalidator } from "react-router";
 import { startRegistration } from "@simplewebauthn/browser";
 import { apiFetch } from "../lib/api.ts";
@@ -222,6 +222,141 @@ function secretLine(name: string, found: boolean) {
   );
 }
 
+interface EmailConfirmView {
+  enabled: boolean;
+  receiveDomain: string | null;
+  testPassedAt: string | null;
+  entrances: { smtp: { configured: boolean; port: number | null; starttls: boolean }; https: { configured: boolean; path: string } };
+  mxHost: string;
+  test: { state: "none" | "pending" | "passed" | "failed"; to?: string; number?: string; expiresAt?: string; from?: string; nameClass?: string; dkimDomain?: string; errorCode?: string };
+}
+
+const EMAIL_ERROR_LABELS: Record<string, string> = {
+  MAIL_UNPARSABLE: "メールを読み取れませんでした",
+  FROM_MISMATCH: "送信元のアドレスが違います",
+  SUBJECT_MISMATCH: "件名が違います",
+  NUMBER_NOT_FOUND: "本文に確認番号が見つかりません",
+  DKIM_UNVERIFIED: "署名を確かめられませんでした",
+  DKIM_MICROSOFT365_TENANT: "Microsoft 365 の署名はドメインの署名として使えません",
+  DKIM_WORKSPACE_UNSUPPORTED_DOMAIN: "Google Workspace の署名は、このドメインでは使えません",
+};
+
+/** The address the counterparty's confirmation mail goes to: set it, see the DNS value, test it, then enable. */
+function EmailConfirmSettingsCard({ initial }: { initial: EmailConfirmView }) {
+  const [v, setV] = useState(initial);
+  const [domain, setDomain] = useState(initial.receiveDomain ?? "");
+  const [mail, setMail] = useState<{ to: string; subject: string; body: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const waiting = v.test.state === "pending" || v.test.state === "failed";
+
+  const reload = async () => setV(await apiFetch<EmailConfirmView>("/settings/email-confirmation"));
+
+  // Stops when the card goes away or the test is no longer waiting.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => void reload().catch(() => undefined), 3000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+
+  const run = async (fn: () => Promise<void>, fallback: string) => {
+    setBusy(true);
+    setStatus("");
+    try {
+      await fn();
+      await reload();
+    } catch (e) {
+      setStatus(reauthAware(e, fallback));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      await apiFetch("/settings/email-confirmation", { method: "PUT", body: JSON.stringify({ receiveDomain: domain.trim() === "" ? null : domain.trim() }) });
+      setMail(null);
+      setStatus("受け取り用のドメインを保存しました。有効だった場合は無効に戻り、テストをやり直します。");
+    }, "保存できませんでした");
+  };
+  const makeTest = () =>
+    void run(async () => {
+      setMail(await apiFetch("/settings/email-confirmation/test", { method: "POST" }));
+    }, "テスト用のアドレスを出せませんでした");
+  const setEnabled = (enabled: boolean) =>
+    void run(async () => {
+      await apiFetch("/settings/email-confirmation/enabled", { method: "PUT", body: JSON.stringify({ enabled }) });
+    }, "切り替えられませんでした");
+  const copy = (text: string) => void navigator.clipboard?.writeText(text);
+
+  const t = v.test;
+  const result =
+    t.state === "passed"
+      ? `届きました（${t.dkimDomain ?? ""} の署名）`
+      : t.state === "failed"
+        ? `届きましたが確認できません: ${EMAIL_ERROR_LABELS[t.errorCode ?? ""] ?? t.errorCode ?? ""}`
+        : t.state === "pending"
+          ? "メールを待っています（3 秒ごとに確かめます）"
+          : "";
+  const shown = mail;
+
+  return (
+    <div className="card">
+      <h3 id="email-confirm-heading">メールアドレスの確認</h3>
+      <p>
+        現在の状態: <strong>{v.enabled ? "有効" : "無効"}</strong>
+      </p>
+      <form aria-labelledby="email-confirm-heading" onSubmit={save}>
+        <label htmlFor="email-confirm-domain">受け取り用のドメイン（例: confirm.example.jp。空にすると未設定）</label>
+        <input id="email-confirm-domain" name="email-confirm-domain" value={domain} maxLength={253} onChange={(e) => setDomain(e.target.value)} />
+        <button type="submit" className="btn" disabled={busy}>保存</button>
+      </form>
+
+      {v.receiveDomain && (
+        <>
+          <h4>入れる DNS の値</h4>
+          {v.entrances.smtp.configured && (
+            <p>SMTP で受けるとき: <span className="mono">{v.receiveDomain}. MX 10 {v.mxHost}.</span></p>
+          )}
+          {v.entrances.https.configured && <p>Cloudflare Email Routing を使うときは、Cloudflare が MX を入れます。</p>}
+          <h4>入口の状態</h4>
+          <ul>
+            <li>
+              SMTP: {v.entrances.smtp.configured ? `使えます（ポート ${v.entrances.smtp.port}、STARTTLS ${v.entrances.smtp.starttls ? "あり" : "なし"}）` : "使っていません"}
+            </li>
+            <li>HTTPS（<span className="mono">{v.entrances.https.path}</span>）: {v.entrances.https.configured ? "使えます" : "使っていません"}</li>
+          </ul>
+
+          <button type="button" className="btn" disabled={busy} onClick={makeTest}>テスト用のアドレスを出す</button>
+          {shown && (
+            <table>
+              <tbody>
+                {([["宛先", shown.to], ["件名", shown.subject], ["本文", shown.body]] as const).map(([k, text]) => (
+                  <tr key={k}>
+                    <th>{k}</th>
+                    <td className="mono">{text}</td>
+                    <td><button type="button" className="btn" onClick={() => copy(text)}>コピー</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div role="status">
+            {result && <p>{result}{t.state === "passed" && t.from ? `（送信元: ${t.from}）` : ""}</p>}
+          </div>
+          {v.enabled ? (
+            <button type="button" className="btn" disabled={busy} onClick={() => setEnabled(false)}>無効にする</button>
+          ) : (
+            <button type="button" className="btn btn-primary" disabled={busy || v.testPassedAt === null} onClick={() => setEnabled(true)}>有効にする</button>
+          )}
+        </>
+      )}
+      <div role="status">{status && <p>{status}</p>}</div>
+    </div>
+  );
+}
+
 /** One RFC 3161 TSA: an accredited service, a custom TSA or DigiCert. Secrets stay in files on the server. */
 function TsaSettingsCard({ data, onSaved }: { data: TsaSettingsView; onSaved: () => Promise<void> }) {
   const s = data.settings;
@@ -419,6 +554,7 @@ function TsaSettingsCard({ data, onSaved }: { data: TsaSettingsView; onSaved: ()
 export function AdminSettingsPage() {
   const data = useLoaderData() as {
     tsa: TsaSettingsView;
+    email: EmailConfirmView | null;
     bitcoin: {
       enabled: boolean;
       calendars: string[];
@@ -488,6 +624,8 @@ export function AdminSettingsPage() {
       {msg && <div className="notice">{msg}</div>}
 
       <TsaSettingsCard data={data.tsa} onSaved={() => revalidator.revalidate()} />
+
+      {data.email && <EmailConfirmSettingsCard initial={data.email} />}
 
       <div className="card">
         <h3>Bitcoin への記録（OpenTimestamps）</h3>
