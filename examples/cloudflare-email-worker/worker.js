@@ -1,5 +1,7 @@
 // Cloudflare Email Worker: forwards each received mail to Warin's HTTPS entrance (POST /inbound/mail).
 // Set the secret with `wrangler secret put WARIN_INBOUND_SECRET` (the same value as Warin's mail-inbound-secret file).
+// setReject() answers the sender with a permanent error (no retry); throwing makes Email Routing answer a
+// temporary error so the sender retries. Only final answers from Warin use setReject().
 export default {
   async email(message, env) {
     let res;
@@ -14,10 +16,10 @@ export default {
         body: message.raw,
       });
     } catch {
-      message.setReject("Temporary failure");
-      return;
+      throw new Error("Warin is unreachable");
     }
     if (res.status === 404) message.setReject("Unknown address");
-    else if (!res.ok) message.setReject("Temporary failure");
+    else if (res.status === 413) message.setReject("Message too large");
+    else if (!res.ok) throw new Error(`Warin answered ${res.status}`);
   },
 };

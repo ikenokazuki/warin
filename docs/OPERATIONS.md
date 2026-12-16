@@ -342,7 +342,7 @@ confirm.example.jp  smtp:[127.0.0.1]:2525
 2. `examples/cloudflare-email-worker/` の `wrangler.toml.example` を `wrangler.toml` に写し、`WARIN_INBOUND_URL` を `https://contract.example.jp/inbound/mail` にする。`wrangler secret put WARIN_INBOUND_SECRET` で同じ合言葉を入れ、`wrangler deploy` で置く。
 3. Cloudflare の Email Routing で受け取り用のドメインを有効にし（Cloudflare が MX を入れる）、そのドメインの全部の宛先（catch-all）をこの Worker に送る。
 
-入口は `POST /inbound/mail` で、`Authorization: Bearer <合言葉>`、`X-Envelope-To: <封筒の宛先>`、本文にメールの原文（RFC 5322 のまま、256 KiB まで）を受けます。合言葉が違えば 401、知らない宛先は 404（Worker はそのメールを断ります）、送信元ごとに 1 分 60 回までです。前に置いた Caddy の設定は今のままで構いません（`/inbound/mail` もアプリに渡ります）。
+入口は `POST /inbound/mail` で、`Authorization: Bearer <合言葉>`、`X-Envelope-To: <封筒の宛先>`、本文にメールの原文（RFC 5322 のまま、256 KiB まで）を受けます。合言葉が違えば 401、知らない宛先は 404、256 KiB を超えると 413、送信元ごとに 1 分 60 回までです。Worker は 404 と 413 のときだけそのメールを断ります。Warin に届かないときや、ほかのエラー（401・429・5xx など）のときは一時的なエラーを返すので、送り主のメールサーバーが送り直します。前に置いた Caddy の設定は今のままで構いません（`/inbound/mail` もアプリに渡ります）。
 
 #### 実物でまだ確かめていないこと
 
