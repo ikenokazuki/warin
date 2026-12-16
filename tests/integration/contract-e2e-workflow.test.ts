@@ -32,6 +32,7 @@ import {
   verifyInviteSignerWebAuthnReg,
   type WorkflowDeps,
 } from "../../src/contracts/workflow.ts";
+import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { issueCompletionCertificate } from "../../src/evidence/completion-certificate.ts";
@@ -415,6 +416,34 @@ describe("Phase B1 E2E Integration: Full Contract Lifecycle, Multi-Sig, Evidence
       expect(restoreReport.dbIntegrityOk).toBe(true);
       expect(restoreReport.auditChainValid).toBe(true);
       expect(restoreReport.verifiedEvidencePackages).toBe(1);
+
+      // 9b. A package sealed by an earlier release (format v3) is unchecked, not bad: the restore check still passes
+      const stored = db
+        .query(
+          `SELECT ep.id, c.tenant_id, ep.document_version, ep.package_storage_key, ep.package_wrapped_dek_json
+           FROM evidence_packages ep JOIN contracts c ON c.id = ep.contract_id`
+        )
+        .get() as { id: string; tenant_id: string; document_version: number; package_storage_key: string; package_wrapped_dek_json: string };
+      const ctx = { tenantId: stored.tenant_id, objectId: stored.id, version: stored.document_version, contentType: "application/zip" };
+      const storedEntries = unzipSync(blobStore.getBlob(stored.package_storage_key, stored.package_wrapped_dek_json, ctx));
+      const storedManifest = decodeStrictCbor<Record<string, unknown>>(storedEntries["evidence.cbor"]!);
+      storedEntries["evidence.cbor"] = new Uint8Array(encodeCanonicalCbor({ ...storedManifest, protocol_version: "jp-contract-evidence-v3" }));
+      const olderRef = blobStore.putBlob(zipSync(storedEntries), ctx);
+      db.query("UPDATE evidence_packages SET package_storage_key = ?1, package_wrapped_dek_json = ?2 WHERE id = ?3").run(
+        olderRef.storageKey,
+        olderRef.wrappedDekJson,
+        stored.id
+      );
+      const olderBackupOut = join(dir, "backup-older-format.zip");
+      createBackupArchive({ db, blobsDir: join(dir, "blobs"), workTmpDir: join(dir, "backup-tmp-older"), destinationZipPath: olderBackupOut });
+      const olderRestore = await validateAndRestoreBackup({
+        backupZipBytes: new Uint8Array(readFileSync(olderBackupOut)),
+        targetDir: join(dir, "restored-older-format"),
+        dataMwk32: dataMwk,
+      });
+      expect(olderRestore.errors).toEqual([]);
+      expect(olderRestore.valid).toBe(true);
+      expect(olderRestore.verifiedEvidencePackages).toBe(1);
 
       // Restoring with wrong DATA_MWK must fail decryption
       const wrongMwkReport = await validateAndRestoreBackup({

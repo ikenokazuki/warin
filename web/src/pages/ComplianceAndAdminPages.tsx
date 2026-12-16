@@ -655,6 +655,10 @@ const PDF_REASONS: Array<[string, string]> = [
 const ZIP_UNCHECKED_REASONS: Array<[string, string]> = [
   ["ARCHIVE_TOO_LARGE", "この ZIP は大きいため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
   ["VERIFY_RESOURCE_LIMIT", "確かめるのに多くのメモリか時間がかかるため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
+  [
+    "OLDER_EVIDENCE_FORMAT",
+    "前の版で封印した形式の証拠パッケージのため、この版では確かめていません。封印した版のコマンドの検証器（cli/verify.ts）で確かめてください（形式 v3 は v0.5.0、v2 は v0.2.1、v1 は v0.1.0）",
+  ],
 ];
 const zipUncheckedText = (report: Record<string, unknown> | null) => {
   const detail = (report?.["checks"] as { packageStructure?: { detail?: string } } | undefined)?.packageStructure?.detail ?? "";

@@ -147,13 +147,32 @@ describe("Passkey consent verification (offline)", () => {
     expect(report.overallStatus).toBe("invalid");
   });
 
-  test("v2 manifest is unsupported", async () => {
-    const tampered = rezip((f) => {
-      f["evidence.cbor"] = new Uint8Array(encodeCanonicalCbor({ ...manifest, protocol_version: "jp-contract-evidence-v2" }));
-    });
-    const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, {});
-    expect(report.overallStatus).toBe("invalid");
-    expect(report.checks.packageStructure.detail).toContain("UNSUPPORTED_PROTOCOL_VERSION");
+  test("a package in an earlier Warin format is unchecked here, with the release that verifies it", async () => {
+    for (const [version, release] of [
+      ["jp-contract-evidence-v1", "v0.1.0"],
+      ["jp-contract-evidence-v2", "v0.2.1"],
+      ["jp-contract-evidence-v3", "v0.5.0"],
+    ] as const) {
+      const older = rezip((f) => {
+        f["evidence.cbor"] = new Uint8Array(encodeCanonicalCbor({ ...manifest, protocol_version: version }));
+      });
+      const report = await verifyEvidencePackageOffline({ zipBytes: older }, {});
+      expect(report.overallStatus).toBe("indeterminate");
+      expect(report.checks.packageStructure.status).toBe("indeterminate");
+      expect(report.checks.packageStructure.detail).toStartWith(`OLDER_EVIDENCE_FORMAT: ${version}`);
+      expect(report.checks.packageStructure.detail).toContain(`Warin ${release}`);
+    }
+  });
+
+  test("a manifest in a format Warin never wrote is unsupported", async () => {
+    for (const version of ["jp-contract-evidence-v5", "jp-contract-evidence-v0", "something-else"]) {
+      const tampered = rezip((f) => {
+        f["evidence.cbor"] = new Uint8Array(encodeCanonicalCbor({ ...manifest, protocol_version: version }));
+      });
+      const report = await verifyEvidencePackageOffline({ zipBytes: tampered }, {});
+      expect(report.overallStatus).toBe("invalid");
+      expect(report.checks.packageStructure.detail).toStartWith("UNSUPPORTED_PROTOCOL_VERSION");
+    }
   });
 });
 

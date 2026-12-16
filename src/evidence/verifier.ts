@@ -81,6 +81,13 @@ export const MAX_EVIDENCE_RECORD_PARSE_BYTES = 512 * 1024;
 
 export const CLI_POINTER = "verify it with the command-line verifier (cli/verify.ts), which has no such cap";
 
+/** Evidence formats earlier releases sealed, and the last release whose verifier checks each. */
+const EARLIER_EVIDENCE_FORMATS: Readonly<Record<string, string>> = {
+  "jp-contract-evidence-v1": "v0.1.0",
+  "jp-contract-evidence-v2": "v0.2.1",
+  "jp-contract-evidence-v3": "v0.5.0",
+};
+
 export type TrustBundleVerifyStatus = "valid" | "invalid" | "indeterminate";
 
 /** Anchors held outside the operator's server. Without one, a package is never reported valid. */
@@ -310,7 +317,17 @@ export async function verifyEvidencePackageOffline(
   try {
     manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
     if (manifest.protocol_version !== APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION) {
-      return buildFatalReport(verifiedAt, `UNSUPPORTED_PROTOCOL_VERSION: ${manifest.protocol_version}`);
+      const release = Object.hasOwn(EARLIER_EVIDENCE_FORMATS, manifest.protocol_version)
+        ? EARLIER_EVIDENCE_FORMATS[manifest.protocol_version]
+        : undefined;
+      // A format an earlier release sealed is unchecked here, not bad: that release's verifier checks it.
+      return release
+        ? buildFatalReport(
+            verifiedAt,
+            `OLDER_EVIDENCE_FORMAT: ${manifest.protocol_version} was sealed by an earlier release; verify it with the CLI of Warin ${release} (cli/verify.ts)`,
+            "indeterminate"
+          )
+        : buildFatalReport(verifiedAt, `UNSUPPORTED_PROTOCOL_VERSION: ${manifest.protocol_version}`);
     }
   } catch (err) {
     return buildFatalReport(
