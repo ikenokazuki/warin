@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { Link, useLoaderData, useLocation, useNavigate, useParams } from "react-router";
+import type { SignerEmailState } from "../../../src/contracts/email-confirmation.ts";
+import { EmailConfirmStep } from "../components/EmailConfirmStep.tsx";
 import { CopyButton } from "./ContractPages.tsx";
 import { PdfDocumentPreview } from "../features/pdf-editor/PdfStampEditor.tsx";
-import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
+import { ApiError, apiFetch, refreshAuthCsrf } from "../lib/api.ts";
 import {
   bytesToBase64,
   derivePqConsentKey,
@@ -53,15 +55,20 @@ interface SignerInviteInfo {
   roleLabel: string;
   invitedName: string;
   invitedOrganization: string;
+  invitedEmail: string;
   identityAssuranceMethod: string;
   /** none: no passkey yet; needs_pq_enroll: passkey registered but its ML-DSA key is not enrolled yet. */
   passkeyState: PasskeyState;
+  emailConfirmation: SignerEmailState;
   stampFields?: SignerStampFieldDto[];
   notice: string;
 }
 
-function SignerStepBar({ active }: { active: 1 | 2 | 3 }) {
-  const steps = ["1. 文書・押印位置の確認", "2. 本人認証・押印締結", "3. 完了"];
+/** `email`: the email confirmation applies to this signer, which adds its own step between the passkey and the stamp. */
+function SignerStepBar({ active, email }: { active: number; email: boolean }) {
+  const steps = email
+    ? ["1. 文書の確認", "2. パスキーの登録", "3. メールアドレスの確認（初回だけ）", "4. 押印・締結", "5. 完了"]
+    : ["1. 文書・押印位置の確認", "2. 本人認証・押印締結", "3. 完了"];
   return (
     <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
       {steps.map((label, idx) => {
@@ -329,7 +336,7 @@ function SignerSigningPage() {
   return (
     <div className="container" style={{ maxWidth: 1180 }}>
       <div className="card">
-        <SignerStepBar active={1} />
+        <SignerStepBar active={1} email={info.emailConfirmation.state !== "not_applicable"} />
         <h2>文書内容の確認・ご自身での押印（アカウント登録不要）</h2>
         <p>
           契約名: <strong>{info.title}</strong> | 取引先: {info.counterpartyName} | あなたの役割: {info.roleLabel}
@@ -698,6 +705,15 @@ export function SignerAuthenticatePage() {
   const [intent, setIntent] = useState<SigningIntentChallenge | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [emailState, setEmailState] = useState<SignerEmailState>(info.emailConfirmation);
+  // Confirmed before this visit (a later contract with the same passkey): the stamp step only says so.
+  const [confirmedBefore, setConfirmedBefore] = useState(info.emailConfirmation.state === "confirmed");
+  const emailSteps = emailState.state !== "not_applicable";
+
+  const refreshEmailState = async () => {
+    const r = await apiFetch<{ emailConfirmation: SignerEmailState }>(`/sign/${token}/email-confirmation`);
+    setEmailState(r.emailConfirmation);
+  };
 
   const handleRegisterPasskey = async () => {
     setErr("");
@@ -717,6 +733,7 @@ export function SignerAuthenticatePage() {
       setPasskeyState("needs_pq_enroll");
       await enrollPqKey(token!);
       setPasskeyState("ready");
+      if (emailState.state === "after_passkey") await refreshEmailState();
     } catch (e2) {
       const msg = e2 instanceof Error ? e2.message : "";
       setErr(
@@ -735,6 +752,7 @@ export function SignerAuthenticatePage() {
     try {
       await enrollPqKey(token!);
       setPasskeyState("ready");
+      if (emailState.state === "after_passkey") await refreshEmailState();
     } catch (e2) {
       setErr(e2 instanceof Error && e2.message ? e2.message : "耐量子の鍵の登録に失敗しました");
     } finally {
@@ -748,6 +766,12 @@ export function SignerAuthenticatePage() {
     try {
       setIntent(await apiFetch<SigningIntentChallenge>(`/sign/${token}/intent`, { method: "POST" }));
     } catch (e2) {
+      if (e2 instanceof ApiError && e2.code === "EMAIL_CONFIRMATION_REQUIRED") {
+        // The confirmation is missing after all (the feature was turned on meanwhile, or the passkey changed): back to step 3.
+        setConfirmedBefore(false);
+        await refreshEmailState().catch(() => setErr(e2.message));
+        return;
+      }
       setErr(e2 instanceof Error ? e2.message : "署名内容の準備に失敗しました");
     } finally {
       setBusy(false);
@@ -793,7 +817,7 @@ export function SignerAuthenticatePage() {
       if (done.finalizeError) q.set("finalize", "failed");
       // Router state, not the URL: a crafted link cannot show the signer a fake fingerprint to keep.
       navigate(`/sign/${token}/completed?${q.toString()}`, {
-        state: { signerKeyFingerprint: done.signerKeyFingerprint },
+        state: { signerKeyFingerprint: done.signerKeyFingerprint, emailSteps },
       });
     } catch (e2) {
       // A used or expired challenge cannot be retried; prepare a fresh intent.
@@ -804,11 +828,20 @@ export function SignerAuthenticatePage() {
     }
   };
 
+  if (hasPasskey && emailState.state === "needed") {
+    return (
+      <div className="container" style={{ maxWidth: 1180 }}>
+        <SignerStepBar active={3} email />
+        <EmailConfirmStep token={token!} invitedEmail={info.invitedEmail} state={emailState} onDone={setEmailState} />
+      </div>
+    );
+  }
+
   const p = intent?.intentPayload;
   return (
     <div className="container" style={{ maxWidth: 680 }}>
       <div className="card">
-        <SignerStepBar active={2} />
+        <SignerStepBar active={emailSteps && hasPasskey ? 4 : 2} email={emailSteps} />
         <h2>本人認証と明示的な署名意思確認</h2>
         <p>対象契約: <strong>{info.title}</strong></p>
         <p className="mono">署名対象文書 SHA-256: {info.documentSha256}</p>
@@ -845,6 +878,10 @@ export function SignerAuthenticatePage() {
               パスキーを登録する
             </button>
           </div>
+        )}
+
+        {confirmedBefore && emailState.state === "confirmed" && (
+          <EmailConfirmStep token={token!} invitedEmail={info.invitedEmail} state={emailState} onDone={setEmailState} />
         )}
 
         {hasPasskey && !p && (
@@ -903,7 +940,8 @@ export function SignerCompletedPage() {
   const allDone = params.get("done") === "1";
   const finalizeFailed = params.get("finalize") === "failed";
   const contractId = params.get("contractId") ?? "";
-  const stateFp = (useLocation().state as { signerKeyFingerprint?: unknown } | null)?.signerKeyFingerprint;
+  const navState = useLocation().state as { signerKeyFingerprint?: unknown; emailSteps?: unknown } | null;
+  const stateFp = navState?.signerKeyFingerprint;
   const fingerprint = typeof stateFp === "string" && /^[0-9a-f]{64}$/.test(stateFp) ? stateFp : null;
   const [isOperatorSession, setIsOperatorSession] = useState(false);
 
@@ -920,7 +958,7 @@ export function SignerCompletedPage() {
   return (
     <div className="container" style={{ maxWidth: 680 }}>
       <div className="card">
-        <SignerStepBar active={3} />
+        <SignerStepBar active={navState?.emailSteps === true ? 5 : 3} email={navState?.emailSteps === true} />
         <h2>{finalizeFailed ? "同意を記録しました" : "署名処理が完了しました"}</h2>
         {allDone && sha && (
           <>

@@ -8,6 +8,13 @@ export function getCsrfToken(): string {
   return cachedCsrfToken;
 }
 
+/** The thrown error keeps the server's message as its message; `code` is the API's error code. */
+export class ApiError extends Error {
+  constructor(message: string, readonly code: string | undefined, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   init: RequestInit = {}
@@ -34,7 +41,7 @@ export async function apiFetch<T>(
     } catch {
       // ignore non-json error
     }
-    throw new Error(errBody.message ?? errBody.error ?? `HTTP ${res.status}`);
+    throw new ApiError(errBody.message ?? errBody.error ?? `HTTP ${res.status}`, errBody.error, res.status);
   }
 
   const ct = res.headers.get("content-type") ?? "";

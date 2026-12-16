@@ -55,7 +55,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
                 cd.original_filename, cd.frozen_pdf_sha256,
                 cs.sequence, cs.role_label, cs.signer_status,
                 cs.declared_name, cs.declared_organization, cs.declared_title,
-                si.display_name AS invited_name, si.organization_name AS invited_org,
+                si.display_name AS invited_name, si.organization_name AS invited_org, si.email_normalized AS invited_email,
                 si.identity_assurance_method
          FROM contract_signers cs
          JOIN contracts c ON c.id = cs.contract_id
@@ -97,6 +97,7 @@ export function createPublicSigningRoutes(services: ApiServices): Hono<HonoAppEn
       signerStatus: info["signer_status"],
       invitedName: info["invited_name"],
       invitedOrganization: info["invited_org"],
+      invitedEmail: info["invited_email"],
       identityAssuranceMethod: info["identity_assurance_method"],
       declaredName: info["declared_name"],
       declaredOrganization: info["declared_organization"],

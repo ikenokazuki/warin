@@ -89,6 +89,7 @@ describe("signer email confirmation", () => {
       expect((await state(env, t)).state).toBe("after_passkey");
       await registerSignerPasskey(env, t);
       expect(await state(env, t)).toEqual({ state: "needed", previouslySkipped: false });
+      expect(((await (await get(env, `/sign/${t}`)).json()) as { invitedEmail: string }).invitedEmail).toBe("sato@example.jp");
       const blocked = await intent(env, t);
       expect(blocked.status).toBe(409);
       expect(((await blocked.json()) as { error: string }).error).toBe("EMAIL_CONFIRMATION_REQUIRED");
