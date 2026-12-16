@@ -70,9 +70,9 @@ export function unfoldedValue(h: RawHeader): string {
 export function singleFromAddress(mail: ParsedMail): string | null {
   const froms = mail.headers.filter((h) => h.lowerName === "from");
   if (froms.length !== 1) return null;
-  // shortcut: comments/quoted strings are blanked, not parsed; exotic mailboxes (quoted local parts) give null.
+  // shortcut: comments/quoted strings are blanked, not parsed; a quoted local part becomes a space and so gives null.
   const v = unfoldedValue(froms[0]!)
-    .replace(/"(?:[^"\\]|\\.)*"/g, "x")
+    .replace(/"(?:[^"\\]|\\.)*"/g, " ")
     .replace(/\([^)]*\)/g, "");
   if (/[,;:]/.test(v)) return null;
   const angles = v.match(/<([^<>]*)>/g) ?? [];
@@ -116,8 +116,10 @@ function collectText(headers: RawHeader[], body: Uint8Array, depth: number, out:
   const type = ct.split(";")[0]!.trim().toLowerCase();
   if (type.startsWith("multipart/")) {
     const boundary = param(ct, "boundary");
-    if (!boundary || depth >= MAX_MULTIPART_DEPTH) return;
-    const parts = latin1(body).split(`--${boundary}`);
+    if (!boundary || depth > MAX_MULTIPART_DEPTH) return;
+    const esc = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // delimiter must start a line and be followed by "--", optional blanks + CRLF, or the end
+    const parts = latin1(body).split(new RegExp(`(?:^|\\r\\n)--${esc}(?=--|[ \\t]*\\r\\n|[ \\t]*$)`));
     for (const part of parts.slice(1)) {
       if (part.startsWith("--")) break;
       try {

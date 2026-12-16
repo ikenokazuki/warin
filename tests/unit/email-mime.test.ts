@@ -84,4 +84,29 @@ describe("mail parsing", () => {
     const m = mail("From: a@example.jp\r\n\r\nABCD-1234-EFGI");
     expect(containsConfirmationNumber(m, NUM, { includeSubject: true })).toBe(false);
   });
+
+  test("rejects a quoted local part and keeps a quoted display name", () => {
+    expect(singleFromAddress(mail('From: "a b"@example.jp\r\n\r\nx'))).toBeNull();
+    expect(singleFromAddress(mail('From: <"a b"@example.jp>\r\n\r\nx'))).toBeNull();
+    expect(singleFromAddress(mail('From: "Yamada, Taro" <taro@example.jp>\r\n\r\nx'))).toBe("taro@example.jp");
+  });
+
+  // levels: number of nested multipart containers around the text part
+  const nested = (levels: number): string => {
+    const name = (i: number) => (i === 0 ? "b1" : `b1_${i + 1}`);
+    let body = `Content-Type: text/plain; charset=utf-8\r\n\r\n${NUM}\r\n`;
+    for (let i = levels - 1; i >= 0; i--) {
+      body = `Content-Type: multipart/mixed; boundary="${name(i)}"\r\n\r\n--${name(i)}\r\n${body}\r\n--${name(i)}--\r\n`;
+    }
+    return `From: a@example.jp\r\n${body}`;
+  };
+
+  test("descends nested multipart with prefix-sharing boundaries up to 5 levels", () => {
+    expect(containsConfirmationNumber(mail(nested(2)), NUM, { includeSubject: false })).toBe(true);
+    expect(containsConfirmationNumber(mail(nested(5)), NUM, { includeSubject: false })).toBe(true);
+  });
+
+  test("skips multipart nested 6 levels deep", () => {
+    expect(containsConfirmationNumber(mail(nested(6)), NUM, { includeSubject: false })).toBe(false);
+  });
 });
