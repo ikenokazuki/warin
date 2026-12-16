@@ -844,7 +844,7 @@ function LongTermLines({ report }: { report: Record<string, unknown> | null }) {
 const EMAIL_STATE_TEXT: Record<string, string> = { confirmed: "確認済み", skipped: "送れないを選択", not_applicable: "対象外" };
 
 /** The confirmation mail per signer: state, the name the mail was signed in (d=), and the verifier's detail. */
-function EmailConfirmationRows({ report }: { report: Record<string, unknown> | null }) {
+export function EmailConfirmationRows({ report }: { report: Record<string, unknown> | null }) {
   const rows = (report?.["checks"] as { emailConfirmations?: Array<{ signerId: string; sequence: number; state: string; status: string; detail: string; dkimDomain?: string }> } | undefined)
     ?.emailConfirmations;
   if (!rows?.length) return null;
