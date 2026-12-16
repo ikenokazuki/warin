@@ -1,0 +1,154 @@
+// Decides whether a received mail confirms "invited address x passkey" (design 5.4), and re-checks the
+// stored minimized mail later. DB-free: shared by the server and the offline verifier.
+import {
+  type DkimKey,
+  type DkimSignature,
+  parseDkimKeyRecord,
+  parseDkimSignature,
+  signedHeaders,
+  verifyDkimSignature,
+} from "./dkim.ts";
+import { containsConfirmationNumber, type ParsedMail, parseMail, singleFromAddress } from "./mime.ts";
+import { classifyDkimDomain, type DkimNameClass, dkimKeyName } from "./name-class.ts";
+
+/** TXT records of the name, each record's strings joined. Throws when not found or timed out. */
+export type DkimKeyResolver = (name: string) => Promise<string[]>;
+
+export function buildConfirmationMail(opts: { serviceHost: string; number: string }): { subject: string; body: string } {
+  return {
+    subject: "メールアドレスの確認",
+    body: `${opts.serviceHost} で、このアドレスのパスキーを登録しました。確認番号: ${opts.number}`,
+  };
+}
+
+export type ConfirmationErrorCode =
+  | "MAIL_UNPARSABLE"
+  | "FROM_MISMATCH"
+  | "NUMBER_NOT_FOUND"
+  | "DKIM_UNVERIFIED"
+  | "DKIM_MICROSOFT365_TENANT";
+
+export type MailCheckResult =
+  | {
+      ok: true;
+      from: string;
+      nameClass: "domain" | "workspace";
+      dkimDomain: string;
+      dkimSelector: string;
+      keyRecord: string;
+      minimized: Uint8Array;
+    }
+  | { ok: false; code: ConfirmationErrorCode; from: string | null };
+
+const MAX_SIGNATURES = 5;
+const MAX_KEY_LOOKUPS = 3;
+
+const domainOf = (address: string): string => address.slice(address.lastIndexOf("@") + 1);
+
+/** The first TXT record that is a usable key for the signature's algorithm. A failed lookup is "no key". */
+async function lookupKey(
+  sig: DkimSignature,
+  name: string,
+  resolveKey: DkimKeyResolver,
+): Promise<{ key: DkimKey; record: string } | null> {
+  let records: string[];
+  try {
+    records = await resolveKey(name);
+  } catch {
+    return null;
+  }
+  const k = sig.a === "rsa-sha256" ? "rsa" : "ed25519";
+  for (const record of records) {
+    const key = parseDkimKeyRecord(record);
+    if (key?.k === k) return { key, record };
+  }
+  return null;
+}
+
+export async function checkConfirmationMail(
+  raw: Uint8Array,
+  opts: { expectedFrom: string | null; number: string; resolveKey: DkimKeyResolver; now: Date },
+): Promise<MailCheckResult> {
+  let from: string | null = null;
+  try {
+    const mail = parseMail(raw);
+    from = singleFromAddress(mail);
+    if (from === null || (opts.expectedFrom !== null && from !== opts.expectedFrom)) {
+      return { ok: false, code: "FROM_MISMATCH", from };
+    }
+    if (!containsConfirmationNumber(mail, opts.number, { includeSubject: true })) {
+      return { ok: false, code: "NUMBER_NOT_FOUND", from };
+    }
+    const fromDomain = domainOf(from);
+    const candidates: { sig: DkimSignature; name: string; nameClass: "domain" | "workspace" }[] = [];
+    let microsoft365 = false;
+    for (const h of mail.headers.filter((x) => x.lowerName === "dkim-signature").slice(0, MAX_SIGNATURES)) {
+      const sig = parseDkimSignature(h);
+      if (!sig || sig.l !== null || (sig.x !== null && sig.x * 1000 < opts.now.getTime())) continue;
+      const name = dkimKeyName(sig);
+      if (name === null) continue;
+      const nameClass = classifyDkimDomain(fromDomain, sig.d);
+      if (nameClass === "microsoft365") microsoft365 = true;
+      if (nameClass === "domain" || nameClass === "workspace") candidates.push({ sig, name, nameClass });
+    }
+    const ordered = [...candidates.filter((c) => c.nameClass === "domain"), ...candidates.filter((c) => c.nameClass === "workspace")];
+    for (const { sig, name, nameClass } of ordered.slice(0, MAX_KEY_LOOKUPS)) {
+      const found = await lookupKey(sig, name, opts.resolveKey);
+      if (!found || !(await verifyDkimSignature(mail, sig, found.key))) continue;
+      const minimized = minimizeMail(mail, sig);
+      const small = parseMail(minimized);
+      const smallSig = parseDkimSignature(small.headers[0]!);
+      if (!smallSig || !(await verifyDkimSignature(small, smallSig, found.key))) {
+        return { ok: false, code: "DKIM_UNVERIFIED", from };
+      }
+      if (!containsConfirmationNumber(small, opts.number, { includeSubject: sig.h.includes("subject") })) {
+        return { ok: false, code: "NUMBER_NOT_FOUND", from };
+      }
+      return { ok: true, from, nameClass, dkimDomain: sig.d, dkimSelector: sig.s, keyRecord: found.record, minimized };
+    }
+    return { ok: false, code: microsoft365 ? "DKIM_MICROSOFT365_TENANT" : "DKIM_UNVERIFIED", from };
+  } catch {
+    return { ok: false, code: "MAIL_UNPARSABLE", from }; // never throw on hostile input
+  }
+}
+
+/** The signature's own header first, then only the headers it covers (in their original order), a blank line and the body. */
+export function minimizeMail(mail: ParsedMail, sig: DkimSignature): Uint8Array {
+  const keep = new Set(signedHeaders(mail, sig));
+  keep.delete(sig.header);
+  const lines = [sig.header, ...mail.headers.filter((h) => keep.has(h))].map((h) => `${h.raw}\r\n`).join("");
+  return Buffer.concat([Buffer.from(`${lines}\r\n`, "latin1"), mail.body]);
+}
+
+export type StoredMailCheck =
+  | { ok: true; nameClass: DkimNameClass }
+  | { ok: false; reason: "UNPARSABLE" | "SIGNATURE_NOT_FOUND" | "DKIM_FAILED" | "FROM_MISMATCH" | "NUMBER_MISMATCH" };
+
+/** For the verifier: re-checks a stored minimized mail with the stored key record. The verifier judges the class. */
+export async function verifyStoredConfirmationMail(
+  minimized: Uint8Array,
+  keyRecord: string,
+  opts: { expectedFrom: string; number: string; dkimDomain: string; dkimSelector: string },
+): Promise<StoredMailCheck> {
+  let mail: ParsedMail;
+  try {
+    mail = parseMail(minimized);
+  } catch {
+    return { ok: false, reason: "UNPARSABLE" };
+  }
+  const d = opts.dkimDomain.toLowerCase();
+  const s = opts.dkimSelector.toLowerCase();
+  const sig = mail.headers
+    .filter((h) => h.lowerName === "dkim-signature")
+    .map((h) => parseDkimSignature(h))
+    .find((x) => x !== null && x.d === d && x.s.toLowerCase() === s && x.l === null);
+  if (!sig) return { ok: false, reason: "SIGNATURE_NOT_FOUND" };
+  const key = parseDkimKeyRecord(keyRecord);
+  if (!key || !(await verifyDkimSignature(mail, sig, key))) return { ok: false, reason: "DKIM_FAILED" };
+  const from = singleFromAddress(mail);
+  if (from === null || from !== opts.expectedFrom) return { ok: false, reason: "FROM_MISMATCH" };
+  if (!containsConfirmationNumber(mail, opts.number, { includeSubject: sig.h.includes("subject") })) {
+    return { ok: false, reason: "NUMBER_MISMATCH" };
+  }
+  return { ok: true, nameClass: classifyDkimDomain(domainOf(from), sig.d) };
+}

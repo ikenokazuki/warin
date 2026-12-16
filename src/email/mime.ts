@@ -72,8 +72,9 @@ export function singleFromAddress(mail: ParsedMail): string | null {
   if (froms.length !== 1) return null;
   // shortcut: comments/quoted strings are blanked, not parsed; a quoted string blanked to "" must not appear in the addr-spec, so quoted local parts give null.
   const v = unfoldedValue(froms[0]!)
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
-    .replace(/\([^)]*\)/g, "");
+    // an unclosed run is consumed and kept as is: restarting at each escaped quote in it was quadratic
+    .replace(/"(?:[^"\\]|\\.)*("?)/g, (m, close: string) => (close ? '""' : m))
+    .replace(/\([^()]*\)/g, ""); // innermost comments only; [^)]* was quadratic on a run of "("
   if (/[,;:]/.test(v)) return null;
   const angles = v.match(/<([^<>]*)>/g) ?? [];
   if (angles.length > 1 || (angles.length === 0 && /[<>]/.test(v))) return null;
@@ -133,7 +134,7 @@ function collectText(headers: RawHeader[], body: Uint8Array, depth: number, out:
   }
   if (type !== "text/plain" && type !== "text/html") return;
   let text = decodeCharset(decodeTransfer(latin1(body), get("content-transfer-encoding")), param(ct, "charset"));
-  if (type === "text/html") text = text.replace(/<[^>]*>/g, "");
+  if (type === "text/html") text = text.replace(/<[^<>]*>/g, ""); // [^>]* was quadratic on a run of "<"
   out.push(text);
 }
 

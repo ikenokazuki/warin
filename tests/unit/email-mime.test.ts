@@ -111,4 +111,13 @@ describe("mail parsing", () => {
   test("skips multipart nested 6 levels deep", () => {
     expect(containsConfirmationNumber(mail(nested(6)), NUM, { includeSubject: false })).toBe(false);
   });
+
+  test("stays fast on unclosed comments, quoted strings and tags", () => {
+    const started = performance.now();
+    expect(singleFromAddress(mail(`From: ${"(".repeat(60_000)} a@example.jp\r\n\r\nx`))).toBeNull();
+    expect(singleFromAddress(mail(`From: ${'"\\'.repeat(30_000)} a@example.jp\r\n\r\nx`))).toBeNull();
+    const html = `From: a@example.jp\r\nContent-Type: text/html\r\n\r\n${"<".repeat(250_000)}${NUM}`;
+    expect(containsConfirmationNumber(mail(html), NUM, { includeSubject: false })).toBe(true);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
 });

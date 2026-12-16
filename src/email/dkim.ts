@@ -118,17 +118,26 @@ export function canonicalizeBody(body: Uint8Array, mode: Canon): Uint8Array {
   return bytesOf(mode === "relaxed" && s === "" ? "" : `${s}\r\n`);
 }
 
-function signedHeaderData(mail: ParsedMail, sig: DkimSignature): Uint8Array {
+/** The headers the signature covers, in h= order. */
+export function signedHeaders(mail: ParsedMail, sig: DkimSignature): RawHeader[] {
   // RFC 6376 5.4.2: each listed name takes the next instance from the bottom; a missing one adds nothing.
+  const byName = new Map<string, RawHeader[]>(); // once, not per h= entry: h= can list thousands
+  for (const x of mail.headers) byName.set(x.lowerName, [...(byName.get(x.lowerName) ?? []), x]);
   const used = new Map<string, number>();
-  let data = "";
+  const picked: RawHeader[] = [];
   for (const name of sig.h) {
-    const all = mail.headers.filter((x) => x.lowerName === name);
+    const all = byName.get(name) ?? [];
     const n = used.get(name) ?? 0;
     used.set(name, n + 1);
-    const picked = all[all.length - 1 - n];
-    if (picked) data += `${canonicalizeHeader(picked.raw, sig.c.header)}\r\n`;
+    const h = all[all.length - 1 - n];
+    if (h) picked.push(h);
   }
+  return picked;
+}
+
+function signedHeaderData(mail: ParsedMail, sig: DkimSignature): Uint8Array {
+  let data = "";
+  for (const h of signedHeaders(mail, sig)) data += `${canonicalizeHeader(h.raw, sig.c.header)}\r\n`;
   // RFC 6376 3.7: the signature's own header goes last, with the b= value and its surrounding whitespace removed.
   const raw = sig.header.raw;
   const colon = raw.indexOf(":") + 1;
