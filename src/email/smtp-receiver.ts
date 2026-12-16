@@ -19,6 +19,7 @@ export interface SmtpReceiver {
 }
 
 const MAX_LINE = 1000;
+const QUEUE_SLACK = 64 * 1024;
 const END_OF_DATA = Buffer.from("\r\n.\r\n");
 const CRLF = Buffer.from("\r\n");
 
@@ -34,6 +35,8 @@ interface Session {
   data: Buffer | null;
   over: boolean;
   chain: Promise<void>;
+  /** Bytes received but not yet processed (waiting behind a pending onMessage). */
+  queued: number;
   timer: ReturnType<typeof setTimeout> | undefined;
   counted: boolean;
   closed: boolean;
@@ -196,7 +199,18 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
       data(sock, chunk) {
         if (sock !== s.sock) return; // ciphertext on the pre-upgrade socket
         arm(s);
-        s.chain = s.chain.then(() => feed(s, chunk)).catch(() => void sock.end());
+        s.queued += chunk.length;
+        if (s.queued > opts.maxMessageBytes + QUEUE_SLACK) {
+          // Skip any reply still owed for the pending message; the connection is going away.
+          reply(s, "421 4.7.0 too much pipelined input, closing");
+          s.closed = true;
+          sock.end();
+          return;
+        }
+        s.chain = s.chain
+          .then(() => feed(s, chunk))
+          .catch(() => void sock.end())
+          .finally(() => (s.queued -= chunk.length));
       },
       close(sock) {
         if (sock !== s.sock && s.tlsUp) return;
@@ -216,7 +230,7 @@ export function startSmtpReceiver(opts: SmtpReceiverOptions): SmtpReceiver {
       open(sock) {
         const s: Session = {
           sock, tlsUp: false, buf: Buffer.alloc(0), discarding: false, from: false, to: [], data: null, over: false,
-          chain: Promise.resolve(), timer: undefined, counted: false, closed: false,
+          chain: Promise.resolve(), queued: 0, timer: undefined, counted: false, closed: false,
         };
         const h = handlers(s);
         // Bun gives each listener one handler set; route this socket's events to its own session.

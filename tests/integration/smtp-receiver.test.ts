@@ -207,6 +207,29 @@ describe("smtp receiver", () => {
     expect(await c.codes(1)).toEqual(["250"]);
   });
 
+  test("bounds input queued while a message is processed", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((res) => (release = res));
+    let calls = 0;
+    const { r } = start({
+      maxMessageBytes: 1024,
+      onMessage: async () => {
+        calls++;
+        await gate;
+      },
+    });
+    const c = client(r.port);
+    c.send(`EHLO x\r\nMAIL FROM:<a@example.com>\r\nRCPT TO:<${LIVE}>\r\nDATA\r\nb\r\n.\r\n`);
+    expect(await c.codes(5)).toEqual(["220", "250", "250", "250", "354"]);
+    const line = "NOOP " + "x".repeat(90) + "\r\n";
+    c.send(line.repeat(1100));
+    expect((await c.reply())[0]).toStartWith("421 4.7.0");
+    await c.closed;
+    release();
+    await Bun.sleep(50);
+    expect(calls).toBe(1);
+  });
+
   test("answers STARTTLS with 502 when TLS is not configured", async () => {
     const { r } = start();
     const c = client(r.port);
