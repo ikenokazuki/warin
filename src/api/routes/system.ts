@@ -410,7 +410,12 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const now = new Date().toISOString();
     let test: Record<string, unknown> = { state: "none" };
     if (t && t.receiveDomain === s.receiveDomain) {
-      const live = { to: `${t.token}@${t.receiveDomain}`, number: t.confirmationNumber, expiresAt: t.expiresAt };
+      const live = {
+        to: `${t.token}@${t.receiveDomain}`,
+        ...buildConfirmationMail({ serviceHost: new URL(services.config.expectedOrigin).host, number: t.confirmationNumber }),
+        number: t.confirmationNumber,
+        expiresAt: t.expiresAt,
+      };
       if (t.status === "confirmed") {
         const r = (t.result ?? {}) as { from?: string; nameClass?: string; dkimDomain?: string };
         test = { state: "passed", from: r.from, nameClass: r.nameClass, dkimDomain: r.dkimDomain };

@@ -378,7 +378,7 @@ export function EmailConfirmStep({
           <button
             type="button"
             onClick={() => dialogRef.current?.showModal()}
-            style={{ alignSelf: "flex-start", padding: 0, border: 0, background: "none", color: "var(--primary)", fontSize: 13, cursor: "pointer" }}
+            style={{ alignSelf: "flex-start", padding: "4px 0", minHeight: 24, border: 0, background: "none", color: "var(--primary)", fontSize: 13, cursor: "pointer" }}
           >
             メールを送れない場合
           </button>

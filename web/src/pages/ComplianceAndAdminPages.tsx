@@ -228,7 +228,10 @@ interface EmailConfirmView {
   testPassedAt: string | null;
   entrances: { smtp: { configured: boolean; port: number | null; starttls: boolean }; https: { configured: boolean; path: string } };
   mxHost: string;
-  test: { state: "none" | "pending" | "passed" | "failed"; to?: string; number?: string; expiresAt?: string; from?: string; nameClass?: string; dkimDomain?: string; errorCode?: string };
+  test: {
+    state: "none" | "pending" | "passed" | "failed";
+    to?: string; subject?: string; body?: string; number?: string; expiresAt?: string; from?: string; nameClass?: string; dkimDomain?: string; errorCode?: string;
+  };
 }
 
 const EMAIL_ERROR_LABELS: Record<string, string> = {
@@ -299,7 +302,8 @@ function EmailConfirmSettingsCard({ initial }: { initial: EmailConfirmView }) {
         : t.state === "pending"
           ? "メールを待っています（3 秒ごとに確かめます）"
           : "";
-  const shown = mail;
+  // After a reload the waiting test's mail comes from the server.
+  const shown = mail ?? (t.to && t.subject && t.body ? { to: t.to, subject: t.subject, body: t.body } : null);
 
   return (
     <div className="card">
@@ -802,6 +806,7 @@ const zipUncheckedText = (report: Record<string, unknown> | null) => {
   const detail = (report?.["checks"] as { packageStructure?: { detail?: string } } | undefined)?.packageStructure?.detail ?? "";
   return ZIP_UNCHECKED_REASONS.find(([code]) => detail.startsWith(code))?.[1] ?? null;
 };
+const verdict = (status: string) => (status === "valid" ? "有効" : status === "invalid" ? "無効" : "判定不能");
 const reasonText = (reasons: Array<[string, string]>, detail: string) =>
   `${reasons.find(([code]) => detail.startsWith(code))?.[1] ?? "検証できませんでした"}（${detail}）`;
 
@@ -816,7 +821,6 @@ function LongTermLines({ report }: { report: Record<string, unknown> | null }) {
   const ers = c?.evidenceRecord;
   const pdf = c?.pdfPrefix;
   const last = ers?.chain[ers.chain.length - 1];
-  const verdict = (status: string) => (status === "invalid" ? "無効" : "判定不能");
   return (
     <>
       {ers && ers.detail !== "not provided" && (
@@ -853,7 +857,11 @@ function EmailConfirmationRows({ report }: { report: Record<string, unknown> | n
         {rows.map((r) => (
           <tr key={r.signerId}>
             <td>#{r.sequence}</td>
-            <td><span className={`badge badge-${r.status}`}>{r.status}</span> {EMAIL_STATE_TEXT[r.state] ?? r.state}</td>
+            <td>
+              <span className={`badge badge-${r.status}`}>{verdict(r.status)}</span>{" "}
+              {/* The verifier says not_applicable until it has read the signed intent, so an invalid one may not be known. */}
+              {r.status === "invalid" && r.state === "not_applicable" ? "—" : (EMAIL_STATE_TEXT[r.state] ?? r.state)}
+            </td>
             <td className="mono">{r.dkimDomain ?? "—"}</td>
             <td>{r.detail}</td>
           </tr>

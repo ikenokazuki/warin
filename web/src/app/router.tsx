@@ -1,7 +1,7 @@
 import React from "react";
 import { createBrowserRouter, redirect } from "react-router";
 import { AppLayout, RouteErrorBoundary } from "../components/Layout.tsx";
-import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
+import { ApiError, apiFetch, refreshAuthCsrf } from "../lib/api.ts";
 import {
   AdminSettingsPage,
   AuditLogPage,
@@ -150,7 +150,7 @@ export const router = createBrowserRouter([
           await requireSessionOrRedirect();
           // Only owner/admin may read this one; the page stays usable for the other roles.
           const emailConfirm = apiFetch("/settings/email-confirmation").catch((e: unknown) => {
-            if (e instanceof Error && e.message.includes("Insufficient role privileges")) return null;
+            if (e instanceof ApiError && e.status === 403) return null;
             throw e;
           });
           const [tsa, bitcoin, email] = await Promise.all([apiFetch("/settings/timestamp"), apiFetch("/settings/bitcoin-anchor"), emailConfirm]);

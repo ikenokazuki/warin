@@ -6,7 +6,10 @@ import { addUser, callApi, createTestEnv, initHttpSession, sessionFor, TEST_ORIG
 
 const SECRET = "s".repeat(40);
 const URL_PATH = "/settings/email-confirmation";
-type View = { enabled: boolean; receiveDomain: string | null; testPassedAt: string | null; mxHost: string; test: { state: string; from?: string; dkimDomain?: string } };
+type View = {
+  enabled: boolean; receiveDomain: string | null; testPassedAt: string | null; mxHost: string;
+  test: { state: string; from?: string; dkimDomain?: string; to?: string; subject?: string; body?: string };
+};
 
 const get = async (env: TestEnv, session: Awaited<ReturnType<typeof initHttpSession>>) =>
   (await (await callApi(env.app, URL_PATH, { session })).json()) as View;
@@ -72,7 +75,8 @@ describe("email confirmation settings", () => {
       expect((await get(env, session)).test.state).toBe("none");
       const t = await startTest(env, session);
       expect(t.to.endsWith("@confirm.example.jp")).toBe(true);
-      expect((await get(env, session)).test.state).toBe("pending");
+      // A reload of the card shows the same mail.
+      expect((await get(env, session)).test).toMatchObject({ state: "pending", to: t.to, subject: t.subject, body: t.body });
 
       const body = t.body;
       expect(body).toBe(buildConfirmationMail({ serviceHost: new URL(TEST_ORIGIN).host, number: t.number }).body);
