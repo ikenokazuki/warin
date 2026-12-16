@@ -117,7 +117,7 @@ podman secret create tsa-basic-auth ./tsa-basic-auth
 - **TSA は無効になります**。v0.5.x で DigiCert を有効にしていた場合も、管理画面の「タイムスタンプ（TSA）」で種類を選び、同意して有効にし直してください。有効にすると、v0.5.x で締結した契約の完成 PDF には文書タイムスタンプを、ZIP には `.ers` を、定期処理が期日を待たずに付けます（1 回の処理で 20 件まで。v0.5.x は ZIP の中の TSA のトークンの証明書の期限を記録していないので、トークンがある ZIP にも付けます）。
 - TSA の手での再試行（`POST /api/v1/timestamps/:id/retry`）は無くなり、自動の取り直しに置き換わりました。
 - `POST /api/v1/verify/package` は `multipart/form-data` だけを受けます（4 章）。v0.5.x の base64 の JSON（`packageZipBase64`・`otsProofBase64`）は 415（`UNSUPPORTED_MEDIA_TYPE`）になります。`GET /api/v1/audit/events` は、全件ではなく新しい順に 1 ページ（既定 200 件、`limit` は最大 1000）ずつ返します。続きは `beforeSequence` に前のページの最後の番号を入れて取り、応答の `hasMore` が続きの有無です。
-- 証拠パッケージの形式が `jp-contract-evidence-v4` になりました（監査記録の伏せ字・文書タイムスタンプの欄）。v0.5.x で封印した証拠パッケージ（`jp-contract-evidence-v3`）は、v0.6.0 の検証プログラムでは `UNSUPPORTED_PROTOCOL_VERSION` になります。v0.5.0 のタグの検証プログラムで確かめてください。
+- 証拠パッケージの形式が `jp-contract-evidence-v4` になりました（監査記録の伏せ字・文書タイムスタンプの欄）。v0.5.x で封印した証拠パッケージ（`jp-contract-evidence-v3`）は、v0.6.1 からの検証プログラムと検証画面では `indeterminate`（`OLDER_EVIDENCE_FORMAT`、確かめていない扱いで `invalid` にはしない）になり、バックアップの復元の確かめでも無効と数えません。v0.5.0 のタグの検証プログラムで確かめてください（v0.6.0 では `invalid`（`UNSUPPORTED_PROTOCOL_VERSION`）になり、復元の確かめも失敗していました）。
 - Basic 認証・クライアント証明書で TSA につなぐときは、3.4 のシークレットを作って起動の設定に足します。
 
 ### 3.6 v0.4.x からの更新

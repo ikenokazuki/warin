@@ -1,6 +1,6 @@
 # Evidence Package Public Format Specification (`jp-contract-evidence-v4`)
 
-Every signature in a v4 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. Packages with any other `protocol_version` are rejected with `UNSUPPORTED_PROTOCOL_VERSION`; verify v2 and v3 packages with the release that sealed them. The audit log in a v4 package discloses only the contract's own records; records of other contracts in the same organization and organization-wide records (settings, logins, TSA consent) are withheld, each run of them collapsed into one range line (sequence numbers and the hashes going in and out), so the package does not grow with the organization's history. When a TSA is enabled, the final PDF also carries a PAdES document timestamp and a DSS (section 4 and 6), and an RFC 4998 evidence record kept beside the ZIP renews the package's time proof without changing the ZIP (section 9).
+Every signature in a v4 package is made by a signer's own device: a passkey (WebAuthn) and an ML-DSA-65 key derived in the signer's browser from the passkey's PRF output. The package carries no operator signature, no operator public key and no certificate. A package in a format an earlier release sealed (`jp-contract-evidence-v1`, `-v2`, `-v3`) is unchecked, not bad: `packageStructure` and the overall status are `indeterminate` (`OLDER_EVIDENCE_FORMAT`, naming the last release whose CLI checks it: v1 v0.1.0, v2 v0.2.1, v3 v0.5.0), and the backup restore check does not count it as invalid. Any other `protocol_version` is `invalid` (`UNSUPPORTED_PROTOCOL_VERSION`). The audit log in a v4 package discloses only the contract's own records; records of other contracts in the same organization and organization-wide records (settings, logins, TSA consent) are withheld, each run of them collapsed into one range line (sequence numbers and the hashes going in and out), so the package does not grow with the organization's history. When a TSA is enabled, the final PDF also carries a PAdES document timestamp and a DSS (section 4 and 6), and an RFC 4998 evidence record kept beside the ZIP renews the package's time proof without changing the ZIP (section 9).
 
 ## 1. Archive Layout (ZIP)
 
@@ -136,6 +136,8 @@ The detail codes below decide whether a package is unchecked, bad, or gets no ve
 | Detail | Check | Status | Overall status |
 | --- | --- | --- | --- |
 | `PACKAGE_MALFORMED` | `packageStructure` | `invalid` | `invalid` |
+| `UNSUPPORTED_PROTOCOL_VERSION` (a format Warin never wrote) | `packageStructure` | `invalid` | `invalid` |
+| `OLDER_EVIDENCE_FORMAT` (v1, v2, v3) | `packageStructure` | `indeterminate` | `indeterminate` |
 | `TSA_META_MALFORMED` | `tsaTimestamp` | `invalid` | `invalid` |
 | `TSA_NOT_OF_THIS_PACKAGE` | `tsaTimestamp` | `invalid` | `invalid` |
 | `TSA_NOT_VERIFIED_AT_SEAL` | `tsaTimestamp` | `indeterminate` | not affected |
