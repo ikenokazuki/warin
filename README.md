@@ -55,7 +55,7 @@ GitHub Container Registry (GHCR) から配布済みイメージを取得でき�
 
 ```bash
 # 配布イメージを取得（バージョン指定推奨）
-podman pull ghcr.io/ikenokazuki/warin:v0.6.0
+podman pull ghcr.io/ikenokazuki/warin:v0.6.1
 # または最新安定版:
 podman pull ghcr.io/ikenokazuki/warin:latest
 
@@ -84,7 +84,7 @@ podman run -d --name warin \
   -v "$HOME/contract-data:/data:Z" \
   -e EXPECTED_ORIGIN=https://contract.example.jp \
   -e RP_ID=contract.example.jp \
-  ghcr.io/ikenokazuki/warin:v0.6.0
+  ghcr.io/ikenokazuki/warin:v0.6.1
 ```
 
 > **補足**: コンテナは UID/GID 10001 の 1 プロセスで動き、capability を持ちません。データディレクトリは `scripts/podman-init-data.sh` が UID 10001 の持ち物にします。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
@@ -111,7 +111,7 @@ podman secret create tsa-basic-auth ./tsa-basic-auth
 
 ### 3.5 v0.5.x からの更新
 
-イメージを新しい版に入れ替えて起動し直します。起動時に DB へ署名者のセッション・TSA の設定・独自の TSA で登録した証明書・文書タイムスタンプ・取り直しの表が足されます。
+イメージを新しい版に入れ替えて起動し直します。起動時に DB へ署名者のセッション・TSA の設定・独自の TSA で登録した証明書・文書タイムスタンプ・取り直しの表が足されます（v0.6.0 から v0.6.1 へは、イメージを入れ替えるだけで DB の変更はありません）。
 
 - **コンテナのメモリを 1 GiB にしてください**（3.3 の `--memory=1g`、Quadlet なら `Memory=1g`）。検証画面に送られた ZIP を要求ごとに子プロセスで確かめるようになり、子は 640 MiB まで使います。Quadlet では `[Service]` に `OOMPolicy=continue` も足してください（[deploy/japanese-contract.container](deploy/japanese-contract.container) のとおり）。足さないと、カーネルの OOM killer が子を止めたときに、systemd がコンテナごと止めることがあります。
 - **TSA は無効になります**。v0.5.x で DigiCert を有効にしていた場合も、管理画面の「タイムスタンプ（TSA）」で種類を選び、同意して有効にし直してください。有効にすると、v0.5.x で締結した契約の完成 PDF には文書タイムスタンプを、ZIP には `.ers` を、定期処理が期日を待たずに付けます（1 回の処理で 20 件まで。v0.5.x は ZIP の中の TSA のトークンの証明書の期限を記録していないので、トークンがある ZIP にも付けます）。
