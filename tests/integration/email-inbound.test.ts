@@ -4,10 +4,10 @@ import { Resolver } from "node:dns/promises";
 import { auditRowsOf } from "../../src/evidence/audit-chain.ts";
 import { buildConfirmationMail, CONFIRMATION_SUBJECT } from "../../src/email/confirmation-mail.ts";
 import { createSystemDkimResolver, createSystemMxResolver } from "../../src/email/dns.ts";
-import { receiveInboundMail } from "../../src/email/inbound.ts";
+import { isLiveConfirmationAddress, receiveInboundMail } from "../../src/email/inbound.ts";
 import {
   createAdminTestRequest, createSignerConfirmRequest, findConfirmation, getEmailConfirmSettings, latestAdminTestRequest,
-  latestRequestFor, setReceiveDomain,
+  latestRequestFor, recordAdminTestResult, setEmailConfirmEnabled, setReceiveDomain,
 } from "../../src/email/store.ts";
 import { dkimTxtForTest, signMailForTest } from "../helpers/dkim-sign.ts";
 import { createFrozenContract, createTestEnv, type TestEnv } from "../helpers/app-fixture.ts";
@@ -22,6 +22,7 @@ describe("inbound mail", () => {
   let env: TestEnv;
   let contractSignerId: string;
   let tenantId: string;
+  const resolverCalls: string[] = [];
 
   beforeAll(async () => {
     key = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
@@ -29,6 +30,7 @@ describe("inbound mail", () => {
     env = await createTestEnv("inbound", {
       mail: {
         resolveTxt: async (name) => {
+          resolverCalls.push(name);
           if (name !== "sel._domainkey.example.jp") throw new Error("ENOTFOUND");
           return [txt];
         },
@@ -40,7 +42,14 @@ describe("inbound mail", () => {
     tenantId = fc.tenantId;
     contractSignerId = fc.signers[0]!.contractSignerId;
     setReceiveDomain(env.db, "confirm.example.jp", new Date());
+    enableFeature();
   });
+  /** The admin flow: the test mail passes, then the feature is turned on. */
+  function enableFeature(): void {
+    const t = createAdminTestRequest(env.db, { tenantId, now: new Date() });
+    recordAdminTestResult(env.db, t.id, { from: "x@example.jp", nameClass: "domain", dkimDomain: "example.jp", entrance: "https", receivedAt: new Date().toISOString() }, new Date());
+    setEmailConfirmEnabled(env.db, true, new Date());
+  }
   afterAll(() => env.close());
 
   const deps = () => ({ db: env.db, blobStore: env.deps.blobStore, resolveTxt: async (n: string) => {
@@ -59,8 +68,8 @@ describe("inbound mail", () => {
   const address = (r: { token: string; receiveDomain: string }) => `${r.token}@${r.receiveDomain}`;
   const signerReq = (fp: string) =>
     createSignerConfirmRequest(env.db, { tenantId, contractSignerId, emailNormalized: "a@example.jp", signerKeyFingerprint: fp, now: new Date() });
-  const post = (headers: Record<string, string>, body: Uint8Array | string = "x") =>
-    env.app.fetch(new Request("http://127.0.0.1/inbound/mail", { method: "POST", headers, body: body as BodyInit }), { peerIp: "127.0.0.1" });
+  const post = (headers: Record<string, string>, body: Uint8Array | string = "x", peerIp = "127.0.0.1", app = env.app) =>
+    app.fetch(new Request("http://127.0.0.1/inbound/mail", { method: "POST", headers, body: body as BodyInit }), { peerIp });
 
   test("confirms a signer and stores the raw and minimized mail", async () => {
     const fp = "01".repeat(32);
@@ -109,6 +118,36 @@ describe("inbound mail", () => {
     expect(latestRequestFor(env.db, contractSignerId, "03".repeat(32))!.status).toBe("pending");
   });
 
+  test("ignores signer mail while the feature is disabled", async () => {
+    const fp = "05".repeat(32);
+    const req = signerReq(fp);
+    const raw = await mailFrom("a@example.jp", req.confirmationNumber, address(req));
+    setEmailConfirmEnabled(env.db, false, new Date());
+    try {
+      resolverCalls.length = 0;
+      expect(isLiveConfirmationAddress(env.db, address(req), new Date())).toBe(false);
+      expect(await receiveInboundMail(deps(), { envelopeTo: address(req), raw, entrance: "https" })).toEqual({ kind: "unknown_recipient" });
+      expect(resolverCalls).toEqual([]);
+      expect(findConfirmation(env.db, tenantId, "a@example.jp", fp)).toBeNull();
+      expect(latestRequestFor(env.db, contractSignerId, fp)!.status).toBe("pending");
+      expect(latestRequestFor(env.db, contractSignerId, fp)!.lastErrorCode).toBeNull();
+    } finally {
+      setEmailConfirmEnabled(env.db, true, new Date());
+    }
+  });
+
+  test("accepts the admin test while disabled", async () => {
+    setEmailConfirmEnabled(env.db, false, new Date());
+    try {
+      const req = createAdminTestRequest(env.db, { tenantId, now: new Date() });
+      const raw = await mailFrom("anyone@example.jp", req.confirmationNumber, address(req));
+      expect(isLiveConfirmationAddress(env.db, address(req), new Date())).toBe(true);
+      expect(await receiveInboundMail(deps(), { envelopeTo: address(req), raw, entrance: "https" })).toEqual({ kind: "processed", requestId: req.id, result: "test_passed" });
+    } finally {
+      setEmailConfirmEnabled(env.db, true, new Date());
+    }
+  });
+
   test("passes the admin test from any sender", async () => {
     const req = createAdminTestRequest(env.db, { tenantId, now: new Date() });
     const raw = await mailFrom("anyone@example.jp", req.confirmationNumber, address(req));
@@ -127,11 +166,28 @@ describe("inbound mail", () => {
     test("returns 404 when the secret file is absent", async () => {
       const bare = await createTestEnv("inbound-bare");
       try {
-        const res = await bare.app.fetch(new Request("http://127.0.0.1/inbound/mail", { method: "POST", headers: auth, body: "x" }), { peerIp: "127.0.0.1" });
-        expect(res.status).toBe(404);
+        expect((await post(auth, "x", "127.0.0.1", bare.app)).status).toBe(404);
+        // nothing runs before the 404: not the size limit, not the rate limit
+        const big = { ...auth, "content-length": String(256 * 1024 + 1) };
+        expect((await post(big, "x", "198.51.100.9", bare.app)).status).toBe(404);
+        for (let i = 0; i < 61; i++) await post(auth, "x", "198.51.100.9", bare.app);
+        expect((await post(auth, "x", "198.51.100.9", bare.app)).status).toBe(404);
       } finally {
         bare.close();
       }
+    });
+    test("answers 401 before it reads or limits the body of a request with a wrong secret", async () => {
+      const res = await post({ ...auth, authorization: "Bearer wrong" }, new Uint8Array(256 * 1024 + 1), "198.51.100.20");
+      expect(res.status).toBe(401);
+    });
+    test("requires X-Envelope-To", async () => {
+      expect((await post({ authorization: `Bearer ${SECRET}` }, "x", "198.51.100.21")).status).toBe(400);
+    });
+    test("rate limits per client IP, not for everyone", async () => {
+      const bad = { ...auth, authorization: "Bearer wrong" };
+      for (let i = 0; i < 60; i++) expect((await post(bad, "x", "203.0.113.1")).status).toBe(401);
+      expect((await post(bad, "x", "203.0.113.1")).status).toBe(429);
+      expect((await post(bad, "x", "198.51.100.7")).status).toBe(401);
     });
     test("refuses a body over 256 KiB", async () => {
       expect((await post(auth, new Uint8Array(256 * 1024 + 1))).status).toBe(413);

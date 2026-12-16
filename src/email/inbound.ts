@@ -5,6 +5,7 @@ import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import { checkConfirmationMail, type ConfirmationErrorCode, type DkimKeyResolver } from "./confirmation-mail.ts";
 import {
   findLiveRequestByAddress,
+  getEmailConfirmSettings,
   recordAdminTestResult,
   recordAttemptError,
   recordConfirmation,
@@ -21,8 +22,14 @@ export type InboundOutcome =
   | { kind: "unknown_recipient" }
   | { kind: "processed"; requestId: string; result: "confirmed" | "test_passed" | ConfirmationErrorCode };
 
+/** A signer's request counts only while the feature is on; the admin test must work before it is turned on. */
+function liveRequest(db: Database, address: string, now: Date) {
+  const req = findLiveRequestByAddress(db, address, now);
+  return req && (req.purpose === "admin_test" || getEmailConfirmSettings(db).enabled) ? req : null;
+}
+
 export function isLiveConfirmationAddress(db: Database, address: string, now: Date): boolean {
-  return findLiveRequestByAddress(db, address, now) !== null;
+  return liveRequest(db, address, now) !== null;
 }
 
 /** The one place every received confirmation mail goes through, whichever entrance it came in by. */
@@ -32,7 +39,7 @@ export async function receiveInboundMail(
 ): Promise<InboundOutcome> {
   const now = (deps.now ?? (() => new Date()))();
   const { db } = deps;
-  const req = findLiveRequestByAddress(db, input.envelopeTo, now);
+  const req = liveRequest(db, input.envelopeTo, now);
   if (!req) return { kind: "unknown_recipient" };
 
   const res = await checkConfirmationMail(input.raw, {
