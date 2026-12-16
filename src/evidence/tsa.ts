@@ -154,6 +154,20 @@ export function buildRfc3161TimeStampReq(messageImprint: Uint8Array): {
   };
 }
 
+/**
+ * Whether issuer names lead from the signer, through the token's other certificates, to a given root's subject.
+ * Names only, no signatures: a path that exists by name but fails on a certificate counts as reaching the root.
+ */
+function reachesRootByName(signer: pkijs.Certificate, others: pkijs.Certificate[], roots: pkijs.Certificate[]): boolean {
+  const seen = new Set<pkijs.Certificate>();
+  for (let frontier = [signer]; frontier.length > 0; ) {
+    if (frontier.some((c) => roots.some((r) => c.issuer.isEqual(r.subject)))) return true;
+    frontier = others.filter((o) => !seen.has(o) && frontier.some((c) => c.issuer.isEqual(o.subject)));
+    for (const o of frontier) seen.add(o);
+  }
+  return false;
+}
+
 export interface TimestampTokenVerifyResult {
   status: "valid" | "invalid" | "indeterminate";
   reason: string;
@@ -164,6 +178,8 @@ export interface TimestampTokenVerifyResult {
   signerCertificateDer?: Uint8Array;
   signerNotAfterIso?: string;
   chainDer?: Uint8Array[];
+  /** Set on TSA_CHAIN_INVALID when no name in the token's chain leads to a given root: unchecked, not shown bad. */
+  noPathToTrustedRoot?: true;
 }
 
 const TST_INFO_OID = "1.2.840.113549.1.9.16.1.4";
@@ -343,7 +359,11 @@ export async function verifyTimeStampToken(opts: {
     const chainResult = await chainEngine.verify();
     const leaf = chainResult.certificatePath?.[0];
     if (!chainResult.result || !leaf || !isSigner(leaf)) {
-      return { status: "invalid", reason: `TSA_CHAIN_INVALID: ${chainResult.resultMessage}` };
+      return {
+        status: "invalid",
+        reason: `TSA_CHAIN_INVALID: ${chainResult.resultMessage}`,
+        ...(reachesRootByName(signerCert, others, rootCerts) ? {} : { noPathToTrustedRoot: true as const }),
+      };
     }
 
     // The validated path only: signer first, trusted root last (revocation checks need each certificate's issuer).

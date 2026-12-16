@@ -481,6 +481,13 @@ export async function verifyEvidencePackageOffline(
       // Only the token's own check is softened: another contract's files and times other than the token's stay invalid.
       tsaTimestamp = { status: "indeterminate", detail: `TSA_NOT_VERIFIED_AT_SEAL: the token could not be verified at sealing either (${tsaVerify.reason})` };
       unverifiedItems.push("第三者RFC 3161タイムスタンプ未検証（封印時にも検証できなかったトークン）");
+    } else if (tsaVerify.noPathToTrustedRoot && manifest.tsa.kind === "custom") {
+      // The operator's own TSA, whose certificate the person did not pass: unchecked, not bad. Everything before the chain passed.
+      tsaTimestamp = {
+        status: "indeterminate",
+        detail: `TSA_CUSTOM_ROOT_NOT_GIVEN: the token is from the operator's own TSA and reaches none of the given roots; pass the operator's certificate in --trust-bundle (trustedTsaRootPem or trustedTsaRootPems) to check it (${tsaVerify.reason})`,
+      };
+      unverifiedItems.push("第三者RFC 3161タイムスタンプ未検証（独自の TSA の証明書が渡されていない）");
     } else if (tsaVerify.status !== "valid") {
       // An unverified token never carries an accreditation claim.
       tsaTimestamp = { status: tsaVerify.status, detail: tsaVerify.reason };

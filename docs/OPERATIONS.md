@@ -195,8 +195,8 @@ Warin の検証（pkijs）は、自己署名でない起点をそのまま受け
      `DB_PATH` を変えているときは、`/data/db/app.sqlite` をそのパスにする。
   5. アプリを起動する（例: `podman start warin`）。
 
-  外したあと、その証明書の下で付けたタイムスタンプは、アプリの中の検証（画面の検証・`POST /api/v1/verify/package`・受領記録の再検証）で `TSA_CHAIN_INVALID` になり、その証拠パッケージは全体が `invalid` になる。バックアップの復元の確認も、そうした証拠パッケージを `EVIDENCE_PACKAGE_INVALID` として通さなくなる。外す前に取ったバックアップを復元すると、証明書は戻る。この操作は監査記録に残らないので、外した日・証明書の指紋・理由を運営の記録に残す。検証プログラム（CLI）は `--trust-bundle` で渡されたものだけを信頼するので、この操作の影響を受けない。
-- 検証プログラム（CLI）が信頼するのは、同梱の起点と `--trust-bundle` で渡されたものだけ（`trustedTsaRootPem` に 1 つ、`trustedTsaRootPems` に配列で複数。証明書を入れ替えたあとは、前のものと今のものを両方渡す）。登録した証明書を検証する人に渡し、次の形で渡してもらう（README の 4 章）。渡さないと、ZIP の中の TSA のトークンが `TSA_CHAIN_INVALID` になって証拠パッケージは全体が `invalid`、`.ers` は `TOKEN_INVALID at <i>` になる。
+  外したあと、その証明書の下で付けたタイムスタンプは、画面の検証と `POST /api/v1/verify/package` で、ZIP の中のトークンが `TSA_CUSTOM_ROOT_NOT_GIVEN`、`.ers` が `TSA_CUSTOM_ROOT_NOT_GIVEN at <i>` の `indeterminate`（確かめていない）になり、受領記録の再検証では `TSA_CHAIN_INVALID` になる。TSA の判定不能は全体の判定に入らないので、証拠パッケージの全体の判定と、バックアップの復元の確認は、ほかの検証の結果のまま変わらない。ただし、同じ名前の証明書（同じ名前で鍵を作り直した CA など）がほかに登録されていると、トークンの鎖がその名前につながるので、これまでどおり `TSA_CHAIN_INVALID` で全体が `invalid` になり、バックアップの復元の確認も `EVIDENCE_PACKAGE_INVALID` として通さない。外す前に取ったバックアップを復元すると、証明書は戻る。この操作は監査記録に残らないので、外した日・証明書の指紋・理由を運営の記録に残す。検証プログラム（CLI）は `--trust-bundle` で渡されたものだけを信頼するので、この操作の影響を受けない。
+- 検証プログラム（CLI）が信頼するのは、同梱の起点と `--trust-bundle` で渡されたものだけ（`trustedTsaRootPem` に 1 つ、`trustedTsaRootPems` に配列で複数。証明書を入れ替えたあとは、前のものと今のものを両方渡す）。登録した証明書を検証する人に渡し、次の形で渡してもらう（README の 4 章）。渡さないと、ZIP の中の TSA のトークンは `TSA_CUSTOM_ROOT_NOT_GIVEN`、`.ers` は `TSA_CUSTOM_ROOT_NOT_GIVEN at <i>` の `indeterminate` になり、タイムスタンプは確かめられない（全体の判定には影響しない）。
 
   ```sh
   # trust.json: {"trustedTsaRootPem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n"}
