@@ -159,6 +159,7 @@ The detail codes below decide whether a package is unchecked, bad, or gets no ve
 | `ARCHIVE_TOO_LARGE` (server only: an evidence record over 512 KiB) | `evidenceRecord` | `indeterminate` | not affected |
 | `VERIFY_RESOURCE_LIMIT` (server only) | `packageStructure` | `indeterminate` | `indeterminate` |
 | `TRUSTED_TSA_ROOT_UNREADABLE` | none | no verdict | the CLI exits with status 2; the API answers 500 |
+| `EMAIL_CONFIRMATION_*` | `emailConfirmations` | see 10.5 | `invalid` only when the item is `invalid` (10.5) |
 
 When `packageStructure` is `indeterminate` or `invalid` this way, the other checks are skipped (`indeterminate`) and the overall status is that of `packageStructure`, whatever anchor was given.
 
