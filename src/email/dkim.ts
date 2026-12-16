@@ -26,15 +26,30 @@ export interface DkimKey {
 const bytesOf = (s: string): Uint8Array => Buffer.from(s, "latin1");
 const unfold = (s: string): string => s.replace(/\r\n(?=[ \t])/g, "");
 
+// A loop, not a regex: /[ \t]+$/ is quadratic on a long WSP run that is not at the end (attacker text).
+function trimWsp(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && (s[a] === " " || s[a] === "\t")) a++;
+  while (b > a && (s[b - 1] === " " || s[b - 1] === "\t")) b--;
+  return s.slice(a, b);
+}
+
+// Character classes do not overlap, so these stay linear.
+const TAG_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+const TAG_VALUE = /^[\x21-\x3a\x3c-\x7e]+(?:[ \t]+[\x21-\x3a\x3c-\x7e]+)*$/;
+
 /** RFC 6376 3.2 tag-list. null on bad syntax or a duplicate tag. */
 function parseTags(list: string): Map<string, string> | null {
   const tags = new Map<string, string>();
   const parts = unfold(list).split(";");
   for (const [i, part] of parts.entries()) {
-    if (/^[ \t]*$/.test(part) && i === parts.length - 1) break; // trailing ";"
-    const m = /^[ \t]*([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*([\x21-\x3a\x3c-\x7e]*(?:[ \t]+[\x21-\x3a\x3c-\x7e]+)*)[ \t]*$/.exec(part);
-    if (!m || tags.has(m[1]!)) return null;
-    tags.set(m[1]!, m[2]!);
+    const eq = part.indexOf("=");
+    if (eq < 0 && i === parts.length - 1 && trimWsp(part) === "") break; // trailing ";"
+    const name = trimWsp(part.slice(0, eq));
+    const value = trimWsp(part.slice(eq + 1));
+    if (eq < 0 || !TAG_NAME.test(name) || (value !== "" && !TAG_VALUE.test(value)) || tags.has(name)) return null;
+    tags.set(name, value);
   }
   return tags;
 }
@@ -48,7 +63,7 @@ function base64(v: string | undefined): Uint8Array | null {
 const decimal = (v: string | undefined): number | null | undefined =>
   v === undefined ? null : /^\d{1,76}$/.test(v) ? Number(v) : undefined;
 
-const list = (v: string): string[] => v.split(":").map((x) => x.replace(/^[ \t]+|[ \t]+$/g, ""));
+const list = (v: string): string[] => v.split(":").map(trimWsp);
 
 export function parseDkimSignature(h: RawHeader): DkimSignature | null {
   const tags = parseTags(h.raw.slice(h.raw.indexOf(":") + 1));
@@ -79,6 +94,7 @@ export function parseDkimKeyRecord(txt: string): DkimKey | null {
   if (k !== "rsa" && k !== "ed25519") return null;
   if (tags.has("h") && !list(tags.get("h")!).includes("sha256")) return null;
   if (tags.has("s") && !list(tags.get("s")!).some((x) => x === "*" || x === "email")) return null;
+  if (tags.has("t") && list(tags.get("t")!).includes("y")) return null; // RFC 6376 3.6.1: testing mode counts as unsigned
   const publicKey = base64(tags.get("p")); // empty p= means revoked
   return publicKey ? { k, publicKey } : null;
 }
@@ -87,7 +103,7 @@ export function parseDkimKeyRecord(txt: string): DkimKey | null {
 export function canonicalizeHeader(raw: string, mode: Canon): string {
   if (mode === "simple") return raw;
   const colon = raw.indexOf(":");
-  const name = raw.slice(0, colon).replace(/[ \t]+$/, "").toLowerCase();
+  const name = trimWsp(raw.slice(0, colon)).toLowerCase();
   const value = unfold(raw.slice(colon + 1)).replace(/[ \t]+/g, " ").replace(/^ | $/g, "");
   return `${name}:${value}`;
 }

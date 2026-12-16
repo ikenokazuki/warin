@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseDkimKeyRecord, parseDkimSignature, verifyDkimSignature } from "../../src/email/dkim.ts";
+import { canonicalizeHeader, parseDkimKeyRecord, parseDkimSignature, verifyDkimSignature } from "../../src/email/dkim.ts";
 import { parseMail } from "../../src/email/mime.ts";
 import { dkimTxtForTest, signMailForTest } from "../helpers/dkim-sign.ts";
 
@@ -87,5 +87,32 @@ describe("dkim", () => {
 
   test("returns null for a revoked key", () => {
     expect(parseDkimKeyRecord("v=DKIM1; k=rsa; p=")).toBeNull();
+  });
+
+  test("returns null for a key in testing mode", () => {
+    const p = RFC_KEYS["test._domainkey.football.example.com"]!.split("p=")[1]!;
+    expect(parseDkimKeyRecord(`v=DKIM1; k=rsa; t=y; p=${p}`)).toBeNull();
+    expect(parseDkimKeyRecord(`v=DKIM1; k=rsa; t=y:s; p=${p}`)).toBeNull();
+    expect(parseDkimKeyRecord(`v=DKIM1; k=rsa; t=s; p=${p}`)).not.toBeNull();
+  });
+
+  test("parses long whitespace runs in linear time", () => {
+    const sig = (value: string) => ({ name: "DKIM-Signature", lowerName: "dkim-signature", raw: `DKIM-Signature: ${value}` });
+    const ws = " ".repeat(30_000);
+    const cases: Record<string, () => unknown> = {
+      // 600 folded lines of 98 spaces: each line is short, unfolding joins them into one run
+      foldedSignature: () => parseDkimSignature(sig(`v=1; d=${"\r\n".concat(" ".repeat(98)).repeat(600)}\x80`)),
+      signatureHList: () => parseDkimSignature(sig(`v=1; a=rsa-sha256; b=AA==; bh=AA==; d=x; s=y; h=from:a${ws}b`)),
+      keyRecord: () => parseDkimKeyRecord(`v=DKIM1; p=${" ".repeat(60_000)}\x80`),
+      keyServiceList: () => parseDkimKeyRecord(`v=DKIM1; s=a${ws}b; p=AA==`),
+      headerName: () => canonicalizeHeader(`a${ws}b: x`, "relaxed"),
+    };
+    const slow: string[] = [];
+    for (const [name, run] of Object.entries(cases)) {
+      const t0 = performance.now();
+      run();
+      if (performance.now() - t0 > 200) slow.push(name);
+    }
+    expect(slow).toEqual([]);
   });
 });
