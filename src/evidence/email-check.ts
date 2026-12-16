@@ -20,7 +20,7 @@ export interface EmailConfirmationCheck {
   keyLookup?: { name: string; storedPublicKey: string };
 }
 
-export type DkimKeyAnswer = { name: string; records: string[] } | { name: string; error: string };
+export type DkimKeyAnswer = { name: string; records: string[] } | { name: string; error: string; code?: string };
 
 const STORED_KEY = "鍵は保存されたものです。第三者の鍵の記録や、同じ鍵で署名された別のメールで確かめられます。";
 const UNKNOWN_PAIR = "この版の検証器が知らない、署名の名義とアドレスの組です。";
@@ -28,6 +28,9 @@ const SKIPPED = "メールの確認なし（相手方が送れないを選択）
 const NOT_APPLICABLE = "対象外（メールの確認は使われていません）";
 const DNS_MATCH = "今の DNS の鍵と一致しました。";
 const DNS_NO_MATCH = "今の DNS に同じ鍵がありません。";
+const dnsFailed = (code: string | undefined) => `DNS を引けませんでした（${code ?? "エラー"}）。`;
+// The name has no TXT record (NXDOMAIN or no data); any other error (timeout, SERVFAIL, no network) says nothing about the key.
+const NOT_FOUND_CODES = new Set(["ENOTFOUND", "ENODATA"]);
 const MAX_DKIM_KEY_LOOKUPS = 16;
 
 /** The key of a TXT record as base64: its p= without whitespace, for any record a DKIM check could use; else null. */
@@ -133,12 +136,16 @@ export function dkimKeyLookupsOf(report: EvidenceVerificationReport): string[] {
   return [...new Set(report.checks.emailConfirmations.flatMap((c) => (c.keyLookup ? [c.keyLookup.name] : [])))].slice(0, MAX_DKIM_KEY_LOOKUPS);
 }
 
-/** A key found in DNS now makes its check valid; any other answer leaves it indeterminate. A name not looked up stays as it is. */
+/**
+ * A key found in DNS now makes its check valid; any other answer leaves it indeterminate, saying whether DNS answered
+ * without the key or could not be looked up. A name not looked up stays as it is.
+ */
 export function applyDkimKeyAnswers(report: EvidenceVerificationReport, answers: DkimKeyAnswer[]): EvidenceVerificationReport {
   return withEmailConfirmations(report, (c) => {
     const answer = c.keyLookup && answers.find((a) => a.name === c.keyLookup!.name);
     if (!answer) return c;
-    const matched = "records" in answer && answer.records.some((r) => publicKeyOf(r) === c.keyLookup!.storedPublicKey);
+    if ("error" in answer) return { ...c, detail: c.detail + (NOT_FOUND_CODES.has(answer.code ?? "") ? DNS_NO_MATCH : dnsFailed(answer.code)) };
+    const matched = answer.records.some((r) => publicKeyOf(r) === c.keyLookup!.storedPublicKey);
     return matched ? { ...c, status: "valid", detail: DNS_MATCH } : { ...c, detail: c.detail + DNS_NO_MATCH };
   });
 }
@@ -154,7 +161,8 @@ export async function matchDkimKeysWithDns(report: EvidenceVerificationReport, r
       try {
         return { name, records: await resolveTxt(name) };
       } catch (err) {
-        return { name, error: err instanceof Error ? err.message : String(err) };
+        const code = (err as { code?: unknown } | null)?.code;
+        return { name, error: err instanceof Error ? err.message : String(err), ...(typeof code === "string" ? { code } : {}) };
       }
     })
   );

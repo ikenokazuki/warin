@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { applyDkimKeyAnswers, dkimKeyLookupsOf, markDkimKeysNotChecked, type EmailConfirmationCheck } from "../../src/evidence/email-check.ts";
+import {
+  applyDkimKeyAnswers,
+  dkimKeyLookupsOf,
+  markDkimKeysNotChecked,
+  matchDkimKeysWithDns,
+  type EmailConfirmationCheck,
+} from "../../src/evidence/email-check.ts";
 import { buildFatalReport, type EvidenceVerificationReport } from "../../src/evidence/verifier.ts";
 
 // RFC 8463's example key, and another 32-byte key.
@@ -38,9 +44,25 @@ describe("dkim key answers", () => {
     expect(out.checks.emailConfirmations[0]).toMatchObject({ status: "indeterminate", detail: `${STORED}今の DNS に同じ鍵がありません。` });
   });
 
-  test("stays indeterminate on a lookup error", () => {
-    const out = applyDkimKeyAnswers(reportOf([check(1, NAME)]), [{ name: NAME, error: "queryTxt ENOTFOUND" }]);
-    expect(out.checks.emailConfirmations[0]).toMatchObject({ status: "indeterminate", detail: `${STORED}今の DNS に同じ鍵がありません。` });
+  test("says the key is not in DNS on a not-found answer", () => {
+    for (const code of ["ENOTFOUND", "ENODATA"]) {
+      const out = applyDkimKeyAnswers(reportOf([check(1, NAME)]), [{ name: NAME, error: `queryTxt ${code}`, code }]);
+      expect(out.checks.emailConfirmations[0]).toMatchObject({ status: "indeterminate", detail: `${STORED}今の DNS に同じ鍵がありません。` });
+    }
+  });
+
+  test("says DNS could not be looked up on any other error", async () => {
+    const dnsError = (code?: string) => async (): Promise<string[]> => {
+      throw Object.assign(new Error(`queryTxt ${code ?? "failed"} ${NAME}.`), code ? { code } : {});
+    };
+    const timeout = await matchDkimKeysWithDns(reportOf([check(1, NAME)]), dnsError("ETIMEOUT"));
+    expect(timeout.checks.emailConfirmations[0]).toMatchObject({ status: "indeterminate", detail: `${STORED}DNS を引けませんでした（ETIMEOUT）。` });
+    const noCode = await matchDkimKeysWithDns(reportOf([check(1, NAME)]), dnsError());
+    expect(noCode.checks.emailConfirmations[0]).toMatchObject({ status: "indeterminate", detail: `${STORED}DNS を引けませんでした（エラー）。` });
+    const notFound = await matchDkimKeysWithDns(reportOf([check(1, NAME)]), dnsError("ENOTFOUND"));
+    expect(notFound.checks.emailConfirmations[0]!.detail).toBe(`${STORED}今の DNS に同じ鍵がありません。`);
+    const same = await matchDkimKeysWithDns(reportOf([check(1, NAME)]), async () => [`v=DKIM1; k=ed25519; p=${KEY}`]);
+    expect(same.checks.emailConfirmations[0]).toMatchObject({ status: "valid", detail: "今の DNS の鍵と一致しました。" });
   });
 
   test("caps lookups at 16 names", () => {
