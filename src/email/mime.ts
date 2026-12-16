@@ -75,7 +75,8 @@ export function singleFromAddress(mail: ParsedMail): string | null {
     // an unclosed run is consumed and kept as is: restarting at each escaped quote in it was quadratic
     .replace(/"(?:[^"\\]|\\.)*("?)/g, (m, close: string) => (close ? '""' : m))
     .replace(/\([^()]*\)/g, ""); // innermost comments only; [^)]* was quadratic on a run of "("
-  if (/[,;:]/.test(v)) return null;
+  // a paren or backslash left over means a nested comment or a quoted pair, which the blanking above misreads
+  if (/[()\\,;:]/.test(v)) return null;
   const angles = v.match(/<([^<>]*)>/g) ?? [];
   if (angles.length > 1 || (angles.length === 0 && /[<>]/.test(v))) return null;
   const addr = (angles.length === 1 ? angles[0]!.slice(1, -1) : v).trim();

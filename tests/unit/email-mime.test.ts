@@ -112,6 +112,14 @@ describe("mail parsing", () => {
     expect(containsConfirmationNumber(mail(nested(6)), NUM, { includeSubject: false })).toBe(false);
   });
 
+  test("refuses nested comments and quoted pairs around the address", () => {
+    // under RFC 5322 the address in each is attacker@example.jp
+    expect(singleFromAddress(mail("From: (a <victim@example.jp> (b) c) attacker@example.jp\r\n\r\nx"))).toBeNull();
+    expect(singleFromAddress(mail("From: (a (b) <victim@example.jp>) attacker@example.jp\r\n\r\nx"))).toBeNull();
+    expect(singleFromAddress(mail("From: (a \\) <victim@example.jp>) attacker@example.jp\r\n\r\nx"))).toBeNull();
+    expect(singleFromAddress(mail("From: x@example.jp (comment)\r\n\r\nx"))).toBe("x@example.jp");
+  });
+
   test("stays fast on unclosed comments, quoted strings and tags", () => {
     const started = performance.now();
     expect(singleFromAddress(mail(`From: ${"(".repeat(60_000)} a@example.jp\r\n\r\nx`))).toBeNull();

@@ -4,9 +4,12 @@ import {
   checkConfirmationMail,
   type DkimKeyResolver,
   type MailCheckResult,
+  minimizeMail,
   verifyStoredConfirmationMail,
 } from "../../src/email/confirmation-mail.ts";
 import { confirmationNumberOf } from "../../src/email/confirmation-number.ts";
+import { parseDkimSignature } from "../../src/email/dkim.ts";
+import { parseMail } from "../../src/email/mime.ts";
 import { classifyDkimDomain } from "../../src/email/name-class.ts";
 import { dkimTxtForTest, signMailForTest } from "../helpers/dkim-sign.ts";
 
@@ -43,7 +46,7 @@ describe("confirmation mail", () => {
     key = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
     txt = await dkimTxtForTest(key.publicKey, "ed25519-sha256");
   });
-  const sign = (raw: string, d: string, extra: { l?: number } = {}) =>
+  const sign = (raw: string, d: string, extra: { l?: number; h?: string[] } = {}) =>
     signMailForTest(raw, { d, s: "sel", key: key.privateKey, alg: "ed25519-sha256", ...extra });
   const check = (raw: string, expectedFrom: string | null, resolve: DkimKeyResolver) =>
     checkConfirmationMail(bytes(raw), { expectedFrom, number: NUMBER, resolveKey: resolve, now: NOW });
@@ -142,6 +145,66 @@ describe("confirmation mail", () => {
     expect(await verifyStoredConfirmationMail(bodyAltered, r.keyRecord, opts)).toEqual({ ok: false, reason: "DKIM_FAILED" });
     const fromAltered = await verifyStoredConfirmationMail(bytes(text.replace("From: taro@", "From: hanako@")), r.keyRecord, opts);
     expect(fromAltered.ok).toBe(false);
+  });
+
+  const stored = (minimized: Uint8Array, keyRecord: string) =>
+    verifyStoredConfirmationMail(minimized, keyRecord, {
+      expectedFrom: "taro@example.jp",
+      number: NUMBER,
+      dkimDomain: "example.jp",
+      dkimSelector: "sel",
+    });
+
+  test("stored check rejects a number in a prepended unsigned Subject", async () => {
+    const { resolve } = resolverOf({ "sel._domainkey.example.jp": txt });
+    const genuine = await sign(mail("taro@example.jp", { number: "" }), "example.jp", { h: ["from", "to", "subject"] });
+    const forged = `Subject: ${NUMBER}\r\n${genuine}`;
+    expect(await check(forged, "taro@example.jp", resolve)).toMatchObject({ ok: false, code: "NUMBER_NOT_FOUND" });
+    expect(await stored(bytes(forged), txt)).toEqual({ ok: false, reason: "DKIM_FAILED" });
+  });
+
+  test("keeps the top-level MIME headers of a Gmail-like mail", async () => {
+    const { resolve } = resolverOf({ "sel._domainkey.example.jp": txt });
+    const template = buildConfirmationMail({ serviceHost: "warin.example.com", number: NUMBER }).body;
+    const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64").match(/.{1,76}/g)!.join("\r\n");
+    const head =
+      "MIME-Version: 1.0\r\nFrom: Taro <taro@example.jp>\r\nDate: Wed, 16 Dec 2026 09:00:00 +0900\r\n" +
+      "Subject: confirm\r\nTo: confirm@warin.example.com\r\n";
+    const multipart =
+      `${head}Content-Type: multipart/alternative; boundary="000000000000b1"\r\n\r\n` +
+      `--000000000000b1\r\nContent-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(template)}\r\n` +
+      `--000000000000b1\r\nContent-Type: text/html; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n` +
+      `${b64(`<div dir="ltr">${template}</div>`)}\r\n--000000000000b1--\r\n`;
+    const singlePart = `${head}Content-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(template)}\r\n`;
+    for (const raw of [multipart, singlePart]) {
+      const signed = await sign(raw, "example.jp", { h: ["to", "subject", "date", "from", "mime-version"] });
+      const r = await check(`Received: from mx.example.jp\r\n${signed}`, "taro@example.jp", resolve);
+      if (!r.ok) throw new Error(`expected ok, got ${r.code}`);
+      expect(latin1(r.minimized)).toContain("\r\nContent-Type: ");
+      expect(latin1(r.minimized)).not.toContain("Received:");
+      expect(await stored(r.minimized, r.keyRecord)).toEqual({ ok: true, nameClass: "domain" });
+      const again = parseMail(r.minimized);
+      expect(Buffer.from(minimizeMail(again, parseDkimSignature(again.headers[0]!)!)).equals(r.minimized)).toBe(true);
+    }
+  });
+
+  test("stored check rejects an extra unsigned header", async () => {
+    const { resolve } = resolverOf({ "sel._domainkey.example.jp": txt });
+    const r = await check(await sign(mail("taro@example.jp"), "example.jp"), "taro@example.jp", resolve);
+    if (!r.ok) throw new Error(`expected ok, got ${r.code}`);
+    const withNote = bytes(latin1(r.minimized).replace("\r\n\r\n", "\r\nX-Note: x\r\n\r\n"));
+    expect(await stored(withNote, r.keyRecord)).toEqual({ ok: false, reason: "DKIM_FAILED" });
+  });
+
+  test("rejects two top-level Content-Type headers", async () => {
+    const { resolve } = resolverOf({ "sel._domainkey.example.jp": txt });
+    const signed = await sign(mail("taro@example.jp"), "example.jp", { h: ["from", "to", "subject"] });
+    const r = await check(`Content-Type: text/html\r\n${signed}`, "taro@example.jp", resolve);
+    expect(r).toMatchObject({ ok: false, code: "MAIL_UNPARSABLE" });
+    const good = await check(signed, "taro@example.jp", resolve);
+    if (!good.ok) throw new Error(`expected ok, got ${good.code}`);
+    const twice = bytes(latin1(good.minimized).replace("\r\n\r\n", "\r\nContent-Type: text/html\r\n\r\n"));
+    expect(await stored(twice, good.keyRecord)).toEqual({ ok: false, reason: "UNPARSABLE" });
   });
 
   test("stays fast on hostile mail", async () => {
