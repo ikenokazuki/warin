@@ -210,8 +210,11 @@ export function recordAttemptError(db: Database, requestId: string, code: string
 
 export function recordConfirmation(db: Database, row: NewEmailConfirmation): void {
   db.transaction(() => {
-    db.query(
-      `INSERT OR IGNORE INTO email_confirmations (id, tenant_id, email_normalized, signer_key_fingerprint, request_id, name_class,
+    const exists = db
+      .query("SELECT 1 FROM email_confirmations WHERE tenant_id = ? AND email_normalized = ? AND signer_key_fingerprint = ?")
+      .get(row.tenantId, row.emailNormalized, row.signerKeyFingerprint);
+    if (!exists) db.query(
+      `INSERT INTO email_confirmations (id, tenant_id, email_normalized, signer_key_fingerprint, request_id, name_class,
          dkim_domain, dkim_selector, dkim_key_record, raw_blob_json, minimized_blob_json, minimized_sha256, entrance, received_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
@@ -229,7 +232,9 @@ export function recordAdminTestResult(
   now: Date
 ): void {
   db.transaction(() => {
-    const req = db.query("SELECT receive_domain FROM email_confirm_requests WHERE id = ?").get(requestId) as
+    const req = db
+      .query("SELECT receive_domain FROM email_confirm_requests WHERE id = ? AND purpose = 'admin_test' AND status = 'pending'")
+      .get(requestId) as
       | { receive_domain: string }
       | null;
     if (!req) return;

@@ -67,4 +67,42 @@ describe("email store", () => {
     recordAdminTestResult(db, r.id, { from: "a@example.com", nameClass: "domain", dkimDomain: "example.com", entrance: "smtp", receivedAt: now.toISOString() }, now);
     expect(getEmailConfirmSettings(db).testPassedAt).toBeNull();
   });
+  test("a bad confirmation row throws and leaves the request pending", () => {
+    const db = setup();
+    const r = signer(db);
+    const bad = {
+      id: "c1", tenantId: "t1", emailNormalized: "a@example.com", signerKeyFingerprint: fp, requestId: r.id,
+      nameClass: "nope" as unknown as "domain", dkimDomain: "example.com", dkimSelector: "s", dkimKeyRecord: "k",
+      rawBlobJson: "{}", minimizedBlobJson: "{}", minimizedSha256: "0", entrance: "smtp" as const, receivedAt: now.toISOString(),
+    };
+    expect(() => recordConfirmation(db, bad)).toThrow();
+    expect((db.query("SELECT status FROM email_confirm_requests WHERE id = ?").get(r.id) as { status: string }).status).toBe("pending");
+    expect((db.query("SELECT COUNT(*) AS n FROM email_confirmations").get() as { n: number }).n).toBe(0);
+  });
+  const result = { from: "a@example.com", nameClass: "domain", dkimDomain: "example.com", entrance: "smtp", receivedAt: now.toISOString() };
+  const stateOf = (db: ReturnType<typeof setup>, id: string) =>
+    db.query("SELECT status, result_json FROM email_confirm_requests WHERE id = ?").get(id) as { status: string; result_json: string | null };
+  test("a test result for a signer request changes nothing", () => {
+    const db = setup();
+    const r = signer(db);
+    recordAdminTestResult(db, r.id, result, now);
+    expect(stateOf(db, r.id)).toEqual({ status: "pending", result_json: null });
+    expect(getEmailConfirmSettings(db).testPassedAt).toBeNull();
+  });
+  test("a test result for a request closed by a domain change leaves it closed", () => {
+    const db = setup();
+    const r = createAdminTestRequest(db, { tenantId: "t1", now });
+    setReceiveDomain(db, "confirm.example.jp", now);
+    recordAdminTestResult(db, r.id, result, now);
+    expect(stateOf(db, r.id)).toEqual({ status: "closed", result_json: null });
+    expect(getEmailConfirmSettings(db).testPassedAt).toBeNull();
+  });
+  test("a test result at the current domain passes and allows enabling", () => {
+    const db = setup();
+    const r = createAdminTestRequest(db, { tenantId: "t1", now });
+    recordAdminTestResult(db, r.id, result, now);
+    expect(getEmailConfirmSettings(db).testPassedAt).toBe(now.toISOString());
+    setEmailConfirmEnabled(db, true, now);
+    expect(getEmailConfirmSettings(db).enabled).toBe(true);
+  });
 });
