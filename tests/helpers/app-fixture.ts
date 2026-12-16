@@ -236,8 +236,9 @@ export async function addFrozenContract(
       pageIndex: 0,
       fieldType: "company_round" as const,
       signerId: a.contractSignerId,
-      xNorm: 0.1 + i * 0.2,
-      yNorm: 0.72,
+      // Four to a row, so that 20 parties and more fit on the page.
+      xNorm: 0.1 + (i % 4) * 0.2,
+      yNorm: 0.72 - Math.floor(i / 4) * 0.1,
       widthNorm: 0.12,
       heightNorm: 0.085,
       rotationDeg: 0,
