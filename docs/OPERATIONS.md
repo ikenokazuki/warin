@@ -46,6 +46,7 @@ v0.3.0 は DB のスキーマと証拠パッケージの形式（`jp-contract-ev
 ## 5. HTTPS・Caddy・閉域網運用
 
 - 本番構成ではホスト OS 上の Caddy（[deploy/Caddyfile.example](../deploy/Caddyfile.example)）が Let's Encrypt 証明書を自動取得・更新し、`127.0.0.1:3000` へプロキシします。
+- コンテナには 1 GiB のメモリを割り当てます（README の 3.3 の `--memory=1g`、Quadlet なら `Memory=1g`）。検証画面と `POST /api/v1/verify/package` は、送られた ZIP を要求ごとに子プロセスで確かめ、子は 640 MiB・60 秒まで使います。
 - 閉域網・ポート80到達不能環境では、組織内 CA で発行したサーバー証明書を Caddy の `tls` ディレクティブへ設定してください。
 - NTP による時刻同期をホスト OS で維持してください（ただし NTP 同期は第三者 TSA 時刻証明の代替にはなりません）。
 - アプリは `TRUSTED_PROXY_IPS`（既定は `127.0.0.1,::1`）から来た接続に限り、`X-Forwarded-For` の利用者のアドレスを信じます。rootless Podman の pasta では、ホストの Caddy からの接続の送信元がループバックではなくホストのアドレス（公開アドレスなど）に見えることがあります。その場合はそのアドレスを `TRUSTED_PROXY_IPS` に足してください（例: `TRUSTED_PROXY_IPS=127.0.0.1,::1,<ホストのアドレス>`）。足さないと、全員が 1 つのアドレスとして回数の制限に数えられます。

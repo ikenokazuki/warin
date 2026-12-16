@@ -12,7 +12,7 @@ DropCapability=ALL
 SecurityLabelDisable=false
 NoNewPrivileges=true
 PidsLimit=128
-Memory=512m
+Memory=1g
 Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m
 Secret=contract-data-mwk,type=mount,target=/run/secrets/data-mwk,uid=10001,gid=10001,mode=0400
 Volume=%h/contract-data:/data:Z

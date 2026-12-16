@@ -78,7 +78,7 @@ podman run -d --name warin \
   --cap-drop=ALL \
   --security-opt no-new-privileges \
   --pids-limit=128 \
-  --memory=512m \
+  --memory=1g \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
   --secret contract-data-mwk,type=mount,target=/run/secrets/data-mwk,uid=10001,gid=10001,mode=0400 \
   -v "$HOME/contract-data:/data:Z" \
@@ -113,6 +113,7 @@ podman secret create tsa-basic-auth ./tsa-basic-auth
 
 イメージを新しい版に入れ替えて起動し直します。起動時に DB へ署名者のセッション・TSA の設定・文書タイムスタンプ・取り直しの表が足されます。
 
+- **コンテナのメモリを 1 GiB にしてください**（3.3 の `--memory=1g`、Quadlet なら `Memory=1g`）。検証画面に送られた ZIP を要求ごとに子プロセスで確かめるようになり、子は 640 MiB まで使います。
 - **TSA は無効になります**。v0.5.x で DigiCert を有効にしていた場合も、管理画面の「タイムスタンプ（TSA）」で種類を選び、同意して有効にし直してください。有効にすると、v0.5.x で締結した契約の完成 PDF には文書タイムスタンプを、ZIP には `.ers` を、定期処理が期日を待たずに付けます（1 回の処理で 20 件まで。v0.5.x は ZIP の中の TSA のトークンの証明書の期限を記録していないので、トークンがある ZIP にも付けます）。
 - TSA の手での再試行（`POST /api/v1/timestamps/:id/retry`）は無くなり、自動の取り直しに置き換わりました。
 - 証拠パッケージの形式が `jp-contract-evidence-v4` になりました（監査記録の伏せ字・文書タイムスタンプの欄）。v0.5.x で封印した証拠パッケージ（`jp-contract-evidence-v3`）は、v0.6.0 の検証プログラムでは `UNSUPPORTED_PROTOCOL_VERSION` になります。v0.5.0 のタグの検証プログラムで確かめてください。
@@ -151,7 +152,7 @@ DB やネットワークに接続せず、署名者ごとのパスキーと `ML-
 
 この検証プログラムには、ZIP を展開した大きさや中のファイルの数の上限がありません。画面の検証と `POST /api/v1/verify/package` は、展開すると合計 82 MiB を超えるか中のファイルが 10,000 を超える ZIP を展開せずに `indeterminate`（`ARCHIVE_TOO_LARGE`）とし、中のファイルが解析の上限（監査記録は 10,000 行・1 行 64 KiB、`stamps-config.json` は全部で 40 MiB・値の区切り 1,048,576 個、署名者ごとのほかのファイルは 8 KiB、PDF 以外のほかのファイルは 512 KiB、PDF と `stamps-config.json` を除いた合計は 4 MiB など。最も長い名前で署名者 60 人ほどの本物まで収まります）を超える ZIP も同じく `indeterminate` とし、取り直しの記録（`.ers`）は 512 KiB を超えればその項目だけ `indeterminate` とし、要求の大きさが 32 MiB を超えるものは受け付けません。また、同時に確かめるのは 1 件だけで、要求を受け取り終えたときにほかの検証を処理中なら 503（`VERIFY_BUSY`）で断ります（少し待ってから送り直してください）。そうした ZIP はこの検証プログラムで確かめてください。上限が無いので、出どころの分からない ZIP は、自分の機械のメモリを多く使うことがあります。
 
-サーバーの検証 1 件のメモリは、3.3 の `--memory=512m` のコンテナで、プロセスの最大 RSS で、署名者 20 人の大きい本物の ZIP が 420 MiB ほど、上限の中の細工した ZIP が 360 MiB ほどまでです。ただし、確定前の PDF を pdf-lib で読む最終 PDF の描き直しには上限が無く、細工した PDF を入れた ZIP 1 つでコンテナがメモリの上限で止められます（測った値と残っている問題は [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) の「公開の検証 API への重い入力」）。
+画面の検証と `POST /api/v1/verify/package` は、ZIP を要求ごとに使い捨ての子プロセスで確かめます。子のメモリが 640 MiB を超えるか 60 秒を超えると止めて `indeterminate`（`VERIFY_RESOURCE_LIMIT`）とし、この検証プログラムで確かめるよう案内します。3.3 の `--memory=1g` のコンテナで、署名者 20 人の大きい本物の ZIP は、子が 390 MiB ほど、コンテナ全体で 570 MiB ほどでした（測った値は [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) の「公開の検証 API への重い入力」）。
 
 `POST /api/v1/verify/package` は `multipart/form-data` でファイルをそのまま受けます。ZIP はファイルの部分 `package`（必須）、`.ots` は `ots`、`.ers` は `evidenceRecord`、取り直した PDF は `pdf` に入れ、`packageSha256`・`trustedSignerKeyFingerprints`（指紋ごとに 1 つ）・`bitcoinLookup`（`true`）は文字の部分で渡します。base64 の JSON は 415（`UNSUPPORTED_MEDIA_TYPE`）で断ります。
 

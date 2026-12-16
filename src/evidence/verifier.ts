@@ -79,7 +79,7 @@ export const MAX_PARSED_TOTAL_BYTES = 4 * 1024 * 1024;
  */
 export const MAX_EVIDENCE_RECORD_PARSE_BYTES = 512 * 1024;
 
-const CLI_POINTER = "verify it with the command-line verifier (cli/verify.ts), which has no such cap";
+export const CLI_POINTER = "verify it with the command-line verifier (cli/verify.ts), which has no such cap";
 
 export type TrustBundleVerifyStatus = "valid" | "invalid" | "indeterminate";
 
@@ -786,7 +786,7 @@ function checkExternalAnchor(
   };
 }
 
-function buildFatalReport(
+export function buildFatalReport(
   verifiedAt: string,
   reason: string,
   status: "invalid" | "indeterminate" = "invalid"
