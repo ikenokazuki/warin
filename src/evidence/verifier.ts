@@ -317,9 +317,9 @@ export async function verifyEvidencePackageOffline(
   try {
     manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
     if (manifest.protocol_version !== APP_PROTOCOL_CONSTANTS.EVIDENCE_MANIFEST_PROTOCOL_VERSION) {
-      const release = Object.hasOwn(EARLIER_EVIDENCE_FORMATS, manifest.protocol_version)
-        ? EARLIER_EVIDENCE_FORMATS[manifest.protocol_version]
-        : undefined;
+      const version: unknown = manifest.protocol_version;
+      const release =
+        typeof version === "string" && Object.hasOwn(EARLIER_EVIDENCE_FORMATS, version) ? EARLIER_EVIDENCE_FORMATS[version] : undefined;
       // A format an earlier release sealed is unchecked here, not bad: that release's verifier checks it.
       return release
         ? buildFatalReport(

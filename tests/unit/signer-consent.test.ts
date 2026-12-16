@@ -165,7 +165,15 @@ describe("Passkey consent verification (offline)", () => {
   });
 
   test("a manifest in a format Warin never wrote is unsupported", async () => {
-    for (const version of ["jp-contract-evidence-v5", "jp-contract-evidence-v0", "something-else"]) {
+    for (const version of [
+      "jp-contract-evidence-v5",
+      "jp-contract-evidence-v0",
+      "something-else",
+      "__proto__",
+      "constructor",
+      ["jp-contract-evidence-v3"],
+      3,
+    ]) {
       const tampered = rezip((f) => {
         f["evidence.cbor"] = new Uint8Array(encodeCanonicalCbor({ ...manifest, protocol_version: version }));
       });
