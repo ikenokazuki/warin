@@ -29,7 +29,7 @@
   - **パスキーの使い回し**: 同じテナントの同じメールアドレスの署名者は、別の契約でも登録済みのパスキーで署名できます。登録できるパスキーはメールアドレスごとに 1 つで、端末を変えるときは発行者（owner / admin）が再設定します（監査イベント `SIGNER_PASSKEYS_RESET`）。新しいパスキーと一緒に ML-DSA-65 の鍵も新しくなります。
 - **本人の端末の鍵による署名**: 署名意思（確定 PDF の SHA-256・押印設定の SHA-256・全当事者の連絡先・署名者の鍵の指紋）を JCS で正規化した SHA-256 に、パスキーと `ML-DSA-65` の鍵の両方で署名します。`ML-DSA-65` の鍵はパスキーの PRF の出力から HKDF で種を作ってブラウザの中で生成し、どこにも保存しません。PRF の出力・種・秘密鍵はサーバーに送りません。2 つの署名の生データと公開鍵を Evidence Package に入れ、オフライン Verifier CLI がサーバーなしで検算します。
 - **連絡文のコピー**: メール送信機能（SMTP）は持ちません。招待文と完了通知（Evidence Package ZIP の SHA-256 と署名者の鍵の指紋（パスキーと耐量子の鍵の 2 つの公開鍵の SHA-256）を全桁で記載、時刻は日本時間、ZIP は添付しない）を画面からコピーし、発行者が自分のメール・チャットで送ります。
-- **単一コンテナ・非 root の 1 プロセス**: Bun + Hono + React SPA、WebAuthn（ログインも署名もパスキー）、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK`)、監査チェーンを UID/GID 10001 の 1 プロセスで動かします（capability なし・read-only rootfs）。サーバーは署名用の鍵も電子証明書も持ちません。
+- **単一コンテナ・非 root の 1 プロセス**: Bun + Hono + React SPA、WebAuthn（ログインも署名もパスキー）、SQLite (`/data/db`)、暗号化 Blob (`/data/blobs`, `DATA_MWK`)、監査チェーンを UID/GID 10001 の 1 プロセスで動かします（capability なし・read-only rootfs）。検証画面に送られた ZIP だけは、要求ごとに同じ UID の使い捨ての子プロセスで確かめます（4 章）。サーバーは署名用の鍵も電子証明書も持ちません。
 - **第三者 RFC 3161 TSA 連携（オプトイン制・接続先は 1 つ）**:
   - 管理者が明示して同意し有効にしたときだけ、設定した 1 つの TSA にハッシュだけを送ります（PDF 本文や個人情報は送りません）。種類は「認定 TSA（総務省の一覧の 6 サービスから選ぶ）」「独自の TSA」「DigiCert」の 3 つで、認証方式は「なし」「Basic 認証」「クライアント証明書」です。パスワードとクライアント証明書の秘密鍵はファイル（コンテナのシークレット）でだけ渡し、DB と管理画面には置きません（3.4）。
   - タイムスタンプの署名者の証明書の SHA-256 が総務省の一覧（同梱のものか、運営者が取り込んだ新しいもの）と一致し、起点までの検証も通ったときだけ「総務大臣の認定を受けた時刻認証業務（サービス名）によるタイムスタンプ」と表示します。それ以外は「認定でない TSA」です。この表示は一覧との一致という事実だけで、法的な効果を示すものではありません（[docs/LEGAL_SCOPE.md](docs/LEGAL_SCOPE.md)）。
@@ -38,7 +38,7 @@
   - 開発時に、DigiCert の文書タイムスタンプ（締結時と取り直しの 2 つ）を入れた PDF を pyHanko で検証し、2 つとも有効と確かめました。**Acrobat での表示は未確認**です。**認定 TSA への実際の接続は未確認**です（接続先と認証は各事業者との契約で決まります）。
 - **Bitcoin への記録（OpenTimestamps、任意・オプトイン）**:
   - 管理者が同意して有効にしたときだけ、締結の完了時に証拠パッケージ（ZIP）の SHA-256 を OpenTimestamps の公開の calendar（3 か所）に送り、Bitcoin のブロックチェーンに記録します。送るのはハッシュだけで、契約の情報は送りません。サーバーはウォレットも鍵も持ちません。
-  - 完成した証明（標準の `.ots`）は ZIP の横に保管し、詳細画面からダウンロードできます。記録されたブロックは 2 つの explorer（mempool.space・Blockstream）から取り寄せたヘッダで照合し、確認のリンクを表示します。OpenTimestamps の公式の道具（`ots verify`）や自分の Bitcoin のノードでも、Warin なしで確かめられます。
+  - 完成した証明（標準の `.ots`）は ZIP の横に保管し、詳細画面からダウンロードできます。記録されたブロックは 2 つの explorer（mempool.space・Blockstream）から取り寄せたヘッダで照合し、確認のリンクを表示します。OpenTimestamps の道具（`ots verify`）や自分の Bitcoin のノードでも、Warin なしで確かめられます。
   - 詳しい説明（ブロックチェーンと OpenTimestamps の仕組み・確かめ方）: [docs/BITCOIN_TIMESTAMP.md](docs/BITCOIN_TIMESTAMP.md)
 - **合意締結証明書・Evidence Package**: 全当事者完了後に、同梱日本語フォント（`BIZUDGothic-Regular.ttf` 全グリフ埋込）を用いた人向け PDF と機械可読 JCS JSON の「合意締結証明書」、および ZIP 形式の Evidence Package（`jp-contract-evidence-v4`）を作ります。監査記録はその契約の分だけを全文で入れ、同じ組織の他の契約の記録と組織全体の記録（設定の変更・ログインなど）は番号とハッシュだけに伏せます。運営者の署名による封印はなく、完全性の起点は完了通知の ZIP の SHA-256 と署名者の鍵の指紋です。
 - **電子帳簿保存法考慮**: 取引日・取引金額・取引先の範囲/複合検索（AND/OR）、原本上書き・物理削除の禁止、訂正契約関連付け、CSV・ZIP 一括エクスポート。
@@ -111,11 +111,12 @@ podman secret create tsa-basic-auth ./tsa-basic-auth
 
 ### 3.5 v0.5.x からの更新
 
-イメージを新しい版に入れ替えて起動し直します。起動時に DB へ署名者のセッション・TSA の設定・文書タイムスタンプ・取り直しの表が足されます。
+イメージを新しい版に入れ替えて起動し直します。起動時に DB へ署名者のセッション・TSA の設定・独自の TSA で登録した証明書・文書タイムスタンプ・取り直しの表が足されます。
 
 - **コンテナのメモリを 1 GiB にしてください**（3.3 の `--memory=1g`、Quadlet なら `Memory=1g`）。検証画面に送られた ZIP を要求ごとに子プロセスで確かめるようになり、子は 640 MiB まで使います。Quadlet では `[Service]` に `OOMPolicy=continue` も足してください（[deploy/japanese-contract.container](deploy/japanese-contract.container) のとおり）。足さないと、カーネルの OOM killer が子を止めたときに、systemd がコンテナごと止めることがあります。
 - **TSA は無効になります**。v0.5.x で DigiCert を有効にしていた場合も、管理画面の「タイムスタンプ（TSA）」で種類を選び、同意して有効にし直してください。有効にすると、v0.5.x で締結した契約の完成 PDF には文書タイムスタンプを、ZIP には `.ers` を、定期処理が期日を待たずに付けます（1 回の処理で 20 件まで。v0.5.x は ZIP の中の TSA のトークンの証明書の期限を記録していないので、トークンがある ZIP にも付けます）。
 - TSA の手での再試行（`POST /api/v1/timestamps/:id/retry`）は無くなり、自動の取り直しに置き換わりました。
+- `POST /api/v1/verify/package` は `multipart/form-data` だけを受けます（4 章）。v0.5.x の base64 の JSON（`packageZipBase64`・`otsProofBase64`）は 415（`UNSUPPORTED_MEDIA_TYPE`）になります。`GET /api/v1/audit/events` は、全件ではなく新しい順に 1 ページ（既定 200 件、`limit` は最大 1000）ずつ返します。続きは `beforeSequence` に前のページの最後の番号を入れて取り、応答の `hasMore` が続きの有無です。
 - 証拠パッケージの形式が `jp-contract-evidence-v4` になりました（監査記録の伏せ字・文書タイムスタンプの欄）。v0.5.x で封印した証拠パッケージ（`jp-contract-evidence-v3`）は、v0.6.0 の検証プログラムでは `UNSUPPORTED_PROTOCOL_VERSION` になります。v0.5.0 のタグの検証プログラムで確かめてください。
 - Basic 認証・クライアント証明書で TSA につなぐときは、3.4 のシークレットを作って起動の設定に足します。
 
@@ -148,11 +149,11 @@ bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁
 bun run cli/verify.ts --package ./evidence-contract.zip --package-sha256 <64 桁> --trust-bundle ./trust.json
 ```
 
-DB やネットワークに接続せず、署名者ごとのパスキーと `ML-DSA-65` の署名・鍵の指紋・署名意思と確定 PDF の一致、最終 PDF の描き直しの一致、合意締結証明書、監査ハッシュチェーン、RFC 3161 TSA トークン（同梱の起点と TSA の証明書の条件は [docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）と「認定」の判定（検証する側の一覧での判定と、締結時の判定。締結時の判定はマニフェストの記録なので、完了通知の ZIP の SHA-256 を渡して全体が `valid` のときだけ出し、食い違えば両方を出す）を検証し、`valid` / `invalid` / `indeterminate` を出力します。全体を `valid` にできるのは、完了通知の ZIP の SHA-256 が検証する ZIP と一致するか、全署名者の鍵の指紋を渡したときだけです。どちらも無ければ、中身の確認が全部通っても全体は `indeterminate` になります（項目ごとの結果は表示します）。違う SHA-256 を渡すと `invalid` です。値は SHA-256 の 64 文字で渡し、形式の違うものは受け付けません。画面の検証と `POST /api/v1/verify/package`（`packageSha256`・`trustedSignerKeyFingerprints`）でも同じように渡せます。終了コードは `invalid` のとき 1、それ以外は 0 です。
+DB やネットワークに接続せず、署名者ごとのパスキーと `ML-DSA-65` の署名・鍵の指紋・署名意思と確定 PDF の一致、最終 PDF の描き直しの一致、合意締結証明書、監査ハッシュチェーン、RFC 3161 TSA トークン（同梱の起点と TSA の証明書の条件は [docs/OPERATIONS.md](docs/OPERATIONS.md) の 8.3）と「認定」の判定（検証する側の一覧での判定と、締結時の判定。締結時の判定はマニフェストの記録なので、完了通知の ZIP の SHA-256 を渡して全体が `valid` のときだけ出し、食い違えば両方を出す）を検証し、`valid` / `invalid` / `indeterminate` を出力します。全体を `valid` にできるのは、完了通知の ZIP の SHA-256 が検証する ZIP と一致するか、全署名者の鍵の指紋を渡したときだけです。どちらも無ければ、中身の確認が全部通っても全体は `indeterminate` になります（項目ごとの結果は表示します）。違う SHA-256 を渡すと `invalid` です。値は SHA-256 の 64 文字で渡し、形式の違うものは受け付けません。画面の検証と `POST /api/v1/verify/package`（`packageSha256`・`trustedSignerKeyFingerprints`）でも同じように渡せます。終了コードは `invalid` のとき 1、`valid` と `indeterminate` のとき 0 です。引数の誤りや検証プログラム自身のエラーで判定できないときは、判定を出さずに 2 で止まります。
 
 この検証プログラムには、ZIP を展開した大きさや中のファイルの数の上限がありません。画面の検証と `POST /api/v1/verify/package` は、展開すると合計 82 MiB を超えるか中のファイルが 10,000 を超える ZIP を展開せずに `indeterminate`（`ARCHIVE_TOO_LARGE`）とし、中のファイルが解析の上限（監査記録は 10,000 行・1 行 64 KiB、`stamps-config.json` は全部で 40 MiB・値の区切り 1,048,576 個、署名者ごとのほかのファイルは 8 KiB、PDF 以外のほかのファイルは 512 KiB、PDF と `stamps-config.json` を除いた合計は 4 MiB など。最も長い名前なら署名者 44〜50 人ほどの本物まで収まります）を超える ZIP も同じく `indeterminate` とし、取り直しの記録（`.ers`）は 512 KiB を超えればその項目だけ `indeterminate` とし、要求の大きさが 32 MiB を超えるものは受け付けません。また、同時に確かめるのは 1 件だけで、要求を受け取り終えたときにほかの検証を処理中なら 503（`VERIFY_BUSY`）で断ります（少し待ってから送り直してください）。そうした ZIP はこの検証プログラムで確かめてください。上限が無いので、出どころの分からない ZIP は、自分の機械のメモリを多く使うことがあります。
 
-画面の検証と `POST /api/v1/verify/package` は、ZIP を要求ごとに使い捨ての子プロセスで確かめます。子のメモリが 640 MiB を超えるか 60 秒を超えると止めて `indeterminate`（`VERIFY_RESOURCE_LIMIT`）とし、この検証プログラムで確かめるよう案内します。3.3 の `--memory=1g` のコンテナで、署名者 20 人の大きい本物の ZIP は、子が 390 MiB ほど、コンテナ全体で 570 MiB ほどでした（測った値は [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) の「公開の検証 API への重い入力」）。
+画面の検証と `POST /api/v1/verify/package` は、ZIP を要求ごとに使い捨ての子プロセスで確かめます。子のメモリが 640 MiB を超えるか 60 秒を超えると止めて `indeterminate`（`VERIFY_RESOURCE_LIMIT`）とし、この検証プログラムで確かめるよう案内します。子には環境変数を渡さず、子は DB もシークレットのファイルも自分では開きません。ただし OS では隔てていません（サーバーと同じ uid・同じマウントで動きます）。この検証プログラムと、バックアップの復元の確認は、子プロセスを使わずにその場で確かめます。3.3 の `--memory=1g` のコンテナで、署名者 20 人の大きい本物の ZIP は、子が 390 MiB ほど、コンテナ全体で 570 MiB ほどでした（測った値は [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) の「公開の検証 API への重い入力」）。
 
 `POST /api/v1/verify/package` は `multipart/form-data` でファイルをそのまま受けます。ZIP はファイルの部分 `package`（必須）、`.ots` は `ots`、`.ers` は `evidenceRecord`、取り直した PDF は `pdf` に入れ、`packageSha256`・`trustedSignerKeyFingerprints`（指紋ごとに 1 つ）・`bitcoinLookup`（`true`）は文字の部分で渡します。base64 の JSON は 415（`UNSUPPORTED_MEDIA_TYPE`）で断ります。
 

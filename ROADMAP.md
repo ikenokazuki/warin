@@ -59,7 +59,7 @@
 - 任意（既定は無効・管理者の同意で有効）で、締結の完了時に証拠パッケージの ZIP の SHA-256 を OpenTimestamps の公開の calendar（3 か所）に送り、Bitcoin のブロックチェーンに記録する。送るのはハッシュだけで、サーバーはウォレットも鍵も持たない
 - 標準の `.ots` を ZIP の横に保管し、詳細画面・一括エクスポートで渡す。定期処理が待ちの証明を完成させ、2 つの explorer（mempool.space・Blockstream）から取り寄せたヘッダで照合する。詳細画面に状態・ブロックの番号と時刻（日本時間）・確認のリンクを出す
 - 検証用プログラム（`--ots`・`--bitcoin-check`・`--bitcoin-esplora`）・検証画面・`POST /api/v1/verify/package`（`otsProofBase64`・`bitcoinLookup`）で証明を確かめる。別の ZIP の証明・壊れた証明・照合したブロックがどれも証明と合わないとき（`ALL_MISMATCH`）だけが全体を `invalid` にする
-- `.ots` の読み書きは自前（依存は `@noble/hashes` だけ）。公式の道具（`ots`）と同じバイト列を出し、読み合える
+- `.ots` の読み書きは自前（依存は `@noble/hashes` だけ）。OpenTimestamps の道具（`ots`）と同じバイト列を出し、読み合える
 - 説明書 `docs/BITCOIN_TIMESTAMP.md`（ブロックチェーンと OpenTimestamps の仕組み、自分で確かめる方法）を足す
 
 ## v0.4.1（初期設定の再開と小さな修正）
@@ -81,16 +81,22 @@
 - 署名者の入り直し: 署名を終えた招待 URL を開くと、エラーにせず状態のページ（契約名・自分の署名の時刻・署名した人数と全体の人数・締結したか・締結の時刻）を出す。PDF・SHA-256・ほかの署名者の名前は出さない
 - 署名者のダッシュボード: 状態のページから、または `/signer` の名前なしのログイン（メールアドレスを入れない）から、パスキーで入る。管理者と別のセッション・クッキー・API で、同じ組織で同じメールアドレスの署名者として招待された契約の状態を見られ、締結済みの契約の完成 PDF（取り直し後は最新の版）・証拠パッケージ・`.ots`・`.ers` を取れる。完了通知と状態のページにダッシュボードの URL を出す
 - TSA の設定: 接続先は 1 つで、「認定 TSA（総務省の一覧のサービス）」「独自の TSA」「DigiCert」から選ぶ。認証方式は「なし」「Basic 認証」「クライアント証明書」で、秘密はファイル（`tsa-basic-auth`・`tsa-client-cert`・`tsa-client-key`）でだけ渡す。認証を使う接続先は https に限る。管理画面に「接続を試す」
-- 「認定」の表示: タイムスタンプの署名者の証明書の SHA-256 が総務省の一覧にあり、起点までの検証も通ったときだけ「総務大臣の認定を受けた時刻認証業務（サービス名）によるタイムスタンプ」と出す。締結時の判定を封印し、検証のときにも判定し直す。一覧（6 サービス・証明書 131 枚）と、その全部を確かめられる起点（TSA の証明書を出す CA の「GlobalSign R45 AATL TimeStamping Root CA 2021」「GlobalSign CA for AATL - SHA384 - G4」「GlobalSign Partners Timestamping CA - SHA384 - G4」「SECOM TimeStamping CA3」）を同梱し、運営者が同じイメージのコマンド（`src/update-accredited-tsa.ts`）で一覧を取り込める。TSA の証明書には、RFC 3161 のとおり critical で id-kp-timeStamping だけの EKU を求める（docs/OPERATIONS.md の 8.3）
+- 「認定」の表示: タイムスタンプの署名者の証明書の SHA-256 が総務省の一覧にあり、起点までの検証も通ったときだけ「総務大臣の認定を受けた時刻認証業務（サービス名）によるタイムスタンプ」と出す。締結時の判定を封印し、検証のときにも判定し直す。一覧（6 サービス・証明書 131 枚）と、その全部を確かめられる起点（TSA の証明書を出す CA の「GlobalSign R45 AATL TimeStamping Root CA 2021」「GlobalSign CA for AATL - SHA384 - G4」「GlobalSign Partners Timestamping CA - SHA384 - G4」「SECOM TimeStamping CA3」）を同梱し、運営者が同じイメージのコマンド（`src/update-accredited-tsa.ts`）で一覧を取り込める。TSA の証明書には、RFC 3161 のとおり critical で id-kp-timeStamping だけの EKU を求める（docs/OPERATIONS.md の 8.3）。締結時の判定（マニフェストの記録）を検証の結果に出すのは、完了通知の ZIP の SHA-256 を渡して全体が `valid` のときだけ
+- 独自の TSA の証明書: 登録できるのは CERTIFICATE の PEM 1 つだけで、その証明書から作り直した PEM を保存する。登録した証明書は表 `tsa_custom_roots`（追記だけ）に残し、TSA の種類を変えたり証明書を入れ替えたりしたあとも、アプリの中の封印済みのものの検証（画面の検証・受領記録の再検証・バックアップの復元の確認）で信頼し続ける。外すのは運営者が DB から行う（docs/OPERATIONS.md の 8.3）
 - タイムスタンプの検証の強化: 署名者の証明書を CMS の照合で特定して鎖の葉に固定し、ESS の signing-certificate・SHA-256 の message imprint・content-type を確かめる（攻撃者の鍵で作ったトークンを有効としていた欠陥を直した）
 - 文書タイムスタンプ: 締結時に、完成 PDF に PAdES の文書タイムスタンプ（`/SubFilter /ETSI.RFC3161`）と DSS（TSA の証明書のチェーンと、取れた OCSP の応答か CRL）を追記で入れる。失効の情報は、証明書に書かれた URL だけを、内部のアドレスを断る取得口で取る
 - 自動の取り直し: 締結済みの全部の契約について、最新のタイムスタンプから 9 年 11 か月か、TSA の証明書が切れる 1 か月前の早い方で、PDF（DSS と新しい文書タイムスタンプを足した新しい版）と ZIP（横に置く RFC 4998 の記録 `.ers`）の両方を取り直す。締結時に取れなかった契約にも後から付ける。失敗と、120 日以内に期日が来るのに TSA が無効な契約は、管理画面のダッシュボードに出す。6 回失敗すると止まり、TSA を直して有効にし直すと戻る。手での再試行（`POST /api/v1/timestamps/:id/retry`）は、取れたトークンが封印済みの ZIP に入らないので外した
 - 検証: 検証用プログラム（`--ers`・`--pdf`）・検証画面・`POST /api/v1/verify/package`（`multipart/form-data` の `evidenceRecord`・`pdf`）で、`.ers` と、取り直した完成 PDF の先頭が ZIP の中の完成 PDF と同じで後ろがタイムスタンプの段だけであることを確かめる（100 段まで）
-- 証拠パッケージを `jp-contract-evidence-v4` にする: 監査記録はその契約の分だけを全文で入れ、ほかの契約と組織全体の記録は番号とハッシュだけに伏せる。マニフェストに文書タイムスタンプの欄（`doc_timestamp_status` など）と TSA の種類・「認定」の判定を足す。合意締結証明書の形式の版を上げる
-- 小さな修正: ブラウザがパスキーの登録の応答から PRF の結果を消してから送る。証明書の時刻の試験を強くする
+- 公開の検証の受け取り: `POST /api/v1/verify/package` は `multipart/form-data` でファイルをそのまま受ける（base64 の JSON は 415 `UNSUPPORTED_MEDIA_TYPE`）。送信元ごとの回数の制限は本文を読む前に効かせ、本文は 32 MiB まで。検証は同時に 1 件だけで、本文を受け取り終えてから順番を取り、処理中なら 503（`VERIFY_BUSY`）で断る。Bitcoin のブロックの照会はサーバー全体で同時に 1 件だけで、重なれば照会を飛ばす（`BITCOIN_LOOKUP_BUSY`。全体の判定は変わらない）。バイトが 10 秒届かない接続は閉じる
+- 検証の子プロセス: 画面の検証と `POST /api/v1/verify/package` は、送られた ZIP を要求ごとに使い捨ての子プロセスで確かめる。子のメモリを 25 ms ごとに見て、640 MiB を超えるか 60 秒を超えると止め、`indeterminate`（`VERIFY_RESOURCE_LIMIT`）として検証プログラム（CLI）で確かめるよう案内する。子には環境変数を渡さず、子は DB もシークレットのファイルも自分では開かない。ただし OS では隔てていない（サーバーと同じ uid・同じマウント）。pdf-lib に GiB を使わせる細工した PDF も、子と一緒に止まり、サーバーには残らない。バックアップの復元の確認と CLI は、これまでどおりその場で確かめる。コンテナのメモリは 1 GiB にする（docs/THREAT_MODEL.md の「公開の検証 API への重い入力」に測った値）
+- サーバーでの解析の上限: 展開すると合計 82 MiB を超えるか中のファイルが 10,000 を超える ZIP は展開しない。展開した中身も解析の前に大きさを確かめる（監査記録は 1 行ずつ読んで 10,000 行・1 行 64 KiB まで、署名者ごとのファイルは `intent.json` と `stamps-config.json` を除いて 8 KiB まで、PDF 以外のほかのファイルは 512 KiB まで、PDF と `stamps-config.json` を除いた合計 4 MiB まで、`stamps-config.json` は合わせて 40 MiB・値の区切り 1,048,576 個まで）。超えれば確かめていない扱いの `indeterminate`（`ARCHIVE_TOO_LARGE`）にし、`invalid` にはしない。`.ers` は 512 KiB を超えればその項目だけ `indeterminate`。CLI には上限が無い
+- 監査記録を 1 件ずつ読む: 締結・監査ログの画面・バックアップの復元の確認は、監査記録を 1 件ずつ読んで鎖を確かめ、組織の記録を全部メモリに載せない。監査ログの画面と `GET /api/v1/audit/events` は、新しい順に 200 件ずつ返す（`limit` は最大 1000、続きは `beforeSequence`、`hasMore`）
+- 判定の整理: 形の壊れた証拠パッケージは `invalid`（`PACKAGE_MALFORMED`）、形の壊れた `tsa/meta.json` は TSA の項目が `invalid`（`TSA_META_MALFORMED`）。`tsa/` のファイルとマニフェストの TSA の記録（時刻を含む）がその証拠パッケージのものでなければ `invalid`（`TSA_NOT_OF_THIS_PACKAGE`）。封印時にも確かめられなかったトークン（`TSA_NOT_VERIFIED_AT_SEAL`）と、証明書を渡されていない独自の TSA のトークン（`TSA_CUSTOM_ROOT_NOT_GIVEN`、`.ers` は `TSA_CUSTOM_ROOT_NOT_GIVEN at <i>`）は `indeterminate` で、全体の判定に入らない。渡された TSA の起点が PEM の証明書として読めないとき（`TRUSTED_TSA_ROOT_UNREADABLE`）と、それ以外の検証中のエラーは、判定せずに CLI は終了コード 2、API は 500 にする。合意締結証明書が指す監査記録の地点がある行の終わりであること、全文で入れた監査記録の各欄が CBOR と同じであることも確かめる
+- 証拠パッケージを `jp-contract-evidence-v4` にする: 監査記録はその契約の分だけを全文で入れ、ほかの契約と組織全体の記録は番号とハッシュだけに伏せる。確定 PDF は別のファイル（v3 の `document-frozen.pdf`）として入れず、`document.pdf` の先頭（`frozen_pdf.size_bytes`）として確かめる。マニフェストに文書タイムスタンプの欄（`doc_timestamp_status` など）と TSA の種類・「認定」の判定を足す。合意締結証明書の形式の版を上げる
+- 小さな修正: ブラウザがパスキーの登録の応答から PRF の結果を消してから送る。証明書の時刻の試験を強くする。TSA への要求は、同時に来たものも含めて 500 ms 以上あけて送る
 - 「最後の 2 人がほぼ同時に同意したときの表示」は、v0.5.0 で同意後の文言を変えたことと、状態のページで実際の状態をいつでも見られることで解消とした
 - 確かめていないこと: Acrobat での表示、認定 TSA への実際の接続。開発時に、DigiCert の文書タイムスタンプ 2 つ（締結時と取り直し）を入れた PDF を pyHanko で検証し、2 つとも有効と確かめた
-- 互換性: 更新すると TSA は無効になる（管理画面で選び直して同意する）。v0.5.x の証拠パッケージ（`jp-contract-evidence-v3`）は v0.5.0 のタグで検証する
+- 互換性: 更新すると TSA は無効になる（管理画面で選び直して同意する）。コンテナのメモリを 1 GiB に上げる（`--memory=1g`、Quadlet は `Memory=1g` と、`[Service]` の `OOMPolicy=continue`）。`POST /api/v1/verify/package` は `multipart/form-data` だけを受け（v0.5.x の base64 の JSON は 415）、`GET /api/v1/audit/events` は 1 ページずつ返す。v0.5.x の証拠パッケージ（`jp-contract-evidence-v3`）は v0.5.0 のタグで検証する
 
 ## 次期優先項目（未着手・計画中）
 1. **時刻証明の耐量子化（見送り）**:

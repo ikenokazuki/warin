@@ -1,6 +1,6 @@
 # ADR-0005: ML-DSA-65・決定的エンコード・FreeTSA 時刻証明設計
 
-> 運営者の ML-DSA-65 の鍵による署名は v0.3.0 で撤去した（運営者の鍵・署名専用プロセスを外したため。ML-DSA-65 は署名者がパスキーの PRF から作る鍵として使う。時刻証明は FreeTSA から DigiCert に替えている）。現在の仕組みは [docs/ARCHITECTURE.md](../ARCHITECTURE.md)。以下は履歴として残す。
+> 運営者の ML-DSA-65 の鍵による署名は v0.3.0 で撤去した（運営者の鍵・署名専用プロセスを外したため。ML-DSA-65 は署名者がパスキーの PRF から作る鍵として使う。時刻証明は FreeTSA から DigiCert に替え、v0.6.0 からは認定 TSA・独自の TSA・DigiCert から 1 つを選ぶ。docs/OPERATIONS.md の 8 章）。現在の仕組みは [docs/ARCHITECTURE.md](../ARCHITECTURE.md)。以下は履歴として残す。
 
 - ステータス: 一部撤去（運営者の `ML-DSA-65` の鍵による署名は v0.3.0 で撤去、FreeTSA は DigiCert に置き換え）。採用時は Accepted（FreeTSA ライブ発行のみ外部障害により未検証・非同期設計確定）
 - 日付: 2026-12-12
