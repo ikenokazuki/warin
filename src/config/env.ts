@@ -14,6 +14,8 @@ export const APP_PROTOCOL_CONSTANTS = {
   INVITE_DEFAULT_TTL_MS: 7 * 24 * 60 * 60 * 1000,
   SESSION_IDLE_TTL_MS: 30 * 60 * 1000,
   SESSION_MAX_TTL_MS: 12 * 60 * 60 * 1000,
+  EMAIL_CONFIRM_TOKEN_TTL_MS: 7 * 24 * 60 * 60 * 1000,
+  MAX_INBOUND_MAIL_BYTES: 256 * 1024,
 } as const;
 
 export interface AppRuntimeConfig {
@@ -33,6 +35,13 @@ export interface AppRuntimeConfig {
   trustedProxyIps: string[];
   staticDir: string;
   secureCookies: boolean;
+  mail: {
+    smtpPort: number | null;
+    smtpHost: string;
+    tlsCertFile: string;
+    tlsKeyFile: string;
+    inboundSecretFile: string;
+  };
 }
 
 export function loadAppConfig(overrides?: Partial<AppRuntimeConfig>): AppRuntimeConfig {
@@ -48,6 +57,12 @@ export function loadAppConfig(overrides?: Partial<AppRuntimeConfig>): AppRuntime
     (process.env["SECURE_COOKIES"] !== undefined
       ? process.env["SECURE_COOKIES"] === "true"
       : expectedOrigin.startsWith("https://"));
+
+  const smtpPortRaw = process.env["MAIL_SMTP_PORT"];
+  const smtpPort = smtpPortRaw === undefined || smtpPortRaw === "" ? null : Number(smtpPortRaw);
+  if (smtpPort !== null && !(Number.isInteger(smtpPort) && smtpPort >= 1 && smtpPort <= 65535)) {
+    throw new Error("MAIL_SMTP_PORT must be an integer from 1 to 65535");
+  }
 
   return {
     port,
@@ -65,6 +80,13 @@ export function loadAppConfig(overrides?: Partial<AppRuntimeConfig>): AppRuntime
     trustedProxyIps: overrides?.trustedProxyIps ?? trustedProxyRaw.split(",").map((s) => s.trim()).filter(Boolean),
     staticDir: overrides?.staticDir ?? process.env["STATIC_DIR"] ?? "/app/public",
     secureCookies,
+    mail: overrides?.mail ?? {
+      smtpPort,
+      smtpHost: process.env["MAIL_SMTP_HOST"] ?? host,
+      tlsCertFile: process.env["MAIL_TLS_CERT_FILE"] ?? "/run/secrets/mail-tls-cert",
+      tlsKeyFile: process.env["MAIL_TLS_KEY_FILE"] ?? "/run/secrets/mail-tls-key",
+      inboundSecretFile: process.env["MAIL_INBOUND_SECRET_FILE"] ?? "/run/secrets/mail-inbound-secret",
+    },
   };
 }
 
