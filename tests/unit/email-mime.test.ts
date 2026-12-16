@@ -1,0 +1,87 @@
+import { describe, expect, test } from "bun:test";
+import {
+  containsConfirmationNumber,
+  MailParseError,
+  parseMail,
+  singleFromAddress,
+  unfoldedValue,
+} from "../../src/email/mime.ts";
+
+const enc = (s: string) => new TextEncoder().encode(s);
+const mail = (s: string) => parseMail(enc(s));
+const NUM = "ABCD-1234-EFGH";
+
+describe("mail parsing", () => {
+  test("splits headers and body and keeps folded headers whole", () => {
+    const m = mail("From: a@example.jp\r\nSubject: a\r\n b\r\n\r\nhello");
+    expect(m.headers).toHaveLength(2);
+    expect(m.headers[1]!.raw).toBe("Subject: a\r\n b");
+    expect(m.headers[1]!.lowerName).toBe("subject");
+    expect(unfoldedValue(m.headers[1]!)).toBe("a b");
+    expect(new TextDecoder().decode(m.body)).toBe("hello");
+  });
+
+  test("accepts LF-only line endings", () => {
+    const m = mail("From: a@example.jp\nSubject: a\n b\n\nhello\nworld");
+    expect(m.headers[1]!.raw).toBe("Subject: a\r\n b");
+    expect(new TextDecoder().decode(m.body)).toBe("hello\r\nworld");
+  });
+
+  test("rejects a mail without a blank line", () => {
+    expect(() => mail("From: a@example.jp\r\nSubject: x\r\n")).toThrow(MailParseError);
+    expect(() => mail("From: a@example.jp\r\n\r\nx\0")).toThrow(MailParseError);
+  });
+
+  test("returns the single From address in lower case", () => {
+    const m = mail('From: "Yamada" <Taro@Example.JP>\r\n\r\nx');
+    expect(singleFromAddress(m)).toBe("taro@example.jp");
+    expect(singleFromAddress(mail("From:  Taro@Example.JP \r\n\r\nx"))).toBe("taro@example.jp");
+  });
+
+  test("rejects two From headers", () => {
+    expect(singleFromAddress(mail("From: a@example.jp\r\nFrom: b@example.jp\r\n\r\nx"))).toBeNull();
+  });
+
+  test("rejects two mailboxes in one From", () => {
+    expect(singleFromAddress(mail("From: a@example.jp, b@example.jp\r\n\r\nx"))).toBeNull();
+    expect(singleFromAddress(mail('From: "a, b" <a@example.jp>\r\n\r\nx'))).toBe("a@example.jp");
+  });
+
+  test("finds the number across a quoted-printable soft line break", () => {
+    const m = mail(
+      "From: a@example.jp\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nコード ABCD-12=\r\n34-EFGH です".replace(
+        "コード",
+        "=E3=82=B3=E3=83=BC=E3=83=89",
+      ),
+    );
+    expect(containsConfirmationNumber(m, NUM, { includeSubject: false })).toBe(true);
+  });
+
+  test("finds the number in a base64 HTML-only part", () => {
+    const html = "<p>ABCD<span>-</span>12<span>34</span>-EFGH</p>";
+    const b64 = Buffer.from(html).toString("base64");
+    const m = mail(
+      `From: a@example.jp\r\nContent-Type: multipart/alternative; boundary="b1"\r\n\r\n--b1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64}\r\n--b1--\r\n`,
+    );
+    expect(containsConfirmationNumber(m, NUM, { includeSubject: false })).toBe(true);
+  });
+
+  test("finds the number with full-width hyphens", () => {
+    const m = mail(
+      "From: a@example.jp\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nABCD－1234ーEFGH",
+    );
+    expect(containsConfirmationNumber(m, NUM, { includeSubject: false })).toBe(true);
+  });
+
+  test("ignores the subject unless asked", () => {
+    const subj = Buffer.from(`確認 ${NUM}`).toString("base64");
+    const m = mail(`From: a@example.jp\r\nSubject: =?UTF-8?B?${subj}?=\r\n\r\nnothing here`);
+    expect(containsConfirmationNumber(m, NUM, { includeSubject: false })).toBe(false);
+    expect(containsConfirmationNumber(m, NUM, { includeSubject: true })).toBe(true);
+  });
+
+  test("does not match a different number", () => {
+    const m = mail("From: a@example.jp\r\n\r\nABCD-1234-EFGI");
+    expect(containsConfirmationNumber(m, NUM, { includeSubject: true })).toBe(false);
+  });
+});
