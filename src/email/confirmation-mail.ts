@@ -1,5 +1,6 @@
 // Decides whether a received mail confirms "invited address x passkey" (design 5.4), and re-checks the
 // stored minimized mail later. DB-free: shared by the server and the offline verifier.
+import { sameMailbox } from "./address.ts";
 import {
   type DkimKey,
   type DkimSignature,
@@ -101,7 +102,7 @@ export async function checkConfirmationMail(
   try {
     const mail = parseConfirmationMail(raw);
     from = singleFromAddress(mail);
-    if (from === null || (opts.expectedFrom !== null && from !== opts.expectedFrom)) {
+    if (from === null || (opts.expectedFrom !== null && !sameMailbox(from, opts.expectedFrom))) {
       return { ok: false, code: "FROM_MISMATCH", from };
     }
     if (decodedSubject(mail) !== CONFIRMATION_SUBJECT) return { ok: false, code: "SUBJECT_MISMATCH", from };
@@ -192,7 +193,7 @@ export async function verifyStoredConfirmationMail(
     const key = parseDkimKeyRecord(keyRecord);
     if (!key || !(await verifyDkimSignature(mail, sig, key))) return { ok: false, reason: "DKIM_FAILED" };
     const from = singleFromAddress(mail);
-    if (from === null || from !== opts.expectedFrom) return { ok: false, reason: "FROM_MISMATCH" };
+    if (from === null || !sameMailbox(from, opts.expectedFrom)) return { ok: false, reason: "FROM_MISMATCH" };
     if (!sig.h.includes("subject") || decodedSubject(mail) !== CONFIRMATION_SUBJECT) {
       return { ok: false, reason: "SUBJECT_MISMATCH" };
     }

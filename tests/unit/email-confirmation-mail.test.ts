@@ -89,6 +89,21 @@ describe("confirmation mail", () => {
     expect(r.ok && r.keyRecord).toBe(txt);
   });
 
+  test("accepts a gmail.com From whose dots differ from the invited address", async () => {
+    const { resolve } = resolverOf({ "sel._domainkey.gmail.com": txt });
+    const r = await check(await sign(mail("taro.yamada@gmail.com"), "gmail.com"), "taroyamada@gmail.com", resolve);
+    expect(r).toMatchObject({ ok: true, from: "taro.yamada@gmail.com", nameClass: "domain" });
+    const ok = r as Extract<MailCheckResult, { ok: true }>;
+    const opts = { expectedFrom: "taroyamada@gmail.com", number: NUMBER, dkimDomain: "gmail.com", dkimSelector: "sel" };
+    expect(await verifyStoredConfirmationMail(ok.minimized, ok.keyRecord, opts)).toEqual({ ok: true, nameClass: "domain" });
+  });
+
+  test("keeps dots significant outside gmail.com", async () => {
+    const { resolve } = resolverOf({ "sel._domainkey.example.jp": txt });
+    const r = await check(await sign(mail("taro.yamada@example.jp"), "example.jp"), "taroyamada@example.jp", resolve);
+    expect(r).toEqual({ ok: false, code: "FROM_MISMATCH", from: "taro.yamada@example.jp" });
+  });
+
   test("accepts a company's own DKIM", async () => {
     const { resolve } = resolverOf({
       "sel._domainkey.sales-dept.example.co.jp": txt,
