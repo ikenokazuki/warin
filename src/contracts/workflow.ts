@@ -37,6 +37,7 @@ import { resolveActiveTsa, type TsaContext } from "../evidence/tsa-settings.ts";
 import { renderFinalPdf } from "../pdf/final-pdf.ts";
 import { stampPngSize } from "../pdf/incremental.ts";
 import { freezeContractPdf, type StampFieldRecord } from "../pdf/render.ts";
+import type { MailNotifier } from "../mail/notifier.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
 import { getBitcoinAnchorRow } from "../evidence/bitcoin/anchor-store.ts";
 import {
@@ -55,6 +56,7 @@ export interface WorkflowDeps {
   expectedOrigin: string;
   rpName: string;
   tsa: TsaContext;
+  mail?: Pick<MailNotifier, "afterConsent" | "contractCompleted">;
 }
 
 export interface ChatContact {
@@ -1458,6 +1460,9 @@ export async function confirmSigningIntent(
       signerKeyFingerprint: keyFingerprint,
       finalizeError: "FINALIZE_FAILED",
     };
+  } finally {
+    // Not awaited and never throws: a mail problem must not touch the consent's result.
+    deps.mail?.afterConsent(invite.contractId);
   }
 }
 

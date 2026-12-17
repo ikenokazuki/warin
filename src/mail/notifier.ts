@@ -118,9 +118,7 @@ export function createMailNotifier(d: {
     return { outcome, expiresAt: issued.expiresAt };
   }
 
-  return {
-    sendInvite: (i) => track(sendInvite(i)),
-    inviteUninvited: (contractId, actor) =>
+  const inviteUninvited: MailNotifier["inviteUninvited"] = (contractId, actor) =>
       track(
         (async () => {
           if (!sendingEnabled(db)) throw new MailSendingDisabledError();
@@ -142,8 +140,26 @@ export function createMailNotifier(d: {
           }
           return results;
         })()
-      ),
-    afterConsent: () => {},
+      );
+
+  return {
+    sendInvite: (i) => track(sendInvite(i)),
+    inviteUninvited,
+    afterConsent: (contractId) => {
+      try {
+        if (!sendingEnabled(db)) return;
+        const c = db.query("SELECT tenant_id, status FROM contracts WHERE id = ?1").get(contractId) as { tenant_id: string; status: string } | null;
+        if (!c || CLOSED.has(c.status)) return;
+        // Same loop as the issuer's bulk button (always limit: false); only the actor differs.
+        track(
+          inviteUninvited(contractId, { tenantId: c.tenant_id, userId: null, role: "system" }).catch((e) => {
+            console.error(`[mail] auto invite contract=${contractId} failed: ${e instanceof Error ? e.constructor.name : "ERROR"}`);
+          })
+        );
+      } catch (e) {
+        console.error(`[mail] auto invite contract=${contractId} failed: ${e instanceof Error ? e.constructor.name : "ERROR"}`);
+      }
+    },
     contractCompleted: () => {},
     resendCompletion: async () => [],
     idle: async () => {

@@ -113,6 +113,7 @@ export async function createTestEnv(
     expectedOrigin: TEST_ORIGIN,
     rpName: config.rpName,
     tsa: { dataDir: dir, secretsDir: config.tsaSecretsDir, ...(opts.tsa ? { overrides: opts.tsa } : {}) },
+    mail: mailNotifier,
   };
   return {
     dir,

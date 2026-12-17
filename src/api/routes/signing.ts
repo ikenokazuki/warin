@@ -37,6 +37,7 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
     expectedOrigin: services.config.expectedOrigin,
     rpName: services.config.rpName,
     tsa: tsaContextOf(services),
+    ...(services.mailNotifier ? { mail: services.mailNotifier } : {}),
   };
 }
 
