@@ -1,7 +1,7 @@
 // The one place that decides who gets which mail. Sign URLs, tokens and mail bodies never reach logs or audit rows.
 import type { Database } from "bun:sqlite";
 import { issueSignatureInvite } from "../auth/invitations.ts";
-import { auditInviteIssued, inviteMessageOf, loadInviteSubject } from "../contracts/invites.ts";
+import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../contracts/invites.ts";
 import { getEmailConfirmSettings } from "../email/store.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
@@ -14,6 +14,10 @@ export interface MailActor { tenantId: string; userId: string | null; role: stri
 export class MailSendingDisabledError extends Error {}
 export class MailResendLimitError extends Error {}
 export class SignerEmailRequiredError extends Error {}
+export class ContractNotFoundError extends Error {}
+export class ContractNotOpenError extends Error {}
+export class SignerAlreadySignedError extends Error {}
+export class SignerNotPendingError extends Error {}
 
 export interface MailNotifier {
   sendInvite(i: { contractId: string; contractSignerId: string; actor: MailActor; limit: boolean; now?: Date }): Promise<{ outcome: SendOutcome; expiresAt: string }>;
@@ -61,6 +65,9 @@ export function createMailNotifier(d: {
     if (!sendingEnabled(db)) throw new MailSendingDisabledError();
     const s = loadInviteSubject(db, { tenantId: i.actor.tenantId, contractId: i.contractId, contractSignerId: i.contractSignerId });
     const to = s.signerEmail;
+    if (s.status === "SIGNED" || s.status === "CANCELLED") throw new ContractNotOpenError();
+    if (s.signerStatus === "SIGNED") throw new SignerAlreadySignedError();
+    if (s.signerStatus === "DECLINED" || s.signerStatus === "REVOKED") throw new SignerNotPendingError();
     if (!to) throw new SignerEmailRequiredError();
     if (i.limit) {
       const since = (ms: number) => new Date(now.getTime() - ms).toISOString();
@@ -114,10 +121,22 @@ export function createMailNotifier(d: {
     inviteUninvited: (contractId, actor) =>
       track(
         (async () => {
+          if (!sendingEnabled(db)) throw new MailSendingDisabledError();
+          const c = db
+            .query("SELECT c.status, u.email_normalized AS creator_email FROM contracts c LEFT JOIN users u ON u.id = c.created_by_user_id WHERE c.id = ?1 AND c.tenant_id = ?2")
+            .get(contractId, actor.tenantId) as { status: string; creator_email: string | null } | null;
+          if (!c) throw new ContractNotFoundError();
+          if (c.status === "DRAFT") throw new InviteSubjectError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
+          if (c.status === "SIGNED" || c.status === "CANCELLED") throw new ContractNotOpenError();
+          if (!c.creator_email) throw new InviteSubjectError(400, "CREATOR_EMAIL_REQUIRED", "The contract creator must have an email address before inviting");
           const results: Array<{ contractSignerId: string; outcome: SendOutcome }> = [];
           for (const contractSignerId of uninvitedSignerIds(db, contractId)) {
-            const { outcome } = await sendInvite({ contractId, contractSignerId, actor, limit: false });
-            results.push({ contractSignerId, outcome });
+            try {
+              const { outcome } = await sendInvite({ contractId, contractSignerId, actor, limit: false });
+              results.push({ contractSignerId, outcome });
+            } catch (e) {
+              results.push({ contractSignerId, outcome: { ok: false, command: null, response: e instanceof Error ? e.constructor.name : "ERROR", retryable: false } });
+            }
           }
           return results;
         })()

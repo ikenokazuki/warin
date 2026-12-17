@@ -27,6 +27,7 @@ export interface InviteSubject {
   creatorEmail: string;
   signerName: string;
   signerEmail: string | null;
+  signerStatus: string;
 }
 
 export function loadInviteSubject(db: Database, i: { tenantId: string; contractId: string; contractSignerId: string }): InviteSubject {
@@ -35,7 +36,7 @@ export function loadInviteSubject(db: Database, i: { tenantId: string; contractI
       `SELECT cs.id, c.status, c.current_version, c.title, cd.frozen_pdf_sha256,
               c.sender_chat_service, c.sender_chat_id, t.name AS tenant_name,
               u.display_name AS creator_name, u.email_normalized AS creator_email,
-              si.display_name AS signer_name, si.email_normalized AS signer_email
+              si.display_name AS signer_name, si.email_normalized AS signer_email, cs.signer_status
        FROM contract_signers cs
        JOIN contracts c ON c.id = cs.contract_id
        JOIN tenants t ON t.id = c.tenant_id
@@ -47,7 +48,7 @@ export function loadInviteSubject(db: Database, i: { tenantId: string; contractI
     .get(i.contractSignerId, i.contractId, i.tenantId) as {
     id: string; status: string; current_version: number; title: string; frozen_pdf_sha256: string | null;
     sender_chat_service: string | null; sender_chat_id: string | null; tenant_name: string;
-    creator_name: string | null; creator_email: string | null; signer_name: string; signer_email: string | null;
+    creator_name: string | null; creator_email: string | null; signer_name: string; signer_email: string | null; signer_status: string;
   } | null;
   if (!r) throw new InviteSubjectError(404, "SIGNER_NOT_FOUND", "Signer not found");
   if (r.status === "DRAFT") throw new InviteSubjectError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
@@ -58,7 +59,7 @@ export function loadInviteSubject(db: Database, i: { tenantId: string; contractI
     id: r.id, tenantId: i.tenantId, contractId: i.contractId, status: r.status, currentVersion: r.current_version,
     title: r.title, frozenPdfSha256: r.frozen_pdf_sha256, senderChatService: r.sender_chat_service,
     senderChatId: r.sender_chat_id, tenantName: r.tenant_name, creatorName: r.creator_name,
-    creatorEmail: r.creator_email, signerName: r.signer_name, signerEmail: r.signer_email,
+    creatorEmail: r.creator_email, signerName: r.signer_name, signerEmail: r.signer_email, signerStatus: r.signer_status,
   };
 }
 

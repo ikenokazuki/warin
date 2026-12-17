@@ -23,7 +23,7 @@ import { bitcoinProofOf, evidenceRecordOf, latestFinalPdf, sealedEvidenceZip } f
 import { buildCompletionNoticeMessage } from "../../contracts/messages.ts";
 import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../../contracts/invites.ts";
 import { latestDelivery } from "../../mail/deliveries.ts";
-import { MailResendLimitError, MailSendingDisabledError, SignerEmailRequiredError } from "../../mail/notifier.ts";
+import { ContractNotFoundError, ContractNotOpenError, MailResendLimitError, SignerAlreadySignedError, SignerNotPendingError, MailSendingDisabledError, SignerEmailRequiredError } from "../../mail/notifier.ts";
 import { attachmentsEnabled, sendingEnabled } from "../../mail/settings.ts";
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
@@ -55,6 +55,10 @@ function mailHttpError(e: unknown): unknown {
   if (e instanceof InviteSubjectError) return new HttpError(e.status, e.code, e.message);
   if (e instanceof MailSendingDisabledError) return new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
   if (e instanceof SignerEmailRequiredError) return new HttpError(400, "SIGNER_EMAIL_REQUIRED", "署名者のメールアドレスがありません。");
+  if (e instanceof ContractNotFoundError) return new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+  if (e instanceof ContractNotOpenError) return new HttpError(409, "CONTRACT_NOT_OPEN", "この契約はすでに完了または取り消されています。");
+  if (e instanceof SignerAlreadySignedError) return new HttpError(409, "SIGNER_ALREADY_SIGNED", "この署名者はすでに署名しています。");
+  if (e instanceof SignerNotPendingError) return new HttpError(409, "SIGNER_NOT_PENDING", "この署名者は辞退または取り消されています。");
   if (e instanceof MailResendLimitError) return new HttpError(429, "MAIL_RESEND_LIMIT", "招待メールは 60 秒に 1 通まで、24 時間に 10 通までです。");
   return e;
 }

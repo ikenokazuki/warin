@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { decodeStrictCbor } from "../../src/crypto/canonicalization.ts";
+import { MailResendLimitError } from "../../src/mail/notifier.ts";
 import type { OutgoingMail, SendOutcome } from "../../src/mail/sender.ts";
 import { addFrozenContract, callApi, createFrozenContract, createTestEnv, enableMailForTest, sessionFor } from "../helpers/app-fixture.ts";
 
@@ -110,14 +111,40 @@ describe("mail invites", () => {
     try {
       await invite("email");
       env.db.query("UPDATE mail_deliveries SET status = 'unknown'").run();
-      const r = await env.mailNotifier.sendInvite({
-        contractId: fc.contractId,
-        contractSignerId: fc.signers[0]!.contractSignerId,
-        actor: { tenantId: fc.tenantId, userId: fc.ownerUserId, role: "owner" },
-        limit: true,
-        now: new Date(Date.now() + 61_000),
-      });
-      expect(r.outcome.ok).toBe(true);
+      const again = (ms: number) =>
+        env.mailNotifier.sendInvite({
+          contractId: fc.contractId,
+          contractSignerId: fc.signers[0]!.contractSignerId,
+          actor: { tenantId: fc.tenantId, userId: fc.ownerUserId, role: "owner" },
+          limit: true,
+          now: new Date(Date.now() + ms),
+        });
+      await expect(again(30_000)).rejects.toBeInstanceOf(MailResendLimitError);
+      expect((await again(61_000)).outcome.ok).toBe(true);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("refuses closed contracts, signed signers, unknown contracts and disabled sending", async () => {
+    const { env, fc, invite, session } = await setup();
+    try {
+      const err = async (res: Response) => ((await res.json()) as { error: string }).error;
+      env.db.query("UPDATE contract_signers SET signer_status = 'SIGNED'").run();
+      expect(await err(await invite("email"))).toBe("SIGNER_ALREADY_SIGNED");
+      env.db.query("UPDATE contract_signers SET signer_status = 'DECLINED'").run();
+      expect(await err(await invite("email"))).toBe("SIGNER_NOT_PENDING");
+      env.db.query("UPDATE contracts SET status = 'CANCELLED'").run();
+      const res = await invite("email");
+      expect(res.status).toBe(409);
+      expect(await err(res)).toBe("CONTRACT_NOT_OPEN");
+      const bulk = (id: string) => callApi(env.app, `/contracts/${id}/invites/email-uninvited`, { session, method: "POST" });
+      expect((await bulk("no-such-contract")).status).toBe(404);
+      expect(await err(await bulk(fc.contractId))).toBe("CONTRACT_NOT_OPEN");
+      env.db.query("UPDATE mail_send_settings SET enabled = 0").run();
+      const off = await bulk(fc.contractId);
+      expect(off.status).toBe(409);
+      expect(await err(off)).toBe("MAIL_SENDING_DISABLED");
     } finally {
       env.close();
     }
