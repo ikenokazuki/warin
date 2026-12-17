@@ -215,17 +215,19 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       const inviteRow = services.db
         .query(
           s.signer_status === "SIGNED"
-            ? "SELECT delivery_channel FROM signature_invites WHERE contract_signer_id = ?1 AND used_at IS NOT NULL ORDER BY used_at DESC LIMIT 1"
-            : "SELECT delivery_channel FROM signature_invites WHERE contract_signer_id = ?1 AND revoked_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+            ? "SELECT delivery_channel, expires_at FROM signature_invites WHERE contract_signer_id = ?1 AND used_at IS NOT NULL ORDER BY used_at DESC LIMIT 1"
+            : "SELECT delivery_channel, expires_at FROM signature_invites WHERE contract_signer_id = ?1 AND revoked_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
         )
-        .get(s.id) as { delivery_channel: string } | null;
+        .get(s.id) as { delivery_channel: string; expires_at: string } | null;
       const last = latestDelivery(services.db, { contractSignerId: s.id, kind: "invite" });
       return {
         ...s,
         emailConfirmation: shownEmailConfirmation(view),
         invite: {
           channel: inviteRow ? inviteRow.delivery_channel : null,
-          lastMail: last ? { status: last.status, at: last.createdAt, command: last.command, response: last.response } : null,
+          expiresAt: inviteRow ? inviteRow.expires_at : null,
+          // Only a mailed invite shows its mail result (not after the link was shown).
+          lastMail: last && inviteRow?.delivery_channel === "email" ? { status: last.status, at: last.createdAt, command: last.command, response: last.response } : null,
         },
       };
     });

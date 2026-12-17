@@ -80,6 +80,7 @@ export function getEmailConfirmSettings(db: Database): EmailConfirmSettings {
 export function setReceiveDomain(db: Database, domain: string | null, now: Date): void {
   const d = domain === null ? null : domain.trim().toLowerCase();
   if (d !== null && !HOSTNAME.test(d)) throw new Error("receive domain is not a valid host name");
+  if (d === getEmailConfirmSettings(db).receiveDomain) return; // same domain: keep sending and the test
   db.transaction(() => {
     db.query(
       "UPDATE email_confirm_settings SET receive_domain = ?, enabled = 0, test_passed_at = NULL, updated_at = ? WHERE id = 1"

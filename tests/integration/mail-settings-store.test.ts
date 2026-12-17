@@ -98,6 +98,14 @@ describe("mail settings store", () => {
     expect(getMailSendView(db)).toMatchObject({ enabled: false, testPassedAt: null, testPending: false });
     expect(checkSendTestCode(db, code, now)).toBe(false);
   });
+  test("saving the same mail domain again keeps sending on", () => {
+    const db = setup();
+    ready(db);
+    enable(db);
+    setReceiveDomain(db, "confirm.example.jp", now);
+    expect(getMailSendView(db)).toMatchObject({ enabled: true });
+    expect(getMailSendView(db).testPassedAt).not.toBeNull();
+  });
   test("a new DKIM key keeps the previous one for the DNS guide", () => {
     const db = setup();
     createDkimKey(db, mwk, now);

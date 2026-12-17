@@ -98,6 +98,27 @@ describe("mail settings API", () => {
     }
   });
 
+  test("changing routes refuse a stale re-authentication", async () => {
+    const { env, api } = await setup();
+    try {
+      await configure(api);
+      env.db.query("UPDATE sessions SET last_reauth_at = ?1").run(new Date(Date.now() - 60 * 60 * 1000).toISOString());
+      const calls: Array<[string, string, unknown?]> = [
+        ["/relay", "PUT", RELAY],
+        ["/dkim", "POST"],
+        ["/enabled", "PUT", { enabled: true, consent: true }],
+        ["/attachments", "PUT", { enabled: true, consent: true }],
+      ];
+      for (const [path, method, body] of calls) {
+        const res = await api(path, method, body);
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as { error: string }).error).toBe("REAUTH_REQUIRED");
+      }
+    } finally {
+      env.close();
+    }
+  });
+
   test("audit records the change without secrets", async () => {
     const { env, api } = await setup();
     try {

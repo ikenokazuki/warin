@@ -47,6 +47,7 @@ export function upyoTransportOptions(cfg: SmtpSendConfig): SmtpConfig {
     secure: cfg.security === "tls",
     requireTls: cfg.security === "starttls",
     pool: false,
+    localName: cfg.fromAddress.split("@").pop() ?? "localhost",
     ...(cfg.username ? { auth: { user: cfg.username, pass: cfg.password ?? "" } } : {}),
     dkim: {
       signatures: [
@@ -67,7 +68,7 @@ export function upyoMessageOf(cfg: SmtpSendConfig, mail: OutgoingMail): Message 
     to: mail.to,
     ...(mail.replyTo ? { replyTo: mail.replyTo } : {}),
     subject: mail.subject,
-    content: { text: mail.text },
+    content: { text: mail.text.replace(/\r?\n/g, "\r\n") },
     attachments: mail.attachments.map((a) => new File([a.bytes as BlobPart], a.filename, { type: a.contentType })),
     headers: { "Auto-Submitted": "auto-generated" },
   });

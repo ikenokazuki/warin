@@ -30,7 +30,7 @@ async function setup(opts: { outcome?: SendOutcome; enabled?: boolean; uninvited
     callApi(env.app, `/contracts/${fcx.contractId}/invites`, { session, body: { contractSignerId: fcx.signers[signerIdx]!.contractSignerId, deliveryChannel: channel } });
   const detail = async () => (await (await callApi(env.app, `/contracts/${fcx.contractId}`, { session })).json()) as {
     mailSending: { enabled: boolean };
-    signers: Array<{ invite: { channel: string | null; lastMail: { status: string; response: string | null } | null } }>;
+    signers: Array<{ invite: { channel: string | null; expiresAt: string | null; lastMail: { status: string; response: string | null } | null } }>;
   };
   return { env, fc: fcx, session, sent, invite, detail };
 }
@@ -89,6 +89,45 @@ describe("mail invites", () => {
       const res = await callApi(env.app, `/sign/${tokenOf(sent[0]!)}`, {});
       expect(((await res.json()) as { error: string }).error).toBe("INVITE_REVOKED");
       expect((await detail()).signers[0]!.invite.channel).toBe("link");
+    } finally {
+      env.close();
+    }
+  });
+
+  test("shows the expiry of the current invite and no mail result after the link was shown", async () => {
+    const { env, invite, detail } = await setup();
+    try {
+      await invite("email");
+      const past = "2020-01-01T00:00:00.000Z";
+      env.db.query("UPDATE signature_invites SET expires_at = ?1").run(past);
+      const d = (await detail()).signers[0]!.invite;
+      expect(d.expiresAt).toBe(past);
+      expect(d.lastMail?.status).toBe("sent");
+      await invite("link");
+      const after = (await detail()).signers[0]!.invite;
+      expect(after.channel).toBe("link");
+      expect(after.lastMail).toBeNull();
+      expect(after.expiresAt).not.toBe(past);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("limits resending to ten a day per signer", async () => {
+    const { env, fc, invite } = await setup();
+    try {
+      for (let i = 0; i < 10; i++) {
+        await env.mailNotifier.sendInvite({
+          contractId: fc.contractId,
+          contractSignerId: fc.signers[0]!.contractSignerId,
+          actor: { tenantId: fc.tenantId, userId: fc.ownerUserId, role: "owner" },
+          limit: true,
+          now: new Date(Date.now() - (11 - i) * 61_000),
+        });
+      }
+      const res = await invite("email");
+      expect(res.status).toBe(429);
+      expect(((await res.json()) as { error: string }).error).toBe("MAIL_RESEND_LIMIT");
     } finally {
       env.close();
     }

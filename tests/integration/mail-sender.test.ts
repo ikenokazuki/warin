@@ -70,6 +70,25 @@ describe("mail sender", () => {
     }
   });
 
+  test("sends line breaks as CRLF and keeps them when decoded", async () => {
+    const cap = startCaptureSmtp();
+    try {
+      await sendPlain(cfg, { ...baseMail, attachments: [], text: "一行目\n二行目\n三行目" }, cap);
+      const raw = new TextDecoder().decode(cap.messages[0]!);
+      expect(raw).not.toContain("=0A");
+      expect(raw).not.toContain("=0D");
+      const body = raw.slice(raw.indexOf("\r\n\r\n") + 4);
+      const decoded = body.replace(/=\r\n/g, "").replace(/=([0-9A-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      expect(new TextDecoder().decode(Uint8Array.from(decoded, (c) => c.charCodeAt(0)))).toContain("一行目\r\n二行目\r\n三行目");
+    } finally {
+      cap.stop();
+    }
+  });
+
+  test("announces itself with the mail domain in EHLO", () => {
+    expect(upyoTransportOptions(cfg).localName).toBe("confirm.example.jp");
+  });
+
   test("does not sign the same header twice", async () => {
     const cap = startCaptureSmtp();
     try {

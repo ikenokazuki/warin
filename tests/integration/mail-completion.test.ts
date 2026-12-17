@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { sha256Hex } from "../../src/crypto/hashing.ts";
 import { latestCompletionCertificatePdf, latestFinalPdf, sealedEvidenceZip } from "../../src/contracts/downloads.ts";
 import type { OutgoingMail, SendOutcome } from "../../src/mail/sender.ts";
+import { markStaleSending } from "../../src/mail/deliveries.ts";
+import { setAttachmentsEnabled } from "../../src/mail/settings.ts";
 import { callApi, createFrozenContract, createTestEnv, enableMailForTest, sessionFor, signAllParties } from "../helpers/app-fixture.ts";
 
 const PARTIES = [
@@ -183,6 +185,82 @@ describe("completion mail", () => {
       env.db.query("UPDATE mail_deliveries SET created_at = '2020-01-01T00:00:00.000Z'").run();
       await callApi(env.app, `/contracts/${fc.contractId}/mail/completion`, { method: "POST", session });
       expect(await flag()).toBe(false);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the one-per-minute resend limit counts the evidence mails too", async () => {
+    const { env, fc, session, done } = await setup({ attachments: true });
+    try {
+      await done();
+      env.db.query("UPDATE mail_deliveries SET created_at = '2020-01-01T00:00:00.000Z' WHERE kind = 'completion'").run();
+      expect((await callApi(env.app, `/contracts/${fc.contractId}/mail/completion`, { method: "POST", session })).status).toBe(429);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("turning attachments on later does not make an old contract resendable", async () => {
+    const { env, fc, session, done, sent } = await setup();
+    try {
+      await done();
+      const before = sent.length;
+      setAttachmentsEnabled(env.db, { enabled: true, consent: true }, new Date());
+      env.db.query("UPDATE mail_deliveries SET created_at = '2020-01-01T00:00:00.000Z'").run();
+      const detail = (await (await callApi(env.app, `/contracts/${fc.contractId}`, { session })).json()) as { mailSending: { completionResendable: boolean } };
+      expect(detail.mailSending.completionResendable).toBe(false);
+      const res = await callApi(env.app, `/contracts/${fc.contractId}/mail/completion`, { method: "POST", session });
+      expect(((await res.json()) as { results: unknown[] }).results).toEqual([]);
+      expect(sent.length).toBe(before);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the last consent does not wait for a relay that never answers, and the rows end unknown after a restart", async () => {
+    const env = await createTestEnv("mail-completion-hang", { mailSender: () => new Promise<SendOutcome>(() => {}) });
+    try {
+      enableMailForTest(env);
+      const fc = await createFrozenContract(env, { parties: PARTIES });
+      const r = await Promise.race([signAllParties(env, fc), Bun.sleep(5000).then(() => "timeout" as const)]);
+      expect(r).not.toBe("timeout");
+      const rows = () => env.db.query("SELECT status FROM mail_deliveries WHERE kind = 'completion'").all() as Array<{ status: string }>;
+      expect(rows().length).toBe(3);
+      expect(rows().every((x) => x.status === "sending")).toBe(true);
+      markStaleSending(env.db, new Date());
+      expect(rows().every((x) => x.status === "unknown")).toBe(true);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the last consent succeeds when the relay throws, and the rows end failed", async () => {
+    const env = await createTestEnv("mail-completion-throw", {
+      mailSender: async () => {
+        throw new Error("relay down");
+      },
+    });
+    try {
+      enableMailForTest(env);
+      const fc = await createFrozenContract(env, { parties: PARTIES });
+      await signAllParties(env, fc);
+      await env.mailNotifier.idle();
+      const rows = env.db.query("SELECT status FROM mail_deliveries WHERE kind = 'completion'").all() as Array<{ status: string }>;
+      expect(rows.length).toBe(3);
+      expect(rows.every((x) => x.status === "failed")).toBe(true);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("no completion mail rows while sending is off", async () => {
+    const { env, fc, done, sent } = await setup();
+    try {
+      env.db.query("UPDATE mail_send_settings SET enabled = 0 WHERE id = 1").run();
+      await done();
+      expect(sent).toHaveLength(0);
+      expect((env.db.query("SELECT COUNT(*) AS n FROM mail_deliveries WHERE contract_id = ?1").get(fc.contractId) as { n: number }).n).toBe(0);
     } finally {
       env.close();
     }

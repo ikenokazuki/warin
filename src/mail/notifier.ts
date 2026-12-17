@@ -49,9 +49,9 @@ export function uninvitedSignerIds(db: Database, contractId: string): string[] {
   ).map((r) => r.id);
 }
 
-/** Base64 body lines (76 characters plus CRLF per 57 bytes) plus the text in a worst-case encoding and the headers. */
+/** Base64 body lines (76 characters plus CRLF per 57 bytes) plus the text (Japanese in quoted-printable is about 3.2 times its UTF-8 bytes) and the headers. */
 export function estimatedMailBytes(textBytes: number, attachmentSizes: number[]): number {
-  return textBytes * 2 + 4096 + attachmentSizes.reduce((sum, n) => sum + Math.ceil(n / 57) * 78, 0);
+  return Math.ceil(textBytes * 3.2) + 4096 + attachmentSizes.reduce((sum, n) => sum + Math.ceil(n / 57) * 78, 0);
 }
 
 /** Signers' addresses in party order, then the creator's; lowercase, no repeats. */
@@ -68,6 +68,8 @@ export function completionRecipients(db: Database, contractId: string): string[]
 
 const COMPLETION_KINDS = (attach: boolean): Array<"completion" | "evidence"> => (attach ? ["completion", "evidence"] : ["completion"]);
 const needsSend = (db: Database, contractId: string, to: string, kind: "completion" | "evidence"): boolean => {
+  // Evidence mails exist only if attachments were on when the contract completed.
+  if (kind === "evidence" && !hasDelivery(db, contractId, "evidence")) return false;
   const st = latestDelivery(db, { contractId, kind, to })?.status;
   return st === undefined || st === "failed" || st === "unknown";
 };
@@ -299,7 +301,8 @@ export function createMailNotifier(d: {
       const c = db.query("SELECT status FROM contracts WHERE id = ?1 AND tenant_id = ?2").get(contractId, actor.tenantId) as { status: string } | null;
       if (!c) throw new ContractNotFoundError();
       if (c.status !== "SIGNED") throw new ContractNotCompletedError();
-      if (countDeliveriesSince(db, { contractId, kind: "completion", sinceIso: new Date(Date.now() - 60_000).toISOString() }) >= 1) throw new MailResendLimitError();
+      const sinceIso = new Date(Date.now() - 60_000).toISOString();
+      if (countDeliveriesSince(db, { contractId, kind: "completion", sinceIso }) + countDeliveriesSince(db, { contractId, kind: "evidence", sinceIso }) >= 1) throw new MailResendLimitError();
       if (!hasDelivery(db, contractId, "completion")) return [];
       return startCompletion(contractId, actor, (to, kind) => needsSend(db, contractId, to, kind)).then((rs) => rs.map(({ to, kind, outcome }) => ({ to, kind, outcome })));
     },
