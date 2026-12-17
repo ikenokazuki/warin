@@ -50,6 +50,7 @@ describe("Copyable messages", () => {
       evidenceZipSha256: "c".repeat(64),
       dashboardUrl: "https://example.jp/signer",
       signers: [],
+      attachments: "copy",
     });
     expect(msg).toContain("■ 署名した方のダッシュボード（パスキーで入れます）:\n  https://example.jp/signer");
   });
@@ -65,6 +66,7 @@ describe("Copyable messages", () => {
         { displayName: "佐藤 花子", email: "sato@example.jp", confirmedAt: "2026-12-13T01:00:00.000Z", signerKeyFingerprint: "0123456789abcdef".repeat(4) },
         { displayName: "鈴木 一郎", email: "suzuki@example.jp", confirmedAt: "2026-12-13T02:00:00.000Z", signerKeyFingerprint: "fedcba9876543210".repeat(4) },
       ],
+      attachments: "copy",
     });
     for (const s of [
       "b".repeat(64),
@@ -76,7 +78,7 @@ describe("Copyable messages", () => {
       "fedcba9876543210".repeat(4),
       "2026年12月13日 10:00:00（日本時間）",
       "2026年12月13日 11:00:00（日本時間）",
-      "最終 PDF を添付します",
+      "最終 PDF・合意締結証明書・証拠パッケージ（ZIP）を添付します",
       "記録として保存",
     ]) {
       expect(msg).toContain(s);

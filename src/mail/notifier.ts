@@ -1,13 +1,16 @@
 // The one place that decides who gets which mail. Sign URLs, tokens and mail bodies never reach logs or audit rows.
 import type { Database } from "bun:sqlite";
 import { issueSignatureInvite } from "../auth/invitations.ts";
+import { completionNoticeParts, latestCompletionCertificatePdf, latestFinalPdf } from "../contracts/downloads.ts";
 import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../contracts/invites.ts";
+import { buildCompletionNoticeMessage, buildEvidencePackageMessage, type AttachmentPart } from "../contracts/messages.ts";
+import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { getEmailConfirmSettings } from "../email/store.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
-import { countDeliveriesSince, finishDelivery, startDelivery, type MailKind } from "./deliveries.ts";
-import type { MailSenderFactory, SendOutcome } from "./sender.ts";
-import { sendConfigOf, sendingEnabled } from "./settings.ts";
+import { countDeliveriesSince, finishDelivery, hasDelivery, latestDelivery, startDelivery, type MailKind } from "./deliveries.ts";
+import type { MailAttachment, MailSenderFactory, OutgoingMail, SendOutcome } from "./sender.ts";
+import { attachmentsEnabled, sendConfigOf, sendingEnabled } from "./settings.ts";
 
 const CLOSED = new Set(["SIGNED", "CANCELLED", "SUPERSEDED"]);
 
@@ -15,6 +18,7 @@ export interface MailActor { tenantId: string; userId: string | null; role: stri
 
 export class MailSendingDisabledError extends Error {}
 export class MailResendLimitError extends Error {}
+export class ContractNotCompletedError extends Error {}
 export class SignerEmailRequiredError extends Error {}
 export class ContractNotFoundError extends Error {}
 export class ContractNotOpenError extends Error {}
@@ -26,7 +30,7 @@ export interface MailNotifier {
   inviteUninvited(contractId: string, actor: MailActor): Promise<Array<{ contractSignerId: string; outcome: SendOutcome }>>;
   afterConsent(contractId: string): void;
   contractCompleted(contractId: string): void;
-  resendCompletion(contractId: string, actor: MailActor): Promise<SendOutcome[]>;
+  resendCompletion(contractId: string, actor: MailActor): Promise<Array<{ to: string; kind: "completion" | "evidence"; outcome: SendOutcome }>>;
   idle(): Promise<void>;
 }
 
@@ -45,6 +49,40 @@ export function uninvitedSignerIds(db: Database, contractId: string): string[] {
   ).map((r) => r.id);
 }
 
+/** Base64 body lines (76 characters plus CRLF per 57 bytes) plus the text in a worst-case encoding and the headers. */
+export function estimatedMailBytes(textBytes: number, attachmentSizes: number[]): number {
+  return textBytes * 2 + 4096 + attachmentSizes.reduce((sum, n) => sum + Math.ceil(n / 57) * 78, 0);
+}
+
+/** Signers' addresses in party order, then the creator's; lowercase, no repeats. */
+export function completionRecipients(db: Database, contractId: string): string[] {
+  const rows = db
+    .query(
+      `SELECT si.email_normalized AS email FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
+       WHERE cs.contract_id = ?1 ORDER BY cs.sequence ASC`
+    )
+    .all(contractId) as Array<{ email: string | null }>;
+  const creator = db.query("SELECT u.email_normalized AS email FROM contracts c JOIN users u ON u.id = c.created_by_user_id WHERE c.id = ?1").get(contractId) as { email: string | null } | null;
+  return [...new Set([...rows, creator ?? { email: null }].flatMap((r) => (r.email ? [r.email.toLowerCase()] : [])))];
+}
+
+const COMPLETION_KINDS = (attach: boolean): Array<"completion" | "evidence"> => (attach ? ["completion", "evidence"] : ["completion"]);
+const needsSend = (db: Database, contractId: string, to: string, kind: "completion" | "evidence"): boolean => {
+  const st = latestDelivery(db, { contractId, kind, to })?.status;
+  return st === undefined || st === "failed" || st === "unknown";
+};
+
+/** The issuer's resend button: sending on, contract completed, and some recipient's latest completion mail is not sent. */
+export function completionResendable(db: Database, contractId: string): boolean {
+  if (!sendingEnabled(db)) return false;
+  const c = db.query("SELECT status FROM contracts WHERE id = ?1").get(contractId) as { status: string } | null;
+  if (c?.status !== "SIGNED" || !hasDelivery(db, contractId, "completion")) return false;
+  const kinds = COMPLETION_KINDS(attachmentsEnabled(db));
+  return completionRecipients(db, contractId).some((to) => kinds.some((k) => needsSend(db, contractId, to, k)));
+}
+
+const SEND_TIMEOUT_MS = 120_000;
+
 export function createMailNotifier(d: {
   db: Database;
   blobStore: EncryptedBlobStore;
@@ -61,6 +99,43 @@ export function createMailNotifier(d: {
     p.then(done, done);
     return p;
   };
+
+  /** Sends one mail, closes its delivery row (a throwing or silent sender counts as failed) and audits it; bodies never leave here. */
+  async function sendAndRecord(
+    cfg: NonNullable<ReturnType<typeof sendConfigOf>>,
+    deliveryId: string,
+    mail: OutgoingMail,
+    a: { tenantId: string; actor: MailActor; objectType: string; objectId: string; documentVersion: number; documentSha256: string | null; meta: Record<string, unknown> }
+  ): Promise<SendOutcome> {
+    let outcome: SendOutcome;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      outcome = await Promise.race([
+        d.createSender(cfg)(mail),
+        new Promise<SendOutcome>((resolve) => {
+          timer = setTimeout(() => resolve({ ok: false, command: null, response: "send timed out", retryable: true }), SEND_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (e) {
+      outcome = { ok: false, command: null, response: e instanceof Error ? e.message : String(e), retryable: true };
+    } finally {
+      clearTimeout(timer);
+    }
+    finishDelivery(db, deliveryId, outcome, new Date());
+    appendAuditEvent(db, {
+      tenantId: a.tenantId,
+      actorId: a.actor.userId,
+      actorRole: a.actor.role,
+      ...(a.actor.authMethod ? { authMethod: a.actor.authMethod } : {}),
+      eventType: outcome.ok ? "MAIL_SENT" : "MAIL_SEND_FAILED",
+      objectType: a.objectType,
+      objectId: a.objectId,
+      documentVersion: a.documentVersion,
+      documentSha256: a.documentSha256,
+      metadata: outcome.ok ? { ...a.meta, messageId: outcome.messageId } : { ...a.meta, command: outcome.command, response: outcome.response.slice(0, 500) },
+    });
+    return outcome;
+  }
 
   async function sendInvite(i: Parameters<MailNotifier["sendInvite"]>[0]) {
     const now = i.now ?? new Date();
@@ -87,35 +162,92 @@ export function createMailNotifier(d: {
     const text = inviteMessageOf(s, `${d.expectedOrigin}/sign/${issued.rawToken}`, issued.expiresAt);
 
     const deliveryId = startDelivery(db, { tenantId: s.tenantId, contractId: s.contractId, contractSignerId: s.id, kind: "invite", to }, now);
-    let outcome: SendOutcome;
-    try {
-      outcome = await d.createSender(cfg)({
-        to,
-        replyTo: s.creatorEmail,
-        subject: `【署名のお願い】${s.title.replace(/[\r\n]+/g, " ")}`,
-        text,
-        attachments: [],
-      });
-    } catch (e) {
-      outcome = { ok: false, command: null, response: e instanceof Error ? e.message : String(e), retryable: true };
-    }
-    finishDelivery(db, deliveryId, outcome, new Date());
-    appendAuditEvent(db, {
-      tenantId: s.tenantId,
-      actorId: i.actor.userId,
-      actorRole: i.actor.role,
-      ...(i.actor.authMethod ? { authMethod: i.actor.authMethod } : {}),
-      eventType: outcome.ok ? "MAIL_SENT" : "MAIL_SEND_FAILED",
-      objectType: "contract_signer",
-      objectId: s.id,
-      documentVersion: s.currentVersion,
-      documentSha256: s.frozenPdfSha256,
-      metadata: outcome.ok
-        ? { kind: "invite", contractSignerId: s.id, to, messageId: outcome.messageId }
-        : { kind: "invite", contractSignerId: s.id, to, command: outcome.command, response: outcome.response.slice(0, 500) },
-    });
+    const outcome = await sendAndRecord(
+      cfg,
+      deliveryId,
+      { to, replyTo: s.creatorEmail, subject: `【署名のお願い】${s.title.replace(/[\r\n]+/g, " ")}`, text, attachments: [] },
+      { tenantId: s.tenantId, actor: i.actor, objectType: "contract_signer", objectId: s.id, documentVersion: s.currentVersion, documentSha256: s.frozenPdfSha256, meta: { kind: "invite", contractSignerId: s.id, to } }
+    );
     console.error(`[mail] invite contract=${s.contractId} signer=${s.id} ${outcome.ok ? "sent" : "failed"}`);
     return { outcome, expiresAt: issued.expiresAt };
+  }
+
+  type Kind = "completion" | "evidence";
+  type Job = { to: string; kind: Kind; deliveryId: string };
+
+  /**
+   * Everything up to the first await: reads what the mails say, then writes every delivery row it will send.
+   * Throws before any row exists when something cannot be read, so a later finalize can still send.
+   */
+  function startCompletion(contractId: string, actor: MailActor, want: (to: string, kind: Kind) => boolean): Promise<Array<Job & { outcome: SendOutcome }>> {
+    const c = db
+      .query(
+        `SELECT c.tenant_id, c.current_version, t.name AS tenant_name, u.email_normalized AS creator_email, cd.frozen_pdf_sha256
+         FROM contracts c JOIN tenants t ON t.id = c.tenant_id LEFT JOIN users u ON u.id = c.created_by_user_id
+         LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version WHERE c.id = ?1`
+      )
+      .get(contractId) as { tenant_id: string; current_version: number; tenant_name: string; creator_email: string | null; frozen_pdf_sha256: string | null } | null;
+    const receiveDomain = getEmailConfirmSettings(db).receiveDomain;
+    const cfg = c && receiveDomain ? sendConfigOf(db, d.dataMwk32, { receiveDomain, fromName: c.tenant_name }) : null;
+    if (!c || !cfg) throw new MailSendingDisabledError();
+    const parts = completionNoticeParts({ db, blobStore: d.blobStore }, contractId, `${d.expectedOrigin}/signer`);
+    if (!parts) throw new ContractNotCompletedError();
+    const attach = attachmentsEnabled(db);
+    const max = d.maxMessageBytes ?? APP_PROTOCOL_CONSTANTS.MAIL_MAX_MESSAGE_BYTES;
+    const subjectTitle = parts.input.contractTitle.replace(/[\r\n]+/g, " ");
+    const mails: Record<Kind, Omit<OutgoingMail, "to">> = {
+      completion: { replyTo: c.creator_email, subject: `【締結完了のお知らせ】${subjectTitle}`, text: "", attachments: [] },
+      evidence: { replyTo: c.creator_email, subject: `【証拠パッケージ】${subjectTitle}`, text: "", attachments: [] },
+    };
+    const textOf = (a: Parameters<typeof buildCompletionNoticeMessage>[0]["attachments"]) => buildCompletionNoticeMessage({ ...parts.input, attachments: a });
+    if (!attach) {
+      mails.completion.text = textOf("none");
+    } else {
+      const cert = latestCompletionCertificatePdf({ db, blobStore: d.blobStore }, contractId);
+      const pdf = latestFinalPdf({ db, blobStore: d.blobStore }, contractId);
+      const candidates: Array<{ part: AttachmentPart; file: MailAttachment }> = [
+        ...(cert ? [{ part: "certificate" as const, file: { filename: "合意締結証明書.pdf", contentType: "application/pdf", bytes: cert.bytes } }] : []),
+        ...(pdf ? [{ part: "final_pdf" as const, file: { filename: pdf.filename, contentType: "application/pdf", bytes: pdf.bytes } }] : []),
+      ];
+      const attached: typeof candidates = [];
+      for (const cand of candidates) {
+        const trial = [...attached, cand];
+        const text = textOf({ attached: trial.map((x) => x.part), dropped: candidates.filter((x) => !trial.includes(x)).map((x) => x.part) });
+        if (estimatedMailBytes(Buffer.byteLength(text), trial.map((x) => x.file.bytes.length)) <= max) attached.push(cand);
+      }
+      mails.completion.text = textOf({ attached: attached.map((x) => x.part), dropped: candidates.filter((x) => !attached.includes(x)).map((x) => x.part) });
+      mails.completion.attachments = attached.map((x) => x.file);
+      const evText = (zipAttached: boolean) =>
+        buildEvidencePackageMessage({ contractTitle: parts.input.contractTitle, evidenceZipSha256: parts.zip.sha256, attached: zipAttached, dashboardUrl: parts.input.dashboardUrl, verifyUrl: `${d.expectedOrigin}/verify` });
+      const fits = estimatedMailBytes(Buffer.byteLength(evText(true)), [parts.zip.bytes.length]) <= max;
+      mails.evidence.text = evText(fits);
+      if (fits) mails.evidence.attachments = [{ filename: parts.zip.filename, contentType: "application/zip", bytes: parts.zip.bytes }];
+    }
+
+    const jobs: Job[] = [];
+    for (const to of completionRecipients(db, contractId)) {
+      for (const kind of COMPLETION_KINDS(attach)) {
+        if (want(to, kind)) jobs.push({ to, kind, deliveryId: startDelivery(db, { tenantId: c.tenant_id, contractId, contractSignerId: null, kind, to }, new Date()) });
+      }
+    }
+    return track(
+      (async () => {
+        const results: Array<Job & { outcome: SendOutcome }> = [];
+        for (const j of jobs) {
+          let outcome: SendOutcome;
+          try {
+            outcome = await sendAndRecord(cfg, j.deliveryId, { to: j.to, ...mails[j.kind] }, {
+              tenantId: c.tenant_id, actor, objectType: "contract", objectId: contractId, documentVersion: c.current_version, documentSha256: c.frozen_pdf_sha256, meta: { kind: j.kind, to: j.to },
+            });
+          } catch (e) {
+            outcome = { ok: false, command: null, response: e instanceof Error ? e.constructor.name : "ERROR", retryable: true };
+          }
+          if (!outcome.ok) console.error(`[mail] ${j.kind} contract=${contractId} failed`);
+          results.push({ ...j, outcome });
+        }
+        return results;
+      })()
+    );
   }
 
   const inviteUninvited: MailNotifier["inviteUninvited"] = (contractId, actor) =>
@@ -162,8 +294,23 @@ export function createMailNotifier(d: {
         console.error(`[mail] auto invite contract=${contractId} failed: ${e instanceof Error ? e.constructor.name : "ERROR"}`);
       }
     },
-    contractCompleted: () => {},
-    resendCompletion: async () => [],
+    contractCompleted: (contractId) => {
+      try {
+        if (!sendingEnabled(db) || hasDelivery(db, contractId, "completion")) return;
+        startCompletion(contractId, { tenantId: "", userId: null, role: "system" }, () => true).catch(() => {});
+      } catch (e) {
+        console.error(`[mail] completion contract=${contractId} failed: ${e instanceof Error ? e.constructor.name : "ERROR"}`);
+      }
+    },
+    resendCompletion: async (contractId, actor) => {
+      if (!sendingEnabled(db)) throw new MailSendingDisabledError();
+      const c = db.query("SELECT status FROM contracts WHERE id = ?1 AND tenant_id = ?2").get(contractId, actor.tenantId) as { status: string } | null;
+      if (!c) throw new ContractNotFoundError();
+      if (c.status !== "SIGNED") throw new ContractNotCompletedError();
+      if (countDeliveriesSince(db, { contractId, kind: "completion", sinceIso: new Date(Date.now() - 60_000).toISOString() }) >= 1) throw new MailResendLimitError();
+      if (!hasDelivery(db, contractId, "completion")) return [];
+      return startCompletion(contractId, actor, (to, kind) => needsSend(db, contractId, to, kind)).then((rs) => rs.map(({ to, kind, outcome }) => ({ to, kind, outcome })));
+    },
     idle: async () => {
       while (inflight.size > 0) await Promise.allSettled([...inflight]);
     },

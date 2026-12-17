@@ -48,6 +48,7 @@ export function buildCompletionNoticeMessage(i: {
   evidenceZipSha256: string;
   dashboardUrl: string;
   signers: Array<{ displayName: string; email: string; confirmedAt: string; signerKeyFingerprint: string }>;
+  attachments: "copy" | "none" | { attached: AttachmentPart[]; dropped: AttachmentPart[] };
 }): string {
   return [
     `【締結完了のお知らせ】${i.contractTitle}`,
@@ -71,6 +72,41 @@ export function buildCompletionNoticeMessage(i: {
       `   ${s.signerKeyFingerprint}`,
     ]),
     "",
-    "最終 PDF を添付します。証拠パッケージは発行者が保管し、上の SHA-256 で同一性を確かめられます。この連絡を記録として保存してください。",
+    completionClosing(i.attachments),
+  ].join("\n");
+}
+
+export type AttachmentPart = "certificate" | "final_pdf";
+const PART_NAME: Record<AttachmentPart, string> = { certificate: "合意締結証明書", final_pdf: "最終 PDF" };
+const SAVE = "この連絡を記録として保存してください。";
+
+function completionClosing(a: "copy" | "none" | { attached: AttachmentPart[]; dropped: AttachmentPart[] }): string {
+  if (a === "copy") return `最終 PDF・合意締結証明書・証拠パッケージ（ZIP）を添付します。${SAVE}`;
+  if (a === "none" || a.attached.length === 0) return `最終 PDF・合意締結証明書・証拠パッケージ（ZIP）は、上のダッシュボードから保存してください。${SAVE}`;
+  const names = (["final_pdf", "certificate"] as const).filter((p) => a.attached.includes(p)).map((p) => PART_NAME[p]);
+  const lead = `${names.join(" と ")}を添付します。証拠パッケージ（ZIP）は別のメールでお送りします。${SAVE}`;
+  return a.dropped.length === 0 ? lead : `${lead}\n大きいため添付していないもの（${a.dropped.map((p) => PART_NAME[p]).join("・")}）は、上のダッシュボードから保存してください。`;
+}
+
+export function buildEvidencePackageMessage(i: {
+  contractTitle: string;
+  evidenceZipSha256: string;
+  attached: boolean;
+  dashboardUrl: string;
+  verifyUrl: string;
+}): string {
+  return [
+    `【証拠パッケージ】${i.contractTitle}`,
+    "",
+    `■ 契約名: ${i.contractTitle}`,
+    "■ 証拠パッケージ（ZIP）の SHA-256:",
+    `  ${i.evidenceZipSha256}`,
+    "",
+    `■ 確かめ方: ${i.verifyUrl} の検証画面に ZIP と上の SHA-256 を入れてください。検証プログラムでも確かめられます。`,
+    "",
+    i.attached
+      ? "証拠パッケージ（ZIP）を添付します。"
+      : `証拠パッケージ（ZIP）は大きいため添付していません。次のダッシュボードから保存してください。\n  ${i.dashboardUrl}`,
+    "このメールと添付を記録として保存してください。",
   ].join("\n");
 }

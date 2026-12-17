@@ -19,11 +19,11 @@ import {
   type WorkflowDeps,
 } from "../../contracts/workflow.ts";
 import { pendingEmailConfirmation, sealedEmailConfirmation, shownEmailConfirmation, signerEmailStateForInvite } from "../../contracts/email-confirmation.ts";
-import { bitcoinProofOf, evidenceRecordOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
+import { bitcoinProofOf, completionNoticeParts, evidenceRecordOf, latestCompletionCertificatePdf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
 import { buildCompletionNoticeMessage } from "../../contracts/messages.ts";
 import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../../contracts/invites.ts";
 import { latestDelivery } from "../../mail/deliveries.ts";
-import { ContractNotFoundError, ContractNotOpenError, MailResendLimitError, SignerAlreadySignedError, SignerNotPendingError, MailSendingDisabledError, SignerEmailRequiredError } from "../../mail/notifier.ts";
+import { completionResendable, ContractNotCompletedError, ContractNotFoundError, ContractNotOpenError, MailResendLimitError, SignerAlreadySignedError, SignerNotPendingError, MailSendingDisabledError, SignerEmailRequiredError } from "../../mail/notifier.ts";
 import { attachmentsEnabled, sendingEnabled } from "../../mail/settings.ts";
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
@@ -57,10 +57,11 @@ function mailHttpError(e: unknown): unknown {
   if (e instanceof MailSendingDisabledError) return new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
   if (e instanceof SignerEmailRequiredError) return new HttpError(400, "SIGNER_EMAIL_REQUIRED", "署名者のメールアドレスがありません。");
   if (e instanceof ContractNotFoundError) return new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+  if (e instanceof ContractNotCompletedError) return new HttpError(409, "CONTRACT_NOT_COMPLETED", "この契約はまだ締結が完了していません。");
   if (e instanceof ContractNotOpenError) return new HttpError(409, "CONTRACT_NOT_OPEN", "この契約はすでに完了または取り消されています。");
   if (e instanceof SignerAlreadySignedError) return new HttpError(409, "SIGNER_ALREADY_SIGNED", "この署名者はすでに署名しています。");
   if (e instanceof SignerNotPendingError) return new HttpError(409, "SIGNER_NOT_PENDING", "この署名者は辞退または取り消されています。");
-  if (e instanceof MailResendLimitError) return new HttpError(429, "MAIL_RESEND_LIMIT", "招待メールは 60 秒に 1 通まで、24 時間に 10 通までです。");
+  if (e instanceof MailResendLimitError) return new HttpError(429, "MAIL_RESEND_LIMIT", "同じメールは 60 秒に 1 回までです（招待は 24 時間に 10 通まで）。");
   return e;
 }
 
@@ -258,7 +259,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       contract,
       documents,
       signers: signersShown,
-      mailSending: { enabled: sendingEnabled(services.db), attachEnabled: attachmentsEnabled(services.db) },
+      mailSending: { enabled: sendingEnabled(services.db), attachEnabled: attachmentsEnabled(services.db), completionResendable: completionResendable(services.db, id) },
       stampFields,
       certificates,
       evidence,
@@ -641,6 +642,22 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     }
   });
 
+  r.post("/:id/mail/completion", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const notifier = services.mailNotifier;
+    if (!notifier) throw new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
+    try {
+      const results = await notifier.resendCompletion(c.req.param("id"), {
+        tenantId: session.tenantId, userId: session.userId, role: session.role, authMethod: session.authMethod,
+      });
+      return c.json({
+        results: results.map((x) => ({ to: x.to, kind: x.kind, ok: x.outcome.ok, ...(x.outcome.ok ? {} : { command: x.outcome.command, response: x.outcome.response }) })),
+      });
+    } catch (e) {
+      throw mailHttpError(e);
+    }
+  });
+
   // Lets the issuer retry when the last consent was recorded but the final PDF or the evidence could not be made.
   r.post("/:id/finalize", async (c) => {
     const session = requireSession(c, ["owner", "admin"]);
@@ -754,17 +771,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
     const latest = certs[0]!;
     if (format === "pdf") {
-      const pdfBytes = services.blobStore.getBlob(
-        latest.certificate_pdf_blob_ref,
-        latest.certificate_pdf_wrapped_dek,
-        {
-          tenantId: session.tenantId,
-          objectId: latest.id,
-          version: latest.certificate_version,
-          contentType: "application/pdf",
-        },
-        latest.certificate_pdf_sha256
-      );
+      const pdfBytes = latestCompletionCertificatePdf(services, id)!.bytes;
       return new Response(pdfBytes.slice().buffer, {
         status: 200,
         headers: {
@@ -828,55 +835,13 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const session = requireSession(c);
     const id = c.req.param("id");
     const contract = services.db
-      .query("SELECT title, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { title: string; current_version: number } | null;
+      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
+      .get(id, session.tenantId);
     if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
 
-    const pkg = services.db
-      .query(
-        "SELECT id, manifest_cbor, package_storage_key, package_wrapped_dek_json FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2"
-      )
-      .get(id, contract.current_version) as {
-      id: string;
-      manifest_cbor: Uint8Array;
-      package_storage_key: string;
-      package_wrapped_dek_json: string;
-    } | null;
-    if (!pkg) throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "The contract has not been completed yet");
-
-    const zipBytes = services.blobStore.getBlob(pkg.package_storage_key, pkg.package_wrapped_dek_json, {
-      tenantId: session.tenantId,
-      objectId: pkg.id,
-      version: contract.current_version,
-      contentType: "application/zip",
-    });
-    const manifest = decodeStrictCbor<EvidenceManifest>(new Uint8Array(pkg.manifest_cbor));
-    const emails = new Map(
-      (
-        services.db
-          .query(
-            `SELECT cs.id, si.email_normalized FROM contract_signers cs
-             JOIN signer_identities si ON si.id = cs.signer_identity_id WHERE cs.contract_id = ?1`
-          )
-          .all(id) as Array<{ id: string; email_normalized: string | null }>
-      ).map((r) => [r.id, r.email_normalized ?? ""])
-    );
-
-    return c.json({
-      message: buildCompletionNoticeMessage({
-        contractTitle: contract.title,
-        finalPdfSha256: manifest.final_pdf.sha256,
-        frozenPdfSha256: manifest.frozen_pdf.sha256,
-        evidenceZipSha256: sha256Hex(zipBytes),
-        dashboardUrl: `${services.config.expectedOrigin}/signer`,
-        signers: manifest.signers.map((s) => ({
-          displayName: s.declared_name || s.display_name,
-          email: emails.get(s.signer_id) ?? "",
-          confirmedAt: s.consent.confirmed_at,
-          signerKeyFingerprint: s.consent.signer_key_fingerprint,
-        })),
-      }),
-    });
+    const parts = completionNoticeParts(services, id, `${services.config.expectedOrigin}/signer`);
+    if (!parts) throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "The contract has not been completed yet");
+    return c.json({ message: buildCompletionNoticeMessage({ ...parts.input, attachments: "copy" }) });
   });
 
   r.get("/:id/evidence", (c) => {

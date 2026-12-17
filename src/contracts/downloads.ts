@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { sha256Hex } from "../crypto/hashing.ts";
 import { getBitcoinAnchorRow } from "../evidence/bitcoin/anchor-store.ts";
+import { decodeStrictCbor } from "../crypto/canonicalization.ts";
+import type { EvidenceManifest } from "../evidence/package.ts";
 import type { ApiServices } from "../api/types.ts";
 
 type Deps = Pick<ApiServices, "db" | "blobStore">;
@@ -78,6 +80,35 @@ export function sealedEvidenceZip(
   return { bytes, sha256: sha256Hex(bytes), filename: `evidence-contract-${contractId}.zip` };
 }
 
+/** The latest completion certificate PDF of the contract, if one was issued. */
+export function latestCompletionCertificatePdf(
+  deps: Deps,
+  contractId: string
+): { bytes: Uint8Array; sha256: string; certificateVersion: number } | null {
+  const c = deps.db
+    .query(
+      `SELECT ct.id, ct.certificate_version, ct.certificate_pdf_blob_ref, ct.certificate_pdf_wrapped_dek, ct.certificate_pdf_sha256, k.tenant_id
+       FROM agreement_completion_certificates ct JOIN contracts k ON k.id = ct.contract_id
+       WHERE ct.contract_id = ?1 ORDER BY ct.certificate_version DESC LIMIT 1`
+    )
+    .get(contractId) as {
+    id: string;
+    certificate_version: number;
+    certificate_pdf_blob_ref: string;
+    certificate_pdf_wrapped_dek: string;
+    certificate_pdf_sha256: string;
+    tenant_id: string;
+  } | null;
+  if (!c) return null;
+  const bytes = deps.blobStore.getBlob(
+    c.certificate_pdf_blob_ref,
+    c.certificate_pdf_wrapped_dek,
+    { tenantId: c.tenant_id, objectId: c.id, version: c.certificate_version, contentType: "application/pdf" },
+    c.certificate_pdf_sha256
+  );
+  return { bytes, sha256: c.certificate_pdf_sha256, certificateVersion: c.certificate_version };
+}
+
 /** The OpenTimestamps proof of the contract's current evidence package, if the anchor has one. */
 export function bitcoinProofOf(db: Database, contractId: string): Uint8Array | null {
   const contract = db.query("SELECT current_version FROM contracts WHERE id = ?1").get(contractId) as { current_version: number } | null;
@@ -94,4 +125,38 @@ export function evidenceRecordOf(db: Database, contractId: string): Uint8Array |
     )
     .get(contractId) as { record_der: Uint8Array } | null;
   return row ? new Uint8Array(row.record_der) : null;
+}
+
+/** What the completion notice says, from the sealed manifest; null until the evidence package exists. */
+export function completionNoticeParts(deps: Deps, contractId: string, dashboardUrl: string) {
+  const contract = deps.db.query("SELECT title, current_version FROM contracts WHERE id = ?1").get(contractId) as { title: string; current_version: number } | null;
+  const zip = contract ? sealedEvidenceZip(deps, contractId) : null;
+  if (!contract || !zip) return null;
+  const pkg = deps.db
+    .query("SELECT manifest_cbor FROM evidence_packages WHERE contract_id = ?1 AND document_version = ?2")
+    .get(contractId, contract.current_version) as { manifest_cbor: Uint8Array };
+  const manifest = decodeStrictCbor<EvidenceManifest>(new Uint8Array(pkg.manifest_cbor));
+  const emails = new Map(
+    (
+      deps.db
+        .query("SELECT cs.id, si.email_normalized FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id WHERE cs.contract_id = ?1")
+        .all(contractId) as Array<{ id: string; email_normalized: string | null }>
+    ).map((r) => [r.id, r.email_normalized ?? ""])
+  );
+  return {
+    zip,
+    input: {
+      contractTitle: contract.title,
+      finalPdfSha256: manifest.final_pdf.sha256,
+      frozenPdfSha256: manifest.frozen_pdf.sha256,
+      evidenceZipSha256: zip.sha256,
+      dashboardUrl,
+      signers: manifest.signers.map((s) => ({
+        displayName: s.declared_name || s.display_name,
+        email: emails.get(s.signer_id) ?? "",
+        confirmedAt: s.consent.confirmed_at,
+        signerKeyFingerprint: s.consent.signer_key_fingerprint,
+      })),
+    },
+  };
 }

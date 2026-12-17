@@ -1634,6 +1634,7 @@ async function finalizeOnce(deps: WorkflowDeps, contractId: string): Promise<Fin
     actorRole: "system",
     tsa: deps.tsa,
   });
+  deps.mail?.contractCompleted(contractId);
   return { completed: true, finalPdfSha256: done.final_pdf_sha256, evidencePackageId: sealed.id };
 }
 
