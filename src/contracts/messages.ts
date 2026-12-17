@@ -82,9 +82,10 @@ const SAVE = "この連絡を記録として保存してください。";
 
 function completionClosing(a: "copy" | "none" | { attached: AttachmentPart[]; dropped: AttachmentPart[] }): string {
   if (a === "copy") return `最終 PDF・合意締結証明書・証拠パッケージ（ZIP）を添付します。${SAVE}`;
-  if (a === "none" || a.attached.length === 0) return `最終 PDF・合意締結証明書・証拠パッケージ（ZIP）は、上のダッシュボードから保存してください。${SAVE}`;
+  if (a === "none") return `最終 PDF・合意締結証明書・証拠パッケージ（ZIP）は、上のダッシュボードから保存してください。${SAVE}`;
   const names = (["final_pdf", "certificate"] as const).filter((p) => a.attached.includes(p)).map((p) => PART_NAME[p]);
-  const lead = `${names.join(" と ")}を添付します。証拠パッケージ（ZIP）は別のメールでお送りします。${SAVE}`;
+  const attachedClause = names.length === 0 ? "" : names.length === 2 ? "最終 PDF と合意締結証明書を添付します。" : `${names[0]}${a.attached[0] === "final_pdf" ? " " : ""}を添付します。`;
+  const lead = `${attachedClause}証拠パッケージ（ZIP）は別のメールでお送りします。${SAVE}`;
   return a.dropped.length === 0 ? lead : `${lead}\n大きいため添付していないもの（${a.dropped.map((p) => PART_NAME[p]).join("・")}）は、上のダッシュボードから保存してください。`;
 }
 

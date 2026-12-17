@@ -81,8 +81,6 @@ export function completionResendable(db: Database, contractId: string): boolean 
   return completionRecipients(db, contractId).some((to) => kinds.some((k) => needsSend(db, contractId, to, k)));
 }
 
-const SEND_TIMEOUT_MS = 120_000;
-
 export function createMailNotifier(d: {
   db: Database;
   blobStore: EncryptedBlobStore;
@@ -108,18 +106,10 @@ export function createMailNotifier(d: {
     a: { tenantId: string; actor: MailActor; objectType: string; objectId: string; documentVersion: number; documentSha256: string | null; meta: Record<string, unknown> }
   ): Promise<SendOutcome> {
     let outcome: SendOutcome;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      outcome = await Promise.race([
-        d.createSender(cfg)(mail),
-        new Promise<SendOutcome>((resolve) => {
-          timer = setTimeout(() => resolve({ ok: false, command: null, response: "send timed out", retryable: true }), SEND_TIMEOUT_MS);
-        }),
-      ]);
+      outcome = await d.createSender(cfg)(mail);
     } catch (e) {
       outcome = { ok: false, command: null, response: e instanceof Error ? e.message : String(e), retryable: true };
-    } finally {
-      clearTimeout(timer);
     }
     finishDelivery(db, deliveryId, outcome, new Date());
     appendAuditEvent(db, {
@@ -297,7 +287,9 @@ export function createMailNotifier(d: {
     contractCompleted: (contractId) => {
       try {
         if (!sendingEnabled(db) || hasDelivery(db, contractId, "completion")) return;
-        startCompletion(contractId, { tenantId: "", userId: null, role: "system" }, () => true).catch(() => {});
+        startCompletion(contractId, { tenantId: "", userId: null, role: "system" }, () => true).catch((e) => {
+          console.error(`[mail] completion contract=${contractId} failed: ${e instanceof Error ? e.constructor.name : "ERROR"}`);
+        });
       } catch (e) {
         console.error(`[mail] completion contract=${contractId} failed: ${e instanceof Error ? e.constructor.name : "ERROR"}`);
       }

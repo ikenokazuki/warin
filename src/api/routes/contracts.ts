@@ -61,7 +61,7 @@ function mailHttpError(e: unknown): unknown {
   if (e instanceof ContractNotOpenError) return new HttpError(409, "CONTRACT_NOT_OPEN", "この契約はすでに完了または取り消されています。");
   if (e instanceof SignerAlreadySignedError) return new HttpError(409, "SIGNER_ALREADY_SIGNED", "この署名者はすでに署名しています。");
   if (e instanceof SignerNotPendingError) return new HttpError(409, "SIGNER_NOT_PENDING", "この署名者は辞退または取り消されています。");
-  if (e instanceof MailResendLimitError) return new HttpError(429, "MAIL_RESEND_LIMIT", "同じメールは 60 秒に 1 回までです（招待は 24 時間に 10 通まで）。");
+  if (e instanceof MailResendLimitError) return new HttpError(429, "MAIL_RESEND_LIMIT", "同じ方への招待メールの送り直しは、1 分に 1 回、1 日に 10 回までです。");
   return e;
 }
 
@@ -654,6 +654,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         results: results.map((x) => ({ to: x.to, kind: x.kind, ok: x.outcome.ok, ...(x.outcome.ok ? {} : { command: x.outcome.command, response: x.outcome.response }) })),
       });
     } catch (e) {
+      if (e instanceof MailResendLimitError) throw new HttpError(429, "MAIL_RESEND_LIMIT", "締結完了のメールの送り直しは、1 分に 1 回までです。");
       throw mailHttpError(e);
     }
   });

@@ -124,6 +124,32 @@ describe("completion mail", () => {
     }
   });
 
+  test("contractCompleted called again sends nothing, after success and after total failure", async () => {
+    for (const failAll of [false, true]) {
+      const { env, fc, done, sent, failFor } = await setup({ failFor: new Set(failAll ? ["one@example.com", "two@example.com", "owner@example.jp"] : []) });
+      try {
+        let reached = 0;
+        const orig = env.mailNotifier.contractCompleted.bind(env.mailNotifier);
+        env.mailNotifier.contractCompleted = (id) => { reached++; orig(id); };
+        await done();
+        const n = sent.length;
+        expect(n).toBe(3);
+        expect(reached).toBe(1);
+        // The finalize retry path does reach contractCompleted; the delivery rows stop a second send.
+        const session = sessionFor(env, fc.tenantId, fc.ownerUserId);
+        await callApi(env.app, `/contracts/${fc.contractId}/finalize`, { method: "POST", session });
+        expect(reached).toBe(2);
+        env.mailNotifier.contractCompleted(fc.contractId);
+        env.mailNotifier.contractCompleted(fc.contractId);
+        await env.mailNotifier.idle();
+        expect(sent.length).toBe(n);
+        expect(failFor.size > 0).toBe(failAll);
+      } finally {
+        env.close();
+      }
+    }
+  });
+
   test("resends only to recipients whose mail failed", async () => {
     const { env, fc, session, done, completion, failFor } = await setup({ failFor: new Set(["two@example.com"]) });
     try {

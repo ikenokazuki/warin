@@ -88,6 +88,18 @@ describe("Copyable messages", () => {
     expect(msg).not.toContain("証拠パッケージを添付");
   });
 
+  test("completion notice wording when attaching", () => {
+    const base = { contractTitle: "t", finalPdfSha256: "b".repeat(64), frozenPdfSha256: frozen, evidenceZipSha256: "c".repeat(64), dashboardUrl: "https://example.jp/signer", signers: [] };
+    const both = buildCompletionNoticeMessage({ ...base, attachments: { attached: ["certificate", "final_pdf"], dropped: [] } });
+    expect(both).toContain("最終 PDF と合意締結証明書を添付します。証拠パッケージ（ZIP）は別のメールでお送りします。");
+    const one = buildCompletionNoticeMessage({ ...base, attachments: { attached: ["final_pdf"], dropped: ["certificate"] } });
+    expect(one).toContain("最終 PDF を添付します。");
+    expect(one).toContain("大きいため添付していないもの（合意締結証明書）は、上のダッシュボードから保存してください。");
+    const none = buildCompletionNoticeMessage({ ...base, attachments: { attached: [], dropped: ["certificate", "final_pdf"] } });
+    expect(none).not.toContain("を添付します");
+    expect(none).toContain("証拠パッケージ（ZIP）は別のメールでお送りします。");
+  });
+
   test("times are shown in Japan time, including across midnight UTC", () => {
     expect(formatJapanTime("2026-12-12T16:30:05.123Z")).toBe("2026年12月13日 01:30:05（日本時間）");
     expect(formatJapanTime("2027-01-01T00:00:00.000Z")).toBe("2027年1月1日 09:00:00（日本時間）");
