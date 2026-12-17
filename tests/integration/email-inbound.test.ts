@@ -227,9 +227,25 @@ describe("inbound mail", () => {
         resolveTxt: async (n: string) => (seen.push(n), [["v=DKIM1; k=ed", "25519; p=AA"], ["second"]]),
         resolveMx: async (n: string) => (seen.push(n), [{ exchange: "MX1.Example.COM", priority: 10 }]),
       } as unknown as Resolver;
-      expect(await createSystemDkimResolver(5000, fake)("sel._domainkey.example.jp")).toEqual(["v=DKIM1; k=ed25519; p=AA", "second"]);
+      expect(await createSystemDkimResolver(5000, fake)("sel._domainkey.example.jp")).toEqual([
+        "v=DKIM1; k=ed25519; p=AA",
+        "second",
+        "v=DKIM1; k=ed25519; p=AAsecond",
+      ]);
       expect(await createSystemMxResolver(3000, fake)("example.jp.")).toEqual(["mx1.example.com"]);
       expect(seen).toEqual(["sel._domainkey.example.jp.", "example.jp."]);
+    });
+    test("also offer the joins of consecutive records, for one record the runtime returns split", async () => {
+      // Bun returns each character string of one TXT record as its own record: a 2048-bit key comes back as 255 + 155.
+      const fake = { resolveTxt: async () => [["v=DKIM1; k=rsa; p=AB"], ["CD"], ["EF"]] } as unknown as Resolver;
+      expect(await createSystemDkimResolver(5000, fake)("sel._domainkey.example.jp")).toEqual([
+        "v=DKIM1; k=rsa; p=AB",
+        "CD",
+        "EF",
+        "v=DKIM1; k=rsa; p=ABCD",
+        "v=DKIM1; k=rsa; p=ABCDEF",
+        "CDEF",
+      ]);
     });
     test("throw a lookup error instead of swallowing it", async () => {
       const bad = { resolveTxt: async () => { throw new Error("ENOTFOUND"); }, resolveMx: async () => { throw new Error("ENODATA"); } } as unknown as Resolver;

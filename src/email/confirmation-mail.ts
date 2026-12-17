@@ -69,24 +69,28 @@ function parseConfirmationMail(raw: Uint8Array): ParsedMail {
   return mail;
 }
 
-/** The first TXT record that is a usable key for the signature's algorithm. A failed lookup is "no key". */
-async function lookupKey(
+// Usable keys tried per looked-up name (the resolver may also offer joins of split records, see dns.ts).
+const MAX_KEYS_PER_NAME = 4;
+
+/** The TXT records that are usable keys for the signature's algorithm, in order. A failed lookup is "no key". */
+async function lookupKeys(
   sig: DkimSignature,
   name: string,
   resolveKey: DkimKeyResolver,
-): Promise<{ key: DkimKey; record: string } | null> {
+): Promise<{ key: DkimKey; record: string }[]> {
   let records: string[];
   try {
     records = await resolveKey(name);
   } catch {
-    return null;
+    return [];
   }
   const k = sig.a === "rsa-sha256" ? "rsa" : "ed25519";
-  for (const record of records) {
-    const key = parseDkimKeyRecord(record);
-    if (key?.k === k) return { key, record };
-  }
-  return null;
+  return records
+    .flatMap((record) => {
+      const key = parseDkimKeyRecord(record);
+      return key?.k === k ? [{ key, record }] : [];
+    })
+    .slice(0, MAX_KEYS_PER_NAME);
 }
 
 export async function checkConfirmationMail(
@@ -119,8 +123,14 @@ export async function checkConfirmationMail(
     }
     const ordered = [...candidates.filter((c) => c.nameClass === "domain"), ...candidates.filter((c) => c.nameClass === "workspace")];
     for (const { sig, name, nameClass } of ordered.slice(0, MAX_KEY_LOOKUPS)) {
-      const found = await lookupKey(sig, name, opts.resolveKey);
-      if (!found || !(await verifyDkimSignature(mail, sig, found.key))) continue;
+      let found: { key: DkimKey; record: string } | null = null;
+      for (const candidate of await lookupKeys(sig, name, opts.resolveKey)) {
+        if (await verifyDkimSignature(mail, sig, candidate.key)) {
+          found = candidate;
+          break;
+        }
+      }
+      if (!found) continue;
       const minimized = minimizeMail(mail, sig);
       // the verifier's own check, so the server never keeps a mail the verifier would refuse
       const again = await verifyStoredConfirmationMail(minimized, found.record, {

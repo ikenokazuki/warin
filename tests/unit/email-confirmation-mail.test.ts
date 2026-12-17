@@ -10,6 +10,7 @@ import {
 } from "../../src/email/confirmation-mail.ts";
 import { confirmationNumberOf } from "../../src/email/confirmation-number.ts";
 import { parseDkimSignature } from "../../src/email/dkim.ts";
+import { createSystemDkimResolver } from "../../src/email/dns.ts";
 import { parseMail } from "../../src/email/mime.ts";
 import { classifyDkimDomain } from "../../src/email/name-class.ts";
 import { dkimTxtForTest, signMailForTest } from "../helpers/dkim-sign.ts";
@@ -114,6 +115,23 @@ describe("confirmation mail", () => {
     const { resolve } = resolverOf({ "sel._domainkey.example-jp.20230601.gappssmtp.com": txt });
     const r = await check(await sign(mail("taro@example.jp"), "example-jp.20230601.gappssmtp.com"), "taro@example.jp", resolve);
     expect(r).toMatchObject({ ok: true, nameClass: "workspace", dkimDomain: "example-jp.20230601.gappssmtp.com" });
+  });
+
+  test("accepts an RSA key that the runtime's TXT lookup returns split in two", async () => {
+    const rsa = (await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const rsaTxt = await dkimTxtForTest(rsa.publicKey, "rsa-sha256");
+    expect(rsaTxt.length).toBeGreaterThan(255);
+    // what Bun's node:dns resolveTxt returns for one record of two character strings
+    const split = { resolveTxt: async () => [[rsaTxt.slice(0, 255)], [rsaTxt.slice(255)]] } as never;
+    const d = "example-jp.20260707.gappssmtp.com";
+    const signed = await signMailForTest(mail("taro@example.jp"), { d, s: "20260707", key: rsa.privateKey, alg: "rsa-sha256" });
+    const r = await check(signed, "taro@example.jp", createSystemDkimResolver(5000, split));
+    expect(r).toMatchObject({ ok: true, nameClass: "workspace", dkimDomain: d, dkimSelector: "20260707" });
+    expect(r.ok && r.keyRecord).toBe(rsaTxt);
   });
 
   test("refuses any Subject but the confirmation subject", async () => {
