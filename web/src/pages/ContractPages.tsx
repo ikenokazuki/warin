@@ -910,6 +910,7 @@ export function ContractDetailPage() {
         email_normalized: string | null;
         invite: {
           channel: "email" | "link" | "in_person" | null;
+          expiresAt: string | null;
           lastMail: { status: "sending" | "sent" | "failed" | "unknown"; at: string; command: string | null; response: string | null } | null;
         };
       }>;
@@ -971,6 +972,7 @@ export function ContractDetailPage() {
   }, [contract.id, evidence]);
 
   const mailOn = mailSending?.enabled === true;
+  const contractOpen = !["SIGNED", "CANCELLED", "SUPERSEDED"].includes(contract.status);
   const anyBusy = mailBusy || busySignerId !== null;
   const isOpenSigner = (s: { signer_status: string }) => !["SIGNED", "DECLINED", "REVOKED"].includes(s.signer_status);
   const uninvitedByMail = signers.filter((s) => isOpenSigner(s) && !!s.email_normalized && s.invite.channel === null);
@@ -1087,7 +1089,6 @@ export function ContractDetailPage() {
         body: JSON.stringify({ contractSignerId, deliveryChannel: "in_person" }),
       });
       forgetLinks([contractSignerId]);
-      revalidator.revalidate();
       const parsedUrl = new URL(res.signUrl, window.location.origin);
       navigate(parsedUrl.pathname);
     } catch (e2) {
@@ -1159,7 +1160,7 @@ export function ContractDetailPage() {
         </div>
       )}
 
-      {mailOn && contract.status !== "SIGNED" && contract.status !== "CANCELLED" && uninvitedByMail.length > 0 && (
+      {mailOn && contractOpen && uninvitedByMail.length > 0 && (
         <div className="card" style={{ borderColor: "var(--primary)", borderWidth: 2 }}>
           <button type="button" className="btn btn-primary" disabled={mailBusy} onClick={handleMailUninvited}>
             {mailBusy ? "送っています..." : `まだ招待していない人にメールで送る（${uninvitedByMail.length} 人）`}
@@ -1242,10 +1243,13 @@ export function ContractDetailPage() {
                   </td>
                   <td>
                     {s.invite.channel ? { email: "メールで送付", link: "発行者がリンクを取り出した", in_person: "手元押印" }[s.invite.channel] : "-"}
+                    {s.invite.channel && isOpenSigner(s) && s.invite.expiresAt && Date.parse(s.invite.expiresAt) < Date.now() && (
+                      <div style={{ fontSize: 13 }}>期限切れ</div>
+                    )}
                     {s.invite.lastMail && (
                       <div style={{ fontSize: 13 }}>
                         {s.invite.lastMail.status === "sent"
-                          ? `送りました（${formatJapanTime(s.invite.lastMail.at)}）`
+                          ? `送りました（${formatJapanTime(s.invite.lastMail.at)}、中継先が受け付けました）`
                           : s.invite.lastMail.status === "failed"
                             ? `送れませんでした${s.invite.lastMail.response ? `: ${s.invite.lastMail.response}` : ""}`
                             : s.invite.lastMail.status === "sending"
@@ -1255,7 +1259,7 @@ export function ContractDetailPage() {
                     )}
                   </td>
                   <td>
-                    {mailOn && s.signer_status !== "SIGNED" && (
+                    {mailOn && contractOpen && s.signer_status !== "SIGNED" && (
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                         {isOpenSigner(s) && s.email_normalized && (
                           <button type="button" className="btn btn-primary" disabled={anyBusy} onClick={() => handleSendMail(s)}>

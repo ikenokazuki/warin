@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch } from "../lib/api.ts";
+import { mailFailureHint } from "../lib/mail-failure-text.ts";
 import { reauthAware } from "../lib/reauth-text.ts";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
@@ -183,6 +184,11 @@ export function MailSendingCard() {
           {v.dkim?.previous && (
             <p>前の鍵（<span className="mono">{v.dkim.previous.selector}</span>）の値は、送ったメールの確かめのため、30 日ほど残してから消してください。</p>
           )}
+          <ul>
+            <li>DNS の値は反映に時間がかかることがあります。</li>
+            <li>中継先の多くは封筒の差出人に自分のドメインを使うので、SPF が無くても DMARC は DKIM で通ります。</li>
+            <li>中継先がドメインの確認のために求める値（中継先の DKIM・確認用の TXT など）は、中継先の案内どおりに入れてください。</li>
+          </ul>
           <button type="button" className="btn" disabled={busy} onClick={checkDns}>DNS を確かめる</button>
         </>
       )}
@@ -236,6 +242,8 @@ export function MailSendingCard() {
       {test && !test.sent && (
         <div className="notice notice-error">
           中継先が断りました: <span className="mono">{test.command}</span> <span className="mono">{test.response}</span>
+          <br />
+          {mailFailureHint(test.response, test.command)}
         </div>
       )}
       <form onSubmit={verify}>
