@@ -93,8 +93,10 @@ describe("mail settings store", () => {
     const db = setup();
     ready(db);
     enable(db);
+    const { code } = startSendTest(db, now);
     setReceiveDomain(db, "other.example.jp", now);
-    expect(getMailSendView(db)).toMatchObject({ enabled: false, testPassedAt: null });
+    expect(getMailSendView(db)).toMatchObject({ enabled: false, testPassedAt: null, testPending: false });
+    expect(checkSendTestCode(db, code, now)).toBe(false);
   });
   test("a new DKIM key keeps the previous one for the DNS guide", () => {
     const db = setup();

@@ -150,7 +150,7 @@ export function setAttachmentsEnabled(db: Database, i: { enabled: boolean; conse
 }
 
 export function resetSendingForDomainChange(db: Database, now: Date): void {
-  db.query("UPDATE mail_send_settings SET enabled = 0, test_passed_at = NULL, updated_at = ? WHERE id = 1").run(now.toISOString());
+  db.query(`UPDATE mail_send_settings SET ${RESET_TEST}, updated_at = ? WHERE id = 1`).run(now.toISOString());
 }
 
 export const sendingEnabled = (db: Database): boolean => row(db)["enabled"] === 1;
