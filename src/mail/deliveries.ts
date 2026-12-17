@@ -74,7 +74,7 @@ export function countDeliveriesSince(
 }
 
 export function hasDelivery(db: Database, contractId: string, kind: MailKind): boolean {
-  return db.query("SELECT 1 FROM mail_deliveries WHERE contract_id = ? AND kind = ? AND status IN ('sent', 'sending', 'unknown') LIMIT 1").get(contractId, kind) !== null;
+  return db.query("SELECT 1 FROM mail_deliveries WHERE contract_id = ? AND kind = ? LIMIT 1").get(contractId, kind) !== null;
 }
 
 export function markStaleSending(db: Database, now: Date): number {

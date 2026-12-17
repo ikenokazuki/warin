@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "../../src/db/database.ts";
 import { setReceiveDomain } from "../../src/email/store.ts";
-import { latestDelivery, markStaleSending, startDelivery } from "../../src/mail/deliveries.ts";
+import { finishDelivery, hasDelivery, latestDelivery, markStaleSending, startDelivery } from "../../src/mail/deliveries.ts";
 import {
   MailNotReadyError, checkSendTestCode, createDkimKey, getMailSendView, saveRelay, sendConfigOf, setSendingEnabled,
   startSendTest,
@@ -108,5 +108,8 @@ describe("mail settings store", () => {
     startDelivery(db, { tenantId: "t1", contractId: null, contractSignerId: "s1", kind: "invite", to: "a@example.com" }, now);
     expect(markStaleSending(db, now)).toBe(1);
     expect(latestDelivery(db, { contractSignerId: "s1", kind: "invite" })?.status).toBe("unknown");
+    const id = startDelivery(db, { tenantId: "t1", contractId: "c1", contractSignerId: null, kind: "completion", to: "a@example.com" }, now);
+    finishDelivery(db, id, { ok: false, command: null, response: "550", retryable: false }, now);
+    expect(hasDelivery(db, "c1", "completion")).toBe(true);
   });
 });
