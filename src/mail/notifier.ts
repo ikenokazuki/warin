@@ -1,0 +1,132 @@
+// The one place that decides who gets which mail. Sign URLs, tokens and mail bodies never reach logs or audit rows.
+import type { Database } from "bun:sqlite";
+import { issueSignatureInvite } from "../auth/invitations.ts";
+import { auditInviteIssued, inviteMessageOf, loadInviteSubject } from "../contracts/invites.ts";
+import { getEmailConfirmSettings } from "../email/store.ts";
+import { appendAuditEvent } from "../evidence/audit-chain.ts";
+import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
+import { countDeliveriesSince, finishDelivery, startDelivery, type MailKind } from "./deliveries.ts";
+import type { MailSenderFactory, SendOutcome } from "./sender.ts";
+import { sendConfigOf, sendingEnabled } from "./settings.ts";
+
+export interface MailActor { tenantId: string; userId: string | null; role: string; authMethod?: string }
+
+export class MailSendingDisabledError extends Error {}
+export class MailResendLimitError extends Error {}
+export class SignerEmailRequiredError extends Error {}
+
+export interface MailNotifier {
+  sendInvite(i: { contractId: string; contractSignerId: string; actor: MailActor; limit: boolean; now?: Date }): Promise<{ outcome: SendOutcome; expiresAt: string }>;
+  inviteUninvited(contractId: string, actor: MailActor): Promise<Array<{ contractSignerId: string; outcome: SendOutcome }>>;
+  afterConsent(contractId: string): void;
+  contractCompleted(contractId: string): void;
+  resendCompletion(contractId: string, actor: MailActor): Promise<SendOutcome[]>;
+  idle(): Promise<void>;
+}
+
+/** Unsigned signers with an address and no invite row at all, in order. */
+export function uninvitedSignerIds(db: Database, contractId: string): string[] {
+  return (
+    db
+      .query(
+        `SELECT cs.id FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
+         WHERE cs.contract_id = ?1 AND cs.signer_status NOT IN ('SIGNED', 'DECLINED', 'REVOKED')
+           AND si.email_normalized IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM signature_invites i WHERE i.contract_signer_id = cs.id)
+         ORDER BY cs.sequence ASC`
+      )
+      .all(contractId) as Array<{ id: string }>
+  ).map((r) => r.id);
+}
+
+export function createMailNotifier(d: {
+  db: Database;
+  blobStore: EncryptedBlobStore;
+  dataMwk32: Uint8Array;
+  expectedOrigin: string;
+  createSender: MailSenderFactory;
+  maxMessageBytes?: number;
+}): MailNotifier {
+  const { db } = d;
+  const inflight = new Set<Promise<unknown>>();
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    inflight.add(p);
+    const done = () => inflight.delete(p);
+    p.then(done, done);
+    return p;
+  };
+
+  async function sendInvite(i: Parameters<MailNotifier["sendInvite"]>[0]) {
+    const now = i.now ?? new Date();
+    if (!sendingEnabled(db)) throw new MailSendingDisabledError();
+    const s = loadInviteSubject(db, { tenantId: i.actor.tenantId, contractId: i.contractId, contractSignerId: i.contractSignerId });
+    const to = s.signerEmail;
+    if (!to) throw new SignerEmailRequiredError();
+    if (i.limit) {
+      const since = (ms: number) => new Date(now.getTime() - ms).toISOString();
+      const q = { contractSignerId: s.id, kind: "invite" as MailKind };
+      if (countDeliveriesSince(db, { ...q, sinceIso: since(60_000) }) >= 1 || countDeliveriesSince(db, { ...q, sinceIso: since(86_400_000) }) >= 10) {
+        throw new MailResendLimitError();
+      }
+    }
+    const receiveDomain = getEmailConfirmSettings(db).receiveDomain;
+    const cfg = receiveDomain ? sendConfigOf(db, d.dataMwk32, { receiveDomain, fromName: s.tenantName }) : null;
+    if (!cfg) throw new MailSendingDisabledError();
+
+    const issued = issueSignatureInvite(db, { contractSignerId: s.id, deliveryChannel: "email", deliveryTarget: to, nowMs: now.getTime() });
+    auditInviteIssued(db, i.actor, s, issued, "email");
+    const text = inviteMessageOf(s, `${d.expectedOrigin}/sign/${issued.rawToken}`, issued.expiresAt);
+
+    const deliveryId = startDelivery(db, { tenantId: s.tenantId, contractId: s.contractId, contractSignerId: s.id, kind: "invite", to }, now);
+    let outcome: SendOutcome;
+    try {
+      outcome = await d.createSender(cfg)({
+        to,
+        replyTo: s.creatorEmail,
+        subject: `【署名のお願い】${s.title.replace(/[\r\n]+/g, " ")}`,
+        text,
+        attachments: [],
+      });
+    } catch (e) {
+      outcome = { ok: false, command: null, response: e instanceof Error ? e.message : String(e), retryable: true };
+    }
+    finishDelivery(db, deliveryId, outcome, new Date());
+    appendAuditEvent(db, {
+      tenantId: s.tenantId,
+      actorId: i.actor.userId,
+      actorRole: i.actor.role,
+      ...(i.actor.authMethod ? { authMethod: i.actor.authMethod } : {}),
+      eventType: outcome.ok ? "MAIL_SENT" : "MAIL_SEND_FAILED",
+      objectType: "contract_signer",
+      objectId: s.id,
+      documentVersion: s.currentVersion,
+      documentSha256: s.frozenPdfSha256,
+      metadata: outcome.ok
+        ? { kind: "invite", contractSignerId: s.id, to, messageId: outcome.messageId }
+        : { kind: "invite", contractSignerId: s.id, to, command: outcome.command, response: outcome.response.slice(0, 500) },
+    });
+    console.error(`[mail] invite contract=${s.contractId} signer=${s.id} ${outcome.ok ? "sent" : "failed"}`);
+    return { outcome, expiresAt: issued.expiresAt };
+  }
+
+  return {
+    sendInvite: (i) => track(sendInvite(i)),
+    inviteUninvited: (contractId, actor) =>
+      track(
+        (async () => {
+          const results: Array<{ contractSignerId: string; outcome: SendOutcome }> = [];
+          for (const contractSignerId of uninvitedSignerIds(db, contractId)) {
+            const { outcome } = await sendInvite({ contractId, contractSignerId, actor, limit: false });
+            results.push({ contractSignerId, outcome });
+          }
+          return results;
+        })()
+      ),
+    afterConsent: () => {},
+    contractCompleted: () => {},
+    resendCompletion: async () => [],
+    idle: async () => {
+      while (inflight.size > 0) await Promise.allSettled([...inflight]);
+    },
+  };
+}

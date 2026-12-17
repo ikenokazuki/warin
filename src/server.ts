@@ -6,6 +6,8 @@ import { isLiveConfirmationAddress, receiveInboundMail } from "./email/inbound.t
 import { startSmtpReceiver, starttlsSupported } from "./email/smtp-receiver.ts";
 import { openDatabase } from "./db/database.ts";
 import { markStaleSending } from "./mail/deliveries.ts";
+import { createMailNotifier } from "./mail/notifier.ts";
+import { createSmtpSender } from "./mail/sender.ts";
 import { startBitcoinAnchorJob } from "./evidence/bitcoin/job.ts";
 import { DEFAULT_BITCOIN_NETWORK } from "./evidence/bitcoin/network.ts";
 import { startTimestampRenewalJob } from "./evidence/renewal-job.ts";
@@ -34,6 +36,7 @@ async function main(): Promise<void> {
     db,
     blobStore,
     dataMwk32,
+    mailNotifier: createMailNotifier({ db, blobStore, dataMwk32, expectedOrigin: config.expectedOrigin, createSender: createSmtpSender }),
     mail: {
       resolveTxt,
       resolveMx: createSystemMxResolver(),

@@ -20,7 +20,11 @@ import {
 } from "../../contracts/workflow.ts";
 import { pendingEmailConfirmation, sealedEmailConfirmation, shownEmailConfirmation, signerEmailStateForInvite } from "../../contracts/email-confirmation.ts";
 import { bitcoinProofOf, evidenceRecordOf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
-import { buildCompletionNoticeMessage, buildInviteMessage } from "../../contracts/messages.ts";
+import { buildCompletionNoticeMessage } from "../../contracts/messages.ts";
+import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../../contracts/invites.ts";
+import { latestDelivery } from "../../mail/deliveries.ts";
+import { MailResendLimitError, MailSendingDisabledError, SignerEmailRequiredError } from "../../mail/notifier.ts";
+import { attachmentsEnabled, sendingEnabled } from "../../mail/settings.ts";
 import { decodeStrictCbor } from "../../crypto/canonicalization.ts";
 import { sha256Hex } from "../../crypto/hashing.ts";
 import { accreditationLabel } from "../../evidence/accredited-tsa.ts";
@@ -45,6 +49,14 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
     rpName: services.config.rpName,
     tsa: tsaContextOf(services),
   };
+}
+
+function mailHttpError(e: unknown): unknown {
+  if (e instanceof InviteSubjectError) return new HttpError(e.status, e.code, e.message);
+  if (e instanceof MailSendingDisabledError) return new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
+  if (e instanceof SignerEmailRequiredError) return new HttpError(400, "SIGNER_EMAIL_REQUIRED", "署名者のメールアドレスがありません。");
+  if (e instanceof MailResendLimitError) return new HttpError(429, "MAIL_RESEND_LIMIT", "招待メールは 60 秒に 1 通まで、24 時間に 10 通までです。");
+  return e;
 }
 
 const EmailSchema = z.string().trim().toLowerCase().email().max(255);
@@ -194,7 +206,22 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         s.signer_status === "SIGNED"
           ? sealedEmailConfirmation(sealed?.canonical_intent_json)
           : pendingEmailConfirmation(signerEmailStateForInvite(services.db, s.id, s.signer_identity_id));
-      return { ...s, emailConfirmation: shownEmailConfirmation(view) };
+      const inviteRow = services.db
+        .query(
+          s.signer_status === "SIGNED"
+            ? "SELECT delivery_channel FROM signature_invites WHERE contract_signer_id = ?1 AND used_at IS NOT NULL ORDER BY used_at DESC LIMIT 1"
+            : "SELECT delivery_channel FROM signature_invites WHERE contract_signer_id = ?1 AND revoked_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
+        )
+        .get(s.id) as { delivery_channel: string } | null;
+      const last = latestDelivery(services.db, { contractSignerId: s.id, kind: "invite" });
+      return {
+        ...s,
+        emailConfirmation: shownEmailConfirmation(view),
+        invite: {
+          channel: inviteRow ? inviteRow.delivery_channel : null,
+          lastMail: last ? { status: last.status, at: last.createdAt, command: last.command, response: last.response } : null,
+        },
+      };
     });
     const stampFields = services.db
       .query(
@@ -226,6 +253,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       contract,
       documents,
       signers: signersShown,
+      mailSending: { enabled: sendingEnabled(services.db), attachEnabled: attachmentsEnabled(services.db) },
       stampFields,
       certificates,
       evidence,
@@ -550,74 +578,36 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const body = z
       .object({
         contractSignerId: z.string().min(1),
-        deliveryChannel: z.string().max(32).default("link"),
+        deliveryChannel: z.enum(["link", "in_person", "email"]).default("link"),
         deliveryTarget: z.string().max(255).default(""),
       })
       .parse(await c.req.json());
 
-    const signer = services.db
-      .query(
-        `SELECT cs.id, c.tenant_id, c.status, c.current_version, c.title, cd.frozen_pdf_sha256,
-                c.sender_chat_service, c.sender_chat_id, t.name AS tenant_name,
-                u.display_name AS creator_name, u.email_normalized AS creator_email,
-                si.display_name AS signer_name, si.email_normalized AS signer_email
-         FROM contract_signers cs
-         JOIN contracts c ON c.id = cs.contract_id
-         JOIN tenants t ON t.id = c.tenant_id
-         JOIN signer_identities si ON si.id = cs.signer_identity_id
-         LEFT JOIN users u ON u.id = c.created_by_user_id
-         LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version
-         WHERE cs.id = ?1 AND c.id = ?2 AND c.tenant_id = ?3`
-      )
-      .get(body.contractSignerId, contractId, session.tenantId) as {
-      id: string;
-      status: string;
-      current_version: number;
-      title: string;
-      frozen_pdf_sha256: string | null;
-      sender_chat_service: string | null;
-      sender_chat_id: string | null;
-      tenant_name: string;
-      creator_name: string | null;
-      creator_email: string | null;
-      signer_name: string;
-      signer_email: string | null;
-    } | null;
+    const actor = { tenantId: session.tenantId, userId: session.userId, role: session.role, authMethod: session.authMethod };
 
-    if (!signer) throw new HttpError(404, "SIGNER_NOT_FOUND", "Signer not found");
-    if (signer.status === "DRAFT") {
-      throw new HttpError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
-    }
-    if (!signer.creator_email) {
-      throw new HttpError(
-        400,
-        "CREATOR_EMAIL_REQUIRED",
-        "The contract creator must have an email address before inviting"
-      );
+    if (body.deliveryChannel === "email") {
+      const notifier = services.mailNotifier;
+      if (!notifier) throw new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
+      try {
+        const { outcome, expiresAt } = await notifier.sendInvite({ contractId, contractSignerId: body.contractSignerId, actor, limit: true });
+        return c.json({ expiresAt, delivery: outcome.ok ? { ok: true } : { ok: false, command: outcome.command, response: outcome.response } }, 201);
+      } catch (e) {
+        throw mailHttpError(e);
+      }
     }
 
+    let signer;
+    try {
+      signer = loadInviteSubject(services.db, { tenantId: session.tenantId, contractId, contractSignerId: body.contractSignerId });
+    } catch (e) {
+      throw mailHttpError(e);
+    }
     const issued = issueSignatureInvite(services.db, {
       contractSignerId: signer.id,
       deliveryChannel: body.deliveryChannel,
       deliveryTarget: body.deliveryTarget,
     });
-
-    appendAuditEvent(services.db, {
-      tenantId: session.tenantId,
-      actorId: session.userId,
-      actorRole: session.role,
-      authMethod: session.authMethod,
-      eventType: "INVITATION_ISSUED",
-      objectType: "signature_invite",
-      objectId: issued.inviteId,
-      documentVersion: signer.current_version,
-      documentSha256: signer.frozen_pdf_sha256,
-      metadata: {
-        contractSignerId: signer.id,
-        deliveryChannel: body.deliveryChannel,
-        expiresAt: issued.expiresAt,
-      },
-    });
+    auditInviteIssued(services.db, actor, signer, issued, body.deliveryChannel);
 
     const signUrl = `${services.config.expectedOrigin}/sign/${issued.rawToken}`;
     return c.json(
@@ -626,25 +616,24 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         token: issued.rawToken,
         signUrl,
         expiresAt: issued.expiresAt,
-        inviteMessage: buildInviteMessage({
-          contractTitle: signer.title,
-          issuer: {
-            organizationName: signer.tenant_name,
-            displayName: signer.creator_name ?? "",
-            email: signer.creator_email,
-            chat:
-              signer.sender_chat_service && signer.sender_chat_id
-                ? { service: signer.sender_chat_service, id: signer.sender_chat_id }
-                : null,
-          },
-          recipient: { displayName: signer.signer_name, email: signer.signer_email ?? "" },
-          frozenPdfSha256: signer.frozen_pdf_sha256 ?? "",
-          signUrl,
-          expiresAt: issued.expiresAt,
-        }),
+        inviteMessage: inviteMessageOf(signer, signUrl, issued.expiresAt),
       },
       201
     );
+  });
+
+  r.post("/:id/invites/email-uninvited", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const notifier = services.mailNotifier;
+    if (!notifier) throw new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
+    try {
+      const results = await notifier.inviteUninvited(c.req.param("id"), {
+        tenantId: session.tenantId, userId: session.userId, role: session.role, authMethod: session.authMethod,
+      });
+      return c.json({ results: results.map((x) => ({ contractSignerId: x.contractSignerId, ok: x.outcome.ok })) }, 201);
+    } catch (e) {
+      throw mailHttpError(e);
+    }
   });
 
   // Lets the issuer retry when the last consent was recorded but the final PDF or the evidence could not be made.

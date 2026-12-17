@@ -27,7 +27,8 @@ import {
   type ChatContact,
   type WorkflowDeps,
 } from "../../src/contracts/workflow.ts";
-import type { MailSender } from "../../src/mail/sender.ts";
+import { createMailNotifier, type MailNotifier } from "../../src/mail/notifier.ts";
+import { createSmtpSender, type MailSender } from "../../src/mail/sender.ts";
 import { createDkimKey, saveRelay, setAttachmentsEnabled } from "../../src/mail/settings.ts";
 import { setReceiveDomain } from "../../src/email/store.ts";
 import { openDatabase } from "../../src/db/database.ts";
@@ -58,13 +59,14 @@ export interface TestEnv {
   db: Database;
   deps: WorkflowDeps;
   app: ReturnType<typeof createApp>;
+  mailNotifier: MailNotifier;
   close(): void;
 }
 
 /** One app + workflow deps sharing a throwaway data dir. Call close() in finally. */
 export async function createTestEnv(
   prefix: string,
-  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits; mail?: ApiServices["mail"]; mailSender?: MailSender } = {}
+  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits; mail?: ApiServices["mail"]; mailSender?: MailSender; mailMaxMessageBytes?: number } = {}
 ): Promise<TestEnv> {
   const setupToken = "setupToken" in opts ? opts.setupToken : TEST_SETUP_TOKEN;
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
@@ -82,12 +84,22 @@ export async function createTestEnv(
     secureCookies: false,
     tsaSecretsDir: join(dir, "secrets"),
   });
+  const mail = { ...(opts.mail ?? NO_DNS_MAIL), ...(opts.mailSender ? { createSender: () => opts.mailSender! } : {}) };
+  const mailNotifier = createMailNotifier({
+    db,
+    blobStore,
+    dataMwk32,
+    expectedOrigin: TEST_ORIGIN,
+    createSender: mail.createSender ?? createSmtpSender,
+    ...(opts.mailMaxMessageBytes !== undefined ? { maxMessageBytes: opts.mailMaxMessageBytes } : {}),
+  });
   const app = createApp({
     config,
     db,
     blobStore,
     dataMwk32,
-    mail: { ...(opts.mail ?? NO_DNS_MAIL), ...(opts.mailSender ? { createSender: () => opts.mailSender! } : {}) },
+    mailNotifier,
+    mail,
     ...(setupToken ? { setupToken } : {}),
     ...(opts.bitcoinNetwork ? { bitcoinNetwork: opts.bitcoinNetwork } : {}),
     ...(opts.tsa ? { tsa: opts.tsa } : {}),
@@ -107,6 +119,7 @@ export async function createTestEnv(
     db,
     deps,
     app,
+    mailNotifier,
     close() {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -221,7 +234,7 @@ export async function createFrozenContract(
 /** Same as createFrozenContract but for a tenant that already exists. */
 export async function addFrozenContract(
   env: TestEnv,
-  opts: { tenantId: string; ownerUserId: string; parties: PartyInput[]; senderChat?: ChatContact }
+  opts: { tenantId: string; ownerUserId: string; parties: PartyInput[]; senderChat?: ChatContact; uninvited?: number[] }
 ): Promise<FrozenContract> {
   const { tenantId, ownerUserId } = opts;
   const { contractId } = createDraftContract(env.deps, {
@@ -280,7 +293,7 @@ export async function addFrozenContract(
     contractId,
     signers: added.map((a, i) => ({
       ...a,
-      inviteToken: issueSignatureInvite(env.db, { contractSignerId: a.contractSignerId }).rawToken,
+      inviteToken: opts.uninvited?.includes(i) ? "" : issueSignatureInvite(env.db, { contractSignerId: a.contractSignerId }).rawToken,
       stampFieldId: `${contractId}-stamp-${i + 1}`,
     })),
   };
