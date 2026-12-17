@@ -61,4 +61,34 @@ describe("mail DNS records", () => {
     const out = await checkMailDns(recs, { resolveTxt: boom, resolveMx: boom });
     expect(out.map((c) => c.reason)).toEqual(["LOOKUP_FAILED", "LOOKUP_FAILED", "LOOKUP_FAILED", "LOOKUP_FAILED"]);
   });
+
+  test("counts one SPF record across joined strings and tells two apart", async () => {
+    const recs = mailDnsRecords(base).filter((r) => r.purpose === "spf");
+    const run = (v: string[]) => checkMailDns(recs, { resolveTxt: async () => v, resolveMx: mx });
+    const a = "v=spf1 include:a ~all";
+    const b = "v=spf1 include:b ~all";
+    const site = "google-site-verification=x";
+    expect(await run([a, site, a + site])).toEqual([{ purpose: "spf", state: "ok", reason: "FOUND" }]);
+    expect(await run([a, b, a + b])).toEqual([{ purpose: "spf", state: "ng", reason: "SPF_MULTIPLE" }]);
+    expect(await run([site])).toEqual([{ purpose: "spf", state: "ng", reason: "MISSING" }]);
+    expect(await run([])).toEqual([{ purpose: "spf", state: "ng", reason: "MISSING" }]);
+  });
+
+  test("reports an absent name as missing and other errors as lookup failures", async () => {
+    const recs = mailDnsRecords({ ...base, mxHost: "mail.example.jp" });
+    const absent = async (): Promise<string[]> => { throw Object.assign(new Error("none"), { code: "ENODATA" }); };
+    const out = await checkMailDns(recs, { resolveTxt: absent, resolveMx: absent });
+    expect(out.map((c) => c.reason)).toEqual(["MISSING", "MISSING", "MISSING", "MISSING"]);
+    const notFound = async (): Promise<string[]> => { throw Object.assign(new Error("none"), { code: "ENOTFOUND" }); };
+    expect((await checkMailDns(recs, { resolveTxt: notFound, resolveMx: notFound })).every((c) => c.reason === "MISSING")).toBe(true);
+  });
+
+  test("checks the MX host ignoring case and a trailing dot", async () => {
+    const recs = mailDnsRecords({ ...base, mxHost: "Mail.Example.jp" }).filter((r) => r.purpose === "mx");
+    const run = (v: string[]) => checkMailDns(recs, { resolveTxt: async () => [], resolveMx: async () => v });
+    expect(await run(["mail.example.jp"])).toEqual([{ purpose: "mx", state: "ok", reason: "FOUND" }]);
+    expect(await run(["other.example.com", "MAIL.EXAMPLE.JP."])).toEqual([{ purpose: "mx", state: "ok", reason: "FOUND" }]);
+    expect(await run(["other.example.com"])).toEqual([{ purpose: "mx", state: "ng", reason: "MX_OTHER" }]);
+    expect(await run([])).toEqual([{ purpose: "mx", state: "ng", reason: "MISSING" }]);
+  });
 });

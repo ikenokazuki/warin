@@ -71,11 +71,14 @@ export async function checkMailDns(
         const p = tagOf(d, "p");
         return p === "quarantine" || p === "reject" ? done("ok", "FOUND") : done("warn", "DMARC_WEAK");
       }
-      const spf = got.filter((g) => /^\s*v=spf1(\s|$)/i.test(g));
+      // The resolver also returns joined runs of consecutive records: drop a candidate that extends a shorter one.
+      const all = got.filter((g) => /^v=spf1( |$)/i.test(g));
+      const spf = all.filter((g) => !all.some((s) => s !== g && g.startsWith(s)));
       if (spf.length === 0) return done("ng", "MISSING");
       return spf.length > 1 ? done("ng", "SPF_MULTIPLE") : done("ok", "FOUND");
-    } catch {
-      return done("ng", "LOOKUP_FAILED");
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      return code === "ENOTFOUND" || code === "ENODATA" ? done("ng", "MISSING") : done("ng", "LOOKUP_FAILED");
     }
   }));
 }
