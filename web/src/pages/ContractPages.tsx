@@ -971,6 +971,7 @@ export function ContractDetailPage() {
   }, [contract.id, evidence]);
 
   const mailOn = mailSending?.enabled === true;
+  const anyBusy = mailBusy || busySignerId !== null;
   const isOpenSigner = (s: { signer_status: string }) => !["SIGNED", "DECLINED", "REVOKED"].includes(s.signer_status);
   const uninvitedByMail = signers.filter((s) => isOpenSigner(s) && !!s.email_normalized && s.invite.channel === null);
   const nextSigner = signers.find((s) => s.signer_status !== "SIGNED") ?? null;
@@ -1005,6 +1006,13 @@ export function ContractDetailPage() {
     }
   };
 
+  // A new invite revokes the link shown before, so drop it from the row.
+  const forgetLinks = (ids: string[]) => {
+    const drop = <T,>(prev: Record<string, T>) => Object.fromEntries(Object.entries(prev).filter(([k]) => !ids.includes(k)));
+    setInviteUrls(drop);
+    setInviteMessages(drop);
+  };
+
   const handleIssueInvite = async (contractSignerId: string, copyToClipboard = true) => {
     setErr("");
     setBusySignerId(contractSignerId);
@@ -1013,6 +1021,7 @@ export function ContractDetailPage() {
         method: "POST",
         body: JSON.stringify({ contractSignerId, deliveryChannel: "link" }),
       });
+      forgetLinks([contractSignerId]);
       setInviteUrls((prev) => ({ ...prev, [contractSignerId]: res.signUrl }));
       setInviteMessages((prev) => ({ ...prev, [contractSignerId]: res.inviteMessage }));
       if (copyToClipboard) {
@@ -1022,6 +1031,7 @@ export function ContractDetailPage() {
       setErr(e2 instanceof Error ? e2.message : "招待発行エラー");
     } finally {
       setBusySignerId(null);
+      revalidator.revalidate();
     }
   };
 
@@ -1051,11 +1061,13 @@ export function ContractDetailPage() {
     if (!confirmRevoke(s, "もう一度メールで送ります。")) return;
     void runMail(s.id, async () => {
       await post("/invites", { contractSignerId: s.id, deliveryChannel: "email" });
+      forgetLinks([s.id]);
     });
   };
   const handleMailUninvited = () =>
     void runMail(null, async () => {
-      const r = await post<{ results: Array<{ ok: boolean }> }>("/invites/email-uninvited");
+      const r = await post<{ results: Array<{ contractSignerId: string; ok: boolean }> }>("/invites/email-uninvited");
+      forgetLinks(r.results.map((x) => x.contractSignerId));
       const ng = r.results.filter((x) => !x.ok).length;
       setMailNote(ng === 0 ? `${r.results.length} 人にメールを送りました。` : `${r.results.length} 人中 ${ng} 人には送れませんでした。署名者の表で確かめてください。`);
     });
@@ -1074,6 +1086,8 @@ export function ContractDetailPage() {
         method: "POST",
         body: JSON.stringify({ contractSignerId, deliveryChannel: "in_person" }),
       });
+      forgetLinks([contractSignerId]);
+      revalidator.revalidate();
       const parsedUrl = new URL(res.signUrl, window.location.origin);
       navigate(parsedUrl.pathname);
     } catch (e2) {
@@ -1233,7 +1247,7 @@ export function ContractDetailPage() {
                         {s.invite.lastMail.status === "sent"
                           ? `送りました（${formatJapanTime(s.invite.lastMail.at)}）`
                           : s.invite.lastMail.status === "failed"
-                            ? `送れませんでした: ${s.invite.lastMail.response ?? ""}`
+                            ? `送れませんでした${s.invite.lastMail.response ? `: ${s.invite.lastMail.response}` : ""}`
                             : s.invite.lastMail.status === "sending"
                               ? "送っています"
                               : "送れたか分かりません"}
@@ -1241,17 +1255,19 @@ export function ContractDetailPage() {
                     )}
                   </td>
                   <td>
-                    {mailOn && isOpenSigner(s) && (
+                    {mailOn && s.signer_status !== "SIGNED" && (
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {s.email_normalized && (
-                          <button type="button" className="btn btn-primary" disabled={mailBusy} onClick={() => handleSendMail(s)}>
+                        {isOpenSigner(s) && s.email_normalized && (
+                          <button type="button" className="btn btn-primary" disabled={anyBusy} onClick={() => handleSendMail(s)}>
                             {s.invite.channel === null ? "メールで送る" : "もう一度送る"}
                           </button>
                         )}
+                        {isOpenSigner(s) && (
+                          <>
                         <button
                           type="button"
                           className="btn"
-                          disabled={mailBusy}
+                          disabled={anyBusy}
                           onClick={() => {
                             if (confirmRevoke(s, "リンクを表示したことは記録に残ります。")) void handleIssueInvite(s.id, false);
                           }}
@@ -1261,14 +1277,16 @@ export function ContractDetailPage() {
                         <button
                           type="button"
                           className="btn"
-                          disabled={mailBusy}
+                          disabled={anyBusy}
                           onClick={() => {
                             if (confirmRevoke(s, "手元で押印したことは記録に残ります。")) void handleSignNow(s.id);
                           }}
                         >
                           この画面で押印する（手元押印）
                         </button>
-                        {isOwnerOrAdmin && (
+                          </>
+                        )}
+                        {isOwnerOrAdmin && s.signer_status !== "SIGNED" && (
                           <PasskeyResetButton contractId={contract.id} signerId={s.id} signerName={s.display_name} />
                         )}
                       </div>
