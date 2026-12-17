@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
+import { PdfDocumentPreview } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { SignerApiError, signerApiFetch } from "../lib/signer-api.ts";
 import { bitcoinStatusLabel } from "../lib/bitcoin-text.ts";
 import { signerStatusLines } from "../lib/signer-status.ts";
@@ -27,11 +28,24 @@ function ContractCard({ c }: { c: PortalContract }) {
   const lines = signerStatusLines({ ...c, signedAt: c.ownSignedAt ?? "" });
   const base = `/api/v1/signer-portal/contracts/${encodeURIComponent(c.contractId)}`;
   const d = c.downloads;
+  const [showPdf, setShowPdf] = useState(false);
   return (
     <li className="card" style={{ listStyle: "none" }}>
       <h3 style={{ marginTop: 0 }}>{c.title}</h3>
       <p>{c.ownSignedAt ? lines.own : "あなたの署名: 未"}</p>
       <p>{lines.contract}</p>
+      <p>
+        <button type="button" className="btn" aria-expanded={showPdf} onClick={() => setShowPdf((v) => !v)}>
+          {showPdf ? "PDF を閉じる" : "PDF を見る"}
+        </button>
+      </p>
+      {showPdf && (
+        <>
+          {/* the sealed evidence exists only once the final PDF does */}
+          <h4>{d ? "最終 PDF（押印・タイムスタンプ入り）" : "締結前の文書（押印はまだ入っていません）"}</h4>
+          <PdfDocumentPreview pdfUrl={d ? `${base}/final.pdf` : `${base}/document.pdf`} />
+        </>
+      )}
       {d && (
         <>
           <p style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>

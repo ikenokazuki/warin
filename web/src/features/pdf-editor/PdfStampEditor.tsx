@@ -77,7 +77,7 @@ export function PdfDocumentPreview({
         if (!cancelled) {
           setPdfDoc(null);
           setPdfError(
-            `PDFの読み込みに失敗しました: ${err instanceof Error ? err.message : String(err)}`
+            `PDF を読み込めませんでした。時間をおいて開き直すか、ログインし直してください（${err instanceof Error ? err.message : String(err)}）`
           );
         }
       });
@@ -148,8 +148,8 @@ export function PdfDocumentPreview({
         <button type="button" className="btn" onClick={() => setZoom((z) => Math.min(2.0, +(z + 0.15).toFixed(2)))}>
           拡大
         </button>
-        <a className="btn" href={pdfUrl} target="_blank" rel="noreferrer">
-          別タブでPDFを開く
+        <a className="btn" href={pdfUrl} download>
+          PDF を保存
         </a>
       </div>
       <div className="pdf-stage-wrap" style={{ maxHeight: 540 }}>

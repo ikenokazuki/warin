@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 import { BitcoinAnchorCard, type BitcoinAnchorSummaryView } from "../components/BitcoinAnchorCard.tsx";
-import { PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
+import { PdfDocumentPreview, PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
 import { localDateIso } from "../lib/dates.ts";
 import { needsFinalizeRetry } from "../lib/finalize-retry.ts";
@@ -950,7 +950,9 @@ export function ContractDetailPage() {
   const [busySignerId, setBusySignerId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState(false);
   const [err, setErr] = useState("");
+  const [showPdf, setShowPdf] = useState(false);
   const { contract, signers, certificates, evidence, timestamps, docTimestamp, latestDocTimestamp, bitcoinAnchor } = data.detail;
+  const pdfUrl = `/api/v1/contracts/${contract.id}/documents/${contract.current_version}`;
 
   // Fetched ahead of the click so the copy button writes inside the user gesture.
   useEffect(() => {
@@ -1045,13 +1047,11 @@ export function ContractDetailPage() {
               押印配置エディタを開く
             </Link>
           )}
-          <a
-            className="btn"
-            href={`/api/v1/contracts/${contract.id}/documents/${contract.current_version}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            PDFを表示 / ダウンロード
+          <button type="button" className="btn" aria-expanded={showPdf} onClick={() => setShowPdf((v) => !v)}>
+            {showPdf ? "PDF を閉じる" : "PDF を見る"}
+          </button>
+          <a className="btn" href={pdfUrl} download>
+            PDF を保存
           </a>
           {certificates.length > 0 && (
             <Link to={`/contracts/${contract.id}/certificate`} className="btn btn-primary">
@@ -1064,6 +1064,11 @@ export function ContractDetailPage() {
             </a>
           )}
         </div>
+        {showPdf && (
+          <div style={{ marginTop: 12 }}>
+            <PdfDocumentPreview pdfUrl={pdfUrl} />
+          </div>
+        )}
         {completionNotice && (
           <div style={{ marginTop: 12 }}>
             <p style={{ marginBottom: 0 }}>

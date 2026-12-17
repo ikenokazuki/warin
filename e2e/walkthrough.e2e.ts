@@ -77,6 +77,12 @@ test.describe.serial("通し試験", () => {
   test("通し試験の本体", async () => {
     test.setTimeout(600_000);
     try {
+      // pdf.js has drawn a page into the in-app viewer: a canvas not yet drawn keeps its default 300 px width.
+      const pdfDrawn = (page: Page) =>
+        page
+          .waitForFunction(() => [...document.querySelectorAll<HTMLCanvasElement>(".pdf-page-box canvas")].some((c) => c.width > 300), null, { timeout: 30_000, polling: 250 })
+          .then(() => true, () => false);
+
       await test.step("1. 初期設定", async () => {
         await owner.goto("/setup", { waitUntil: "networkidle" });
         const setupToken = (containerLogs().match(/setup token[^:]*: ([A-Za-z0-9_-]{43})/) ?? [])[1];
@@ -181,6 +187,10 @@ test.describe.serial("通し試験", () => {
           clip = `ERR ${(e as Error).message}`;
         }
         await check("詳細画面: 完了通知のコピーでクリップボードに同じ文面が入る", clip === notice, `status="${status.trim()}"`);
+        const newTab = await owner.locator('a[target="_blank"][href*="/documents/"]').count();
+        await click(owner, "PDF を見る");
+        await check("詳細画面: PDF は別のタブで開かず、「PDF を見る」で画面の中に描かれる", newTab === 0 && (await pdfDrawn(owner)), `target=_blank ${newTab} 件`);
+        await check("詳細画面: 「PDF を保存」は download 付きのリンク", (await owner.locator('a[download]:has-text("PDF を保存")').count()) >= 1);
       });
 
       await test.step("6b. 相手方の入り直し", async () => {
@@ -206,6 +216,12 @@ test.describe.serial("通し試験", () => {
         await waitText(cp, "E2E 業務委託契約");
         await check("入り直し: /signer からパスキーでログインして一覧に契約 1 件", (await cp.locator("li h3").count()) === 1);
         await check("入り直し: 完了通知のダッシュボードの URL が /signer を指す", dashboardUrl === `${new URL(BASE_URL).origin}/signer`, dashboardUrl);
+        await click(cp, "PDF を見る");
+        await check("ポータル: 「PDF を見る」で最終 PDF が画面の中に描かれる", (await hasText(cp, "最終 PDF（押印・タイムスタンプ入り）")) && (await pdfDrawn(cp)));
+        await cp.setViewportSize({ width: 390, height: 844 });
+        const widths = await cp.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+        await check("ポータル: スマートフォンの幅でも横にはみ出さない", widths[0]! <= widths[1]!, widths.join(" / "));
+        await cp.setViewportSize({ width: 1280, height: 900 });
       });
 
       await test.step("7. 契約 2 と締結のやり直し", async () => {
@@ -214,6 +230,12 @@ test.describe.serial("通し試験", () => {
         const inv2 = await api(owner, "POST", `/contracts/${c2.cid}/invites`, { contractSignerId: c2.ids[1], deliveryChannel: "link" });
         await cp.goto(inv2.json.signUrl, { waitUntil: "networkidle" });
         await signFlow(cp, "cp2-first", { register: false, expectAllDone: false });
+        await cp.goto("/signer", { waitUntil: "networkidle" });
+        if (await hasText(cp, "パスキーでログイン")) await click(cp, "パスキーでログイン");
+        await waitText(cp, "E2E 業務委託契約 2");
+        const card2 = cp.locator("li", { has: cp.locator("h3", { hasText: "E2E 業務委託契約 2" }) });
+        await card2.locator("button", { hasText: "PDF を見る" }).click();
+        await check("ポータル: 締結前の文書を画面の中で読める", (await card2.innerText()).includes("締結前の文書（押印はまだ入っていません）") && (await pdfDrawn(cp)));
         await owner.goto(`/contracts/${c2.cid}`, { waitUntil: "networkidle" });
         await click(owner, "この画面から今すぐ押印・署名する");
         await waitPath(owner, { startsWith: "/sign/" });
