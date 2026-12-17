@@ -156,7 +156,7 @@ export function SignerPortalPage() {
           {contracts.length === 0 ? (
             <p>署名した契約はまだありません。</p>
           ) : (
-            <ul style={{ padding: 0, display: "grid", gap: 12 }} aria-label="契約の一覧">
+            <ul style={{ padding: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }} aria-label="契約の一覧">
               {contracts.map((c) => (
                 <ContractCard key={c.contractId} c={c} />
               ))}
