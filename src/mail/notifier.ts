@@ -9,6 +9,8 @@ import { countDeliveriesSince, finishDelivery, startDelivery, type MailKind } fr
 import type { MailSenderFactory, SendOutcome } from "./sender.ts";
 import { sendConfigOf, sendingEnabled } from "./settings.ts";
 
+const CLOSED = new Set(["SIGNED", "CANCELLED", "SUPERSEDED"]);
+
 export interface MailActor { tenantId: string; userId: string | null; role: string; authMethod?: string }
 
 export class MailSendingDisabledError extends Error {}
@@ -65,7 +67,7 @@ export function createMailNotifier(d: {
     if (!sendingEnabled(db)) throw new MailSendingDisabledError();
     const s = loadInviteSubject(db, { tenantId: i.actor.tenantId, contractId: i.contractId, contractSignerId: i.contractSignerId });
     const to = s.signerEmail;
-    if (s.status === "SIGNED" || s.status === "CANCELLED") throw new ContractNotOpenError();
+    if (CLOSED.has(s.status)) throw new ContractNotOpenError();
     if (s.signerStatus === "SIGNED") throw new SignerAlreadySignedError();
     if (s.signerStatus === "DECLINED" || s.signerStatus === "REVOKED") throw new SignerNotPendingError();
     if (!to) throw new SignerEmailRequiredError();
@@ -127,7 +129,7 @@ export function createMailNotifier(d: {
             .get(contractId, actor.tenantId) as { status: string; creator_email: string | null } | null;
           if (!c) throw new ContractNotFoundError();
           if (c.status === "DRAFT") throw new InviteSubjectError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
-          if (c.status === "SIGNED" || c.status === "CANCELLED") throw new ContractNotOpenError();
+          if (CLOSED.has(c.status)) throw new ContractNotOpenError();
           if (!c.creator_email) throw new InviteSubjectError(400, "CREATOR_EMAIL_REQUIRED", "The contract creator must have an email address before inviting");
           const results: Array<{ contractSignerId: string; outcome: SendOutcome }> = [];
           for (const contractSignerId of uninvitedSignerIds(db, contractId)) {

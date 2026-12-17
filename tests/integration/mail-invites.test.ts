@@ -134,6 +134,8 @@ describe("mail invites", () => {
       expect(await err(await invite("email"))).toBe("SIGNER_ALREADY_SIGNED");
       env.db.query("UPDATE contract_signers SET signer_status = 'DECLINED'").run();
       expect(await err(await invite("email"))).toBe("SIGNER_NOT_PENDING");
+      env.db.query("UPDATE contracts SET status = 'SUPERSEDED'").run();
+      expect(await err(await invite("email"))).toBe("CONTRACT_NOT_OPEN");
       env.db.query("UPDATE contracts SET status = 'CANCELLED'").run();
       const res = await invite("email");
       expect(res.status).toBe(409);
