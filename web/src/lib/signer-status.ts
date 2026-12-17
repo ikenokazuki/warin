@@ -22,3 +22,13 @@ export function signerStatusLines(s: SignerInviteStatus): { own: string; contrac
           : `締結: 署名待ち（${progress}）`;
   return { own: `あなたの署名: 済み（${formatJapanTime(s.signedAt)}）`, contract };
 }
+
+/** Which PDF the portal's viewer shows: the final one once the evidence is sealed, else the frozen one. */
+export function portalPdfView(contractStatus: string, sealed: boolean): { file: "final.pdf" | "document.pdf"; heading: string } {
+  if (sealed) return { file: "final.pdf", heading: "最終 PDF（押印・タイムスタンプ入り）" };
+  const completed = contractStatus === "SIGNED" || contractStatus === "SUPERSEDED";
+  return {
+    file: "document.pdf",
+    heading: completed ? "署名した文書（最終 PDF の作成待ちのため、押印はまだ入っていません）" : "締結前の文書（押印はまだ入っていません）",
+  };
+}

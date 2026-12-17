@@ -229,6 +229,15 @@ test.describe.serial("通し試験", () => {
         await check("ポータル: スマートフォンの幅でも PDF の左端まで見られる", Number(edges[0]) >= Number(edges[1]), edges.join(" / "));
         await check("ポータル: PDF の上で指でスクロールできる（touch-action が none でない）", edges[2] !== "none", String(edges[2]));
         await cp.setViewportSize({ width: 1280, height: 900 });
+        // A final PDF that is not there (yet): the viewer says so in Japanese and hides its empty frame.
+        await click(cp, "PDF を閉じる");
+        await cp.route("**/final.pdf", (route) => route.fulfill({ status: 404, body: "" }));
+        await click(cp, "PDF を見る");
+        const missing = await cp
+          .waitForFunction(() => document.body.innerText.includes("PDF がまだ用意できていません"), null, { timeout: 30_000, polling: 250 })
+          .then(() => true, () => false);
+        await check("ポータル: PDF が無いときは理由が出て、空の枠は出ない", missing && !(await cp.locator(".pdf-stage-wrap").first().isVisible()));
+        await cp.unroute("**/final.pdf");
       });
 
       await test.step("7. 契約 2 と締結のやり直し", async () => {

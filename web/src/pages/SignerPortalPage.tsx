@@ -3,7 +3,7 @@ import { startAuthentication } from "@simplewebauthn/browser";
 import { PdfDocumentPreview } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { SignerApiError, signerApiFetch } from "../lib/signer-api.ts";
 import { bitcoinStatusLabel } from "../lib/bitcoin-text.ts";
-import { signerStatusLines } from "../lib/signer-status.ts";
+import { portalPdfView, signerStatusLines } from "../lib/signer-status.ts";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
 interface PortalContract {
@@ -28,6 +28,7 @@ function ContractCard({ c }: { c: PortalContract }) {
   const lines = signerStatusLines({ ...c, signedAt: c.ownSignedAt ?? "" });
   const base = `/api/v1/signer-portal/contracts/${encodeURIComponent(c.contractId)}`;
   const d = c.downloads;
+  const view = portalPdfView(c.contractStatus, d !== null);
   const [showPdf, setShowPdf] = useState(false);
   return (
     <li className="card" style={{ listStyle: "none" }}>
@@ -41,9 +42,8 @@ function ContractCard({ c }: { c: PortalContract }) {
       </p>
       {showPdf && (
         <>
-          {/* the sealed evidence exists only once the final PDF does */}
-          <h4>{d ? "最終 PDF（押印・タイムスタンプ入り）" : "締結前の文書（押印はまだ入っていません）"}</h4>
-          <PdfDocumentPreview pdfUrl={d ? `${base}/final.pdf` : `${base}/document.pdf`} />
+          <h4>{view.heading}</h4>
+          <PdfDocumentPreview pdfUrl={`${base}/${view.file}`} />
         </>
       )}
       {d && (

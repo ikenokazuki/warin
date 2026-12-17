@@ -9,6 +9,7 @@ import {
   type StampFieldType,
   type UiStampField,
 } from "../../lib/stamps.ts";
+import { pdfLoadErrorText } from "../../lib/pdf-load-error.ts";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/assets/pdf.worker.min.mjs";
 
@@ -77,9 +78,7 @@ export function PdfDocumentPreview({
       .catch((err) => {
         if (!cancelled) {
           setPdfDoc(null);
-          setPdfError(
-            `PDF を読み込めませんでした。時間をおいて開き直すか、ログインし直してください（${err instanceof Error ? err.message : String(err)}）`
-          );
+          setPdfError(pdfLoadErrorText(err));
         }
       });
     return () => {
@@ -153,7 +152,7 @@ export function PdfDocumentPreview({
           PDF を保存
         </a>
       </div>
-      <div className="pdf-stage-wrap" style={{ maxHeight: 540 }}>
+      <div className="pdf-stage-wrap" style={{ maxHeight: 540, display: pdfError ? "none" : undefined }}>
         <div className="pdf-page-box" style={{ width: pagePx.width, height: pagePx.height, touchAction: "pan-x pan-y pinch-zoom" }}>
           <canvas ref={canvasRef} style={{ display: "block" }} />
           {fields
@@ -547,7 +546,7 @@ export function PdfStampEditor({
             ))}
           </div>
           <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 10 }}>
-            ※「代表者印風」などの印影は視覚表示であり、法務局届出印・実印や電子署名そのものではありません。
+            ※ 丸印などの印影は視覚表示であり、法務局届出印・実印や電子署名そのものではありません。
           </p>
         </aside>
 
