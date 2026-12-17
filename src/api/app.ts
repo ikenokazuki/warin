@@ -19,6 +19,7 @@ import { createInboundMailRoutes } from "./routes/inbound-mail.ts";
 import { createContractRoutes } from "./routes/contracts.ts";
 import { createPublicSigningRoutes } from "./routes/signing.ts";
 import { createSignerPortalRoutes } from "./routes/signer-portal.ts";
+import { createMailSettingsRoutes } from "./routes/mail-settings.ts";
 import { createSystemRoutes } from "./routes/system.ts";
 import { createVerifyAndAuditRoutes, VERIFY_RATE_LIMITED_MESSAGE, VERIFY_TOO_LARGE_MESSAGE } from "./routes/verify.ts";
 import type { ApiServices, HonoAppEnv } from "./types.ts";
@@ -152,6 +153,7 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
 
   const apiV1 = new Hono<HonoAppEnv>();
   apiV1.route("/", createSystemRoutes(services));
+  apiV1.route("/settings/mail", createMailSettingsRoutes(services));
   apiV1.route("/auth", createAuthRoutes(services));
   apiV1.route("/contracts", createContractRoutes(services));
   apiV1.route("/sign", createPublicSigningRoutes(services));

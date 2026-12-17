@@ -27,6 +27,9 @@ import {
   type ChatContact,
   type WorkflowDeps,
 } from "../../src/contracts/workflow.ts";
+import type { MailSender } from "../../src/mail/sender.ts";
+import { createDkimKey, saveRelay, setAttachmentsEnabled } from "../../src/mail/settings.ts";
+import { setReceiveDomain } from "../../src/email/store.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import type { BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
 import type { TsaOverrides } from "../../src/evidence/tsa-settings.ts";
@@ -61,7 +64,7 @@ export interface TestEnv {
 /** One app + workflow deps sharing a throwaway data dir. Call close() in finally. */
 export async function createTestEnv(
   prefix: string,
-  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits; mail?: ApiServices["mail"] } = {}
+  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits; mail?: ApiServices["mail"]; mailSender?: MailSender } = {}
 ): Promise<TestEnv> {
   const setupToken = "setupToken" in opts ? opts.setupToken : TEST_SETUP_TOKEN;
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
@@ -84,7 +87,7 @@ export async function createTestEnv(
     db,
     blobStore,
     dataMwk32,
-    mail: opts.mail ?? NO_DNS_MAIL,
+    mail: { ...(opts.mail ?? NO_DNS_MAIL), ...(opts.mailSender ? { createSender: () => opts.mailSender! } : {}) },
     ...(setupToken ? { setupToken } : {}),
     ...(opts.bitcoinNetwork ? { bitcoinNetwork: opts.bitcoinNetwork } : {}),
     ...(opts.tsa ? { tsa: opts.tsa } : {}),
@@ -109,6 +112,17 @@ export async function createTestEnv(
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+/** Turns outgoing mail on by writing the settings straight to the DB (domain first: changing it resets sending). */
+export function enableMailForTest(env: TestEnv, opts: { attachments?: boolean } = {}): void {
+  const now = new Date();
+  const mwk = env.deps.dataMwk32;
+  setReceiveDomain(env.db, "confirm.example.jp", now);
+  saveRelay(env.db, mwk, { host: "smtp.example.jp", port: 587, security: "starttls", username: "relay-user", password: "relay-pass", spfInclude: null }, now);
+  createDkimKey(env.db, mwk, now);
+  env.db.query("UPDATE mail_send_settings SET test_passed_at = ?1, enabled = 1, consented_at = ?1 WHERE id = 1").run(now.toISOString());
+  if (opts.attachments) setAttachmentsEnabled(env.db, { enabled: true, consent: true }, now);
 }
 
 export interface HttpSession {
