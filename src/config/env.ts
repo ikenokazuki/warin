@@ -16,6 +16,8 @@ export const APP_PROTOCOL_CONSTANTS = {
   SESSION_MAX_TTL_MS: 12 * 60 * 60 * 1000,
   EMAIL_CONFIRM_TOKEN_TTL_MS: 7 * 24 * 60 * 60 * 1000,
   MAX_INBOUND_MAIL_BYTES: 256 * 1024,
+  MAIL_MAX_MESSAGE_BYTES: 10_000_000,
+  MAIL_TEST_CODE_TTL_MS: 30 * 60 * 1000,
 } as const;
 
 export interface AppRuntimeConfig {

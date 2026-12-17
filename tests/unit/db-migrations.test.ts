@@ -11,7 +11,7 @@ describe("database schema", () => {
   test("fresh database applies the initial schema, the Bitcoin anchor table and drops the TOTP tables", () => {
     const db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    const all = ["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql", "005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql", "008_tsa_custom_roots.sql", "009_email_confirmation.sql"];
+    const all = ["001_initial.sql", "002_bitcoin_anchor.sql", "003_drop_totp.sql", "004_signer_sessions.sql", "005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql", "008_tsa_custom_roots.sql", "009_email_confirmation.sql", "010_mail_sending.sql"];
     expect(applyMigrations(db)).toEqual(all);
     const applied = db.query("SELECT version FROM schema_migrations").all() as Array<{ version: string }>;
     expect(applied.map((r) => r.version)).toEqual(all);
@@ -56,7 +56,7 @@ describe("database schema", () => {
          VALUES ('r1', 'c1', 'digicert', 'http://timestamp.digicert.com', 2, x'00', 'SHA-256', 'ab', x'01', 'failed', 'indeterminate', ?1, ?1)`
       ).run(now);
 
-      expect(applyMigrations(db)).toEqual(["005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql", "008_tsa_custom_roots.sql", "009_email_confirmation.sql"]);
+      expect(applyMigrations(db)).toEqual(["005_tsa_settings.sql", "006_long_term_timestamps.sql", "007_pdf_timestamp_versions.sql", "008_tsa_custom_roots.sql", "009_email_confirmation.sql", "010_mail_sending.sql"]);
       expect(db.query("SELECT * FROM tsa_settings").all()).toEqual([
         {
           id: 1,
@@ -93,7 +93,7 @@ describe("database schema", () => {
       applyMigrations(db, dir);
       db.query("UPDATE tsa_settings SET kind = 'custom', trusted_root_pem = 'ROOT-A', updated_at = '2026-12-01' WHERE id = 1").run();
 
-      expect(applyMigrations(db)).toEqual(["008_tsa_custom_roots.sql", "009_email_confirmation.sql"]);
+      expect(applyMigrations(db)).toEqual(["008_tsa_custom_roots.sql", "009_email_confirmation.sql", "010_mail_sending.sql"]);
       const set = (pem: string | null) => db.query("UPDATE tsa_settings SET trusted_root_pem = ?1, updated_at = '2026-12-02' WHERE id = 1").run(pem);
       for (const pem of [null, "ROOT-B", "ROOT-A", "ROOT-B"]) set(pem);
       expect(db.query("SELECT pem, registered_at FROM tsa_custom_roots ORDER BY id").all()).toEqual([

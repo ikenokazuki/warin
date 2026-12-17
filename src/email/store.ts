@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { uuidv7 } from "../crypto/hashing.ts";
+import { resetSendingForDomainChange } from "../mail/settings.ts";
 import { confirmationNumberOf } from "./confirmation-number.ts";
 
 export class EmailConfirmNotTestedError extends Error {
@@ -84,6 +85,7 @@ export function setReceiveDomain(db: Database, domain: string | null, now: Date)
       "UPDATE email_confirm_settings SET receive_domain = ?, enabled = 0, test_passed_at = NULL, updated_at = ? WHERE id = 1"
     ).run(d, now.toISOString());
     db.query("UPDATE email_confirm_requests SET status = 'closed' WHERE status = 'pending'").run();
+    resetSendingForDomainChange(db, now);
   })();
 }
 
