@@ -455,6 +455,53 @@ describe("signer dashboard API", () => {
     }
   });
 
+  test("the frozen document is served before completion and audited", async () => {
+    const { env, fc, pending, cookie } = await dashboard();
+    const frozenSha = (contractId: string) =>
+      (
+        env.db
+          .query("SELECT d.frozen_pdf_sha256 FROM contract_documents d JOIN contracts c ON c.id = d.contract_id AND c.current_version = d.version WHERE c.id = ?1")
+          .get(contractId) as { frozen_pdf_sha256: string }
+      ).frozen_pdf_sha256;
+    const kinds = (contractId: string) => audit(env, contractId).map((a) => (decodeStrictCbor(a.event_cbor) as any).metadata.kind);
+    try {
+      for (const contractId of [pending.contractId, fc.contractId]) {
+        const res = await get(env, `/signer-portal/contracts/${contractId}/document.pdf`, { Cookie: cookie });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toBe("application/pdf");
+        expect(res.headers.get("content-disposition")).toStartWith("inline");
+        expect(sha256Hex(new Uint8Array(await res.arrayBuffer()))).toBe(frozenSha(contractId));
+        expect(kinds(contractId)).toEqual(["document"]);
+      }
+    } finally {
+      env.close();
+    }
+  });
+
+  test("the frozen document is 404 for foreign and uninvited contracts and unfrozen versions, 401 without a session", async () => {
+    const { env, pending, other, draftId, cookie } = await dashboard();
+    const code = async (r: Response) => ((await r.json()) as { error: string }).error;
+    try {
+      for (const id of [other.contractId, draftId]) {
+        const nf = await get(env, `/signer-portal/contracts/${id}/document.pdf`, { Cookie: cookie });
+        expect(nf.status).toBe(404);
+        expect(await code(nf)).toBe("CONTRACT_NOT_FOUND");
+      }
+      expect((await get(env, `/signer-portal/contracts/${pending.contractId}/document.pdf`, {})).status).toBe(401);
+      env.db
+        .query("UPDATE contract_documents SET is_frozen = 0, frozen_storage_key = NULL, frozen_wrapped_dek_json = NULL WHERE contract_id = ?1")
+        .run(pending.contractId);
+      const unfrozen = await get(env, `/signer-portal/contracts/${pending.contractId}/document.pdf`, { Cookie: cookie });
+      expect(unfrozen.status).toBe(404);
+      expect(await code(unfrozen)).toBe("FILE_NOT_FOUND");
+      expect(audit(env, other.contractId)).toHaveLength(0);
+      expect(audit(env, draftId)).toHaveLength(0);
+      expect(audit(env, pending.contractId)).toHaveLength(0);
+    } finally {
+      env.close();
+    }
+  });
+
   test("foreign contracts are 404, unfinished ones 409, no session 401", async () => {
     const { env, fc, pending, other, draftId, cookie } = await dashboard();
     const code = async (r: Response) => ((await r.json()) as { error: string }).error;

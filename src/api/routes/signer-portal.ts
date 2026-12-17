@@ -106,7 +106,11 @@ export function createSignerPortalRoutes(services: ApiServices): Hono<HonoAppEnv
   });
 
   // Tenant and group are checked first so a 409 never reveals a contract the signer is not part of.
-  const download = (kind: "pdf" | "zip" | "ots" | "ers", content: (id: string) => { bytes: Uint8Array; type: string; disposition: string } | null) =>
+  const download = (
+    kind: "pdf" | "zip" | "ots" | "ers" | "document",
+    content: (id: string, tenantId: string) => { bytes: Uint8Array; type: string; disposition: string } | null,
+    { requireCompleted = true }: { requireCompleted?: boolean } = {}
+  ) =>
     (c: Context<HonoAppEnv>) => {
       const session = requireSignerSession(c, services.db);
       const id = c.req.param("id") ?? "";
@@ -119,8 +123,10 @@ export function createSignerPortalRoutes(services: ApiServices): Hono<HonoAppEnv
         )
         .get(id, session.tenantId, ...ids) as { status: string } | null;
       if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
-      if (!isCompletedStatus(contract.status)) throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "Contract is not completed yet");
-      const file = content(id);
+      if (requireCompleted && !isCompletedStatus(contract.status)) {
+        throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "Contract is not completed yet");
+      }
+      const file = content(id, session.tenantId);
       if (!file) throw new HttpError(404, "FILE_NOT_FOUND", "File not available");
       appendAuditEvent(services.db, {
         tenantId: session.tenantId,
@@ -144,6 +150,40 @@ export function createSignerPortalRoutes(services: ApiServices): Hono<HonoAppEnv
       const f = latestFinalPdf(services, id);
       return f && { bytes: f.bytes, type: "application/pdf", disposition: formatContentDisposition("attachment", f.filename) };
     })
+  );
+  // What the signer is asked to sign: the current version's frozen PDF, before or after completion, no stamps.
+  r.get(
+    "/contracts/:id/document.pdf",
+    download(
+      "document",
+      (id, tenantId) => {
+        const d = services.db
+          .query(
+            `SELECT d.version, d.original_filename, d.is_frozen, d.frozen_pdf_sha256, d.frozen_storage_key, d.frozen_wrapped_dek_json,
+               d.encryption_key_version
+             FROM contract_documents d JOIN contracts c ON c.id = d.contract_id AND d.version = c.current_version WHERE c.id = ?1`
+          )
+          .get(id) as {
+          version: number;
+          original_filename: string;
+          is_frozen: number;
+          frozen_pdf_sha256: string | null;
+          frozen_storage_key: string | null;
+          frozen_wrapped_dek_json: string | null;
+          encryption_key_version: number;
+        } | null;
+        if (!d?.is_frozen || !d.frozen_storage_key || !d.frozen_wrapped_dek_json) return null;
+        const bytes = services.blobStore.getBlob(
+          d.frozen_storage_key,
+          d.frozen_wrapped_dek_json,
+          { tenantId, objectId: id, version: d.version, contentType: "application/pdf-frozen" },
+          d.frozen_pdf_sha256 ?? undefined,
+          d.encryption_key_version
+        );
+        return { bytes, type: "application/pdf", disposition: formatContentDisposition("inline", d.original_filename) };
+      },
+      { requireCompleted: false }
+    )
   );
   r.get(
     "/contracts/:id/evidence.zip",
