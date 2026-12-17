@@ -58,7 +58,7 @@ GitHub Container Registry (GHCR) から配布済みイメージを取得でき�
 
 ```bash
 # 配布イメージを取得（バージョン指定推奨）
-podman pull ghcr.io/ikenokazuki/warin:v0.7.0
+podman pull ghcr.io/ikenokazuki/warin:v0.7.1
 # または最新安定版:
 podman pull ghcr.io/ikenokazuki/warin:latest
 
@@ -87,7 +87,7 @@ podman run -d --name warin \
   -v "$HOME/contract-data:/data:Z" \
   -e EXPECTED_ORIGIN=https://contract.example.jp \
   -e RP_ID=contract.example.jp \
-  ghcr.io/ikenokazuki/warin:v0.7.0
+  ghcr.io/ikenokazuki/warin:v0.7.1
 ```
 
 > **補足**: コンテナは UID/GID 10001 の 1 プロセスで動き、capability を持ちません。データディレクトリは `scripts/podman-init-data.sh` が UID 10001 の持ち物にします。ホスト側 Caddy 構成例は [deploy/Caddyfile.example](deploy/Caddyfile.example) を参照してください。
@@ -112,7 +112,11 @@ podman secret create tsa-basic-auth ./tsa-basic-auth
 
 クライアント証明書のときは `tsa-client-cert` と `tsa-client-key` を同じように作って渡します。認証を使う TSA の接続先は https の URL にしてください（http では保存できません）。設定の手順は [docs/OPERATIONS.md](docs/OPERATIONS.md) の 8 章にあります。
 
-### 3.5 v0.6.x からの更新
+### 3.5 v0.7.0 からの更新
+
+イメージを新しい版に入れ替えて起動し直すだけです（DB の変更はありません）。v0.7.0 では、DKIM の鍵が DNS で複数の文字列に分けて載っているとき（2048 ビットの RSA の鍵はほぼこの形です）、確認メールの署名を確かめられませんでした。
+
+### 3.6 v0.6.x からの更新
 
 イメージを新しい版に入れ替えて起動し直します。起動時に DB へメールアドレスの確認の表が足されます（機能は無効のままで、受け口は起動せず、外への通信も増えません。受け口を設定しても、有効にするまで受け付けるのは管理画面のテスト用のアドレスだけです）。
 
@@ -121,7 +125,7 @@ podman secret create tsa-basic-auth ./tsa-basic-auth
 - 検証プログラム（CLI）は、証拠に確認メールがあるとき、既定でその DKIM の鍵の TXT レコードを DNS に問い合わせます。問い合わせないときは `--offline` を付けます（4 章）。
 - メールアドレスの確認を使うときは、[docs/OPERATIONS.md](docs/OPERATIONS.md) の 9 章のとおり受け口を用意し、管理画面でテストしてから有効にします。
 
-### 3.6 v0.5.x からの更新
+### 3.7 v0.5.x からの更新
 
 イメージを新しい版に入れ替えて起動し直します。起動時に DB へ署名者のセッション・TSA の設定・独自の TSA で登録した証明書・文書タイムスタンプ・取り直しの表が足されます（v0.6.0 から v0.6.1 へは、イメージを入れ替えるだけで DB の変更はありません）。
 
@@ -132,15 +136,15 @@ podman secret create tsa-basic-auth ./tsa-basic-auth
 - 証拠パッケージの形式が `jp-contract-evidence-v4` になりました（監査記録の伏せ字・文書タイムスタンプの欄）。v0.5.x で封印した証拠パッケージ（`jp-contract-evidence-v3`）は、v0.6.1 からの検証プログラムと検証画面では `indeterminate`（`OLDER_EVIDENCE_FORMAT`、確かめていない扱いで `invalid` にはしない）になり、バックアップの復元の確かめでも無効と数えません。v0.5.0 のタグの検証プログラムで確かめてください（v0.6.0 では `invalid`（`UNSUPPORTED_PROTOCOL_VERSION`）になり、復元の確かめも失敗していました）。
 - Basic 認証・クライアント証明書で TSA につなぐときは、3.4 のシークレットを作って起動の設定に足します。
 
-### 3.7 v0.4.x からの更新
+### 3.8 v0.4.x からの更新
 
 イメージを新しい版に入れ替えて起動し直すだけです。起動時に DB から使わなくなった TOTP の表が消されます（v0.5.0 から管理者のログインはパスキーだけで、TOTP と復旧コードは廃止しました）。管理画面の「パスキーを追加」で、別の端末にもパスキーを作っておくことを勧めます。
 
-### 3.8 v0.3.x からの更新
+### 3.9 v0.3.x からの更新
 
 イメージを新しい版に入れ替えて起動し直すだけです。起動時に DB へ Bitcoin への記録の表が足されます（機能は無効のままで、外への通信は増えません）。
 
-### 3.9 v0.2.x からの更新
+### 3.10 v0.2.x からの更新
 
 v0.3.0 は DB と証拠パッケージの形式が変わり、旧版の DB は引き継げません（起動時に断ります）。進行中の契約を締結か取り消しで終え、旧版のデータディレクトリとイメージを残したうえで、新しいデータディレクトリで起動し直してください。signing-kek の secret は不要になります。手順は [docs/OPERATIONS.md](docs/OPERATIONS.md) を参照してください。旧版の証拠パッケージは旧版のタグの検証プログラムで検証します。
 
