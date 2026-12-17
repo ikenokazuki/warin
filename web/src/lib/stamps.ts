@@ -32,8 +32,17 @@ export interface UiStampField {
 
 export const SIGNER_COLORS = ["#c82828", "#1d4e89", "#067647", "#7a2e0e"];
 
+/** What the editor lets the issuer place. Other kinds stay valid for fields placed before (labels, drawing, API). */
+export const PALETTE_ITEMS: ReadonlyArray<{ type: StampFieldType; label: string; w: number; h: number }> = [
+  { type: "personal_round", label: "丸印", w: 0.11, h: 0.08 },
+  { type: "handwritten_signature", label: "手書きサイン", w: 0.18, h: 0.07 },
+  { type: "text", label: "テキスト", w: 0.2, h: 0.045 },
+  { type: "date", label: "日付入力", w: 0.15, h: 0.045 },
+  { type: "checkbox", label: "チェックボックス", w: 0.04, h: 0.03 },
+];
+
 export const STAMP_TYPE_LABELS: Record<StampFieldType, string> = {
-  personal_round: "個人丸印",
+  personal_round: "丸印",
   company_round: "会社代表者印風",
   company_square: "角印",
   date_stamp: "日付印",

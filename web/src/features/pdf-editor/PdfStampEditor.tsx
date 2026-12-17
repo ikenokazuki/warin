@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import {
   isStampLikeFieldType,
+  PALETTE_ITEMS,
   renderClientStampPreviewSvg,
   SIGNER_COLORS,
   STAMP_TYPE_LABELS,
@@ -255,18 +256,6 @@ interface PdfStampEditorProps {
   onSaveFields: (nextFields: UiStampField[]) => Promise<void>;
   onFieldsChange?: (nextFields: UiStampField[]) => void;
 }
-
-const PALETTE_ITEMS: Array<{ type: StampFieldType; label: string; w: number; h: number }> = [
-  { type: "personal_round", label: "個人丸印", w: 0.11, h: 0.08 },
-  { type: "company_round", label: "会社代表者印風", w: 0.12, h: 0.085 },
-  { type: "company_square", label: "角印", w: 0.12, h: 0.085 },
-  { type: "date_stamp", label: "日付印", w: 0.12, h: 0.085 },
-  { type: "title_stamp", label: "役職印", w: 0.14, h: 0.065 },
-  { type: "handwritten_signature", label: "手書きサイン", w: 0.18, h: 0.07 },
-  { type: "text", label: "テキスト", w: 0.2, h: 0.045 },
-  { type: "date", label: "日付入力", w: 0.15, h: 0.045 },
-  { type: "checkbox", label: "チェックボックス", w: 0.04, h: 0.03 },
-];
 
 export function PdfStampEditor({
   pdfUrl,
