@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { issueSignatureInvite } from "../../src/auth/invitations.ts";
 import type { OutgoingMail, SendOutcome } from "../../src/mail/sender.ts";
 import { createSigningIntentChallenge, confirmSigningIntent } from "../../src/contracts/workflow.ts";
-import { addFrozenContract, confirmIntentWithPasskey, pqConsentSignatureB64, TEST_ORIGIN, TEST_RP_ID, createFrozenContract, createTestEnv, enableMailForTest, registerSignerPasskey } from "../helpers/app-fixture.ts";
+import { addFrozenContract, callApi, confirmIntentWithPasskey, pqConsentSignatureB64, TEST_ORIGIN, TEST_RP_ID, createFrozenContract, createTestEnv, enableMailForTest, registerSignerPasskey } from "../helpers/app-fixture.ts";
 
 const PARTIES = [
   { displayName: "相手 一郎", organizationName: "相手株式会社", email: "one@example.com" },
@@ -107,6 +107,31 @@ describe("mail after consent", () => {
       });
       await env.mailNotifier.idle();
       expect(sent.map((m) => m.to)).toEqual(["two@example.com"]);
+    } finally {
+      env.close();
+    }
+  });
+
+  test("overlapping runs mail each uninvited signer once and every link works", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sent: OutgoingMail[] = [];
+    const { env, fc, consent } = await setup({
+      sender: async (m) => {
+        sent.push(m);
+        if (sent.length === 1) await gate;
+        return OK;
+      },
+    });
+    try {
+      await consent(fc.signers[0]!.inviteToken); // auto run: signer 2's mail is held open
+      expect(sent).toHaveLength(1);
+      // Bulk run overlaps: signer 2 already has an invite row, so it takes signer 3.
+      await env.mailNotifier.inviteUninvited(fc.contractId, { tenantId: fc.tenantId, userId: fc.ownerUserId, role: "owner" });
+      release();
+      await env.mailNotifier.idle();
+      expect(sent.map((m) => m.to).sort()).toEqual(["three@example.com", "two@example.com"]);
+      for (const m of sent) expect((await callApi(env.app, `/sign/${tokenOf(m)}`, {})).status).toBe(200);
     } finally {
       env.close();
     }

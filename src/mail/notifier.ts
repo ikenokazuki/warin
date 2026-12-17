@@ -119,28 +119,30 @@ export function createMailNotifier(d: {
   }
 
   const inviteUninvited: MailNotifier["inviteUninvited"] = (contractId, actor) =>
-      track(
-        (async () => {
-          if (!sendingEnabled(db)) throw new MailSendingDisabledError();
-          const c = db
-            .query("SELECT c.status, u.email_normalized AS creator_email FROM contracts c LEFT JOIN users u ON u.id = c.created_by_user_id WHERE c.id = ?1 AND c.tenant_id = ?2")
-            .get(contractId, actor.tenantId) as { status: string; creator_email: string | null } | null;
-          if (!c) throw new ContractNotFoundError();
-          if (c.status === "DRAFT") throw new InviteSubjectError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
-          if (CLOSED.has(c.status)) throw new ContractNotOpenError();
-          if (!c.creator_email) throw new InviteSubjectError(400, "CREATOR_EMAIL_REQUIRED", "The contract creator must have an email address before inviting");
-          const results: Array<{ contractSignerId: string; outcome: SendOutcome }> = [];
-          for (const contractSignerId of uninvitedSignerIds(db, contractId)) {
-            try {
-              const { outcome } = await sendInvite({ contractId, contractSignerId, actor, limit: false });
-              results.push({ contractSignerId, outcome });
-            } catch (e) {
-              results.push({ contractSignerId, outcome: { ok: false, command: null, response: e instanceof Error ? e.constructor.name : "ERROR", retryable: false } });
-            }
+    track(
+      (async () => {
+        if (!sendingEnabled(db)) throw new MailSendingDisabledError();
+        const c = db
+          .query("SELECT c.status, u.email_normalized AS creator_email FROM contracts c LEFT JOIN users u ON u.id = c.created_by_user_id WHERE c.id = ?1 AND c.tenant_id = ?2")
+          .get(contractId, actor.tenantId) as { status: string; creator_email: string | null } | null;
+        if (!c) throw new ContractNotFoundError();
+        if (c.status === "DRAFT") throw new InviteSubjectError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
+        if (CLOSED.has(c.status)) throw new ContractNotOpenError();
+        if (!c.creator_email) throw new InviteSubjectError(400, "CREATOR_EMAIL_REQUIRED", "The contract creator must have an email address before inviting");
+        const results: Array<{ contractSignerId: string; outcome: SendOutcome }> = [];
+        for (const contractSignerId of uninvitedSignerIds(db, contractId)) {
+          // Re-check with no await before sendInvite's synchronous part issues the invite: an overlapping run may have invited this signer meanwhile.
+          if (!uninvitedSignerIds(db, contractId).includes(contractSignerId)) continue;
+          try {
+            const { outcome } = await sendInvite({ contractId, contractSignerId, actor, limit: false });
+            results.push({ contractSignerId, outcome });
+          } catch (e) {
+            results.push({ contractSignerId, outcome: { ok: false, command: null, response: e instanceof Error ? e.constructor.name : "ERROR", retryable: false } });
           }
-          return results;
-        })()
-      );
+        }
+        return results;
+      })()
+    );
 
   return {
     sendInvite: (i) => track(sendInvite(i)),
