@@ -4,6 +4,7 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { apiFetch } from "../lib/api.ts";
 import { withoutPrfResults } from "../lib/pq-consent-key.ts";
 import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
+import { MailSendingCard } from "../components/MailSendingCard.tsx";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
 /** Screen 10: Electronic Bookkeeping Act Search & Export */
@@ -245,7 +246,7 @@ const EMAIL_ERROR_LABELS: Record<string, string> = {
 };
 
 /** The address the counterparty's confirmation mail goes to: set it, see the DNS value, test it, then enable. */
-function EmailConfirmSettingsCard({ initial }: { initial: EmailConfirmView }) {
+function EmailConfirmSettingsCard({ initial, onDomainSaved }: { initial: EmailConfirmView; onDomainSaved: () => void }) {
   const [v, setV] = useState(initial);
   const [domain, setDomain] = useState(initial.receiveDomain ?? "");
   const [mail, setMail] = useState<{ to: string; subject: string; body: string } | null>(null);
@@ -280,6 +281,7 @@ function EmailConfirmSettingsCard({ initial }: { initial: EmailConfirmView }) {
     void run(async () => {
       await apiFetch("/settings/email-confirmation", { method: "PUT", body: JSON.stringify({ receiveDomain: domain.trim() === "" ? null : domain.trim() }) });
       setMail(null);
+      onDomainSaved();
       setStatus("受け取り用のドメインを保存しました。有効だった場合は無効に戻り、テストをやり直します。");
     }, "保存できませんでした");
   };
@@ -312,7 +314,7 @@ function EmailConfirmSettingsCard({ initial }: { initial: EmailConfirmView }) {
         現在の状態: <strong>{v.enabled ? "有効" : "無効"}</strong>
       </p>
       <form aria-labelledby="email-confirm-heading" onSubmit={save}>
-        <label htmlFor="email-confirm-domain">受け取り用のドメイン（例: confirm.example.jp。空にすると未設定）</label>
+        <label htmlFor="email-confirm-domain">メール用のドメイン（受け取りと送信に使う。例: confirm.example.jp）</label>
         <input id="email-confirm-domain" name="email-confirm-domain" value={domain} maxLength={253} onChange={(e) => setDomain(e.target.value)} />
         <button type="submit" className="btn" disabled={busy}>保存</button>
       </form>
@@ -321,7 +323,7 @@ function EmailConfirmSettingsCard({ initial }: { initial: EmailConfirmView }) {
         <>
           <h4>入れる DNS の値</h4>
           {v.entrances.smtp.configured && (
-            <p>SMTP で受けるとき: <span className="mono">{v.receiveDomain}. MX 10 {v.mxHost}.</span></p>
+            <p>SMTP で受けるとき: 入れる DNS の値は、下の「メールの送信」の表を見てください。</p>
           )}
           {v.entrances.https.configured && <p>Cloudflare Email Routing を使うときは、Cloudflare が MX を入れます。</p>}
           <h4>入口の状態</h4>
@@ -571,6 +573,7 @@ export function AdminSettingsPage() {
   const [err, setErr] = useState("");
   const [restoreReport, setRestoreReport] = useState<string>("");
   const [passkeyResult, setPasskeyResult] = useState("");
+  const [mailKey, setMailKey] = useState(0);
 
   const handleToggleBitcoin = async (enable: boolean) => {
     setErr("");
@@ -629,7 +632,12 @@ export function AdminSettingsPage() {
 
       <TsaSettingsCard data={data.tsa} onSaved={() => revalidator.revalidate()} />
 
-      {data.email && <EmailConfirmSettingsCard initial={data.email} />}
+      {data.email && (
+        <>
+          <EmailConfirmSettingsCard initial={data.email} onDomainSaved={() => setMailKey((k) => k + 1)} />
+          <MailSendingCard key={mailKey} />
+        </>
+      )}
 
       <div className="card">
         <h3>Bitcoin への記録（OpenTimestamps）</h3>
