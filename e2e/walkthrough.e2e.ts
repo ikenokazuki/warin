@@ -221,6 +221,13 @@ test.describe.serial("通し試験", () => {
         await cp.setViewportSize({ width: 390, height: 844 });
         const widths = await cp.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
         await check("ポータル: スマートフォンの幅でも横にはみ出さない", widths[0]! <= widths[1]!, widths.join(" / "));
+        // A page wider than the frame must start at the frame's left edge: centred overflow spills left, out of scroll reach.
+        const edges = await cp.evaluate(() => {
+          const box = document.querySelector(".pdf-page-box")!;
+          return [Math.round(box.getBoundingClientRect().left), Math.round(box.parentElement!.getBoundingClientRect().left), getComputedStyle(box).touchAction];
+        });
+        await check("ポータル: スマートフォンの幅でも PDF の左端まで見られる", Number(edges[0]) >= Number(edges[1]), edges.join(" / "));
+        await check("ポータル: PDF の上で指でスクロールできる（touch-action が none でない）", edges[2] !== "none", String(edges[2]));
         await cp.setViewportSize({ width: 1280, height: 900 });
       });
 

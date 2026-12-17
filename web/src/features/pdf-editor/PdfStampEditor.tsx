@@ -154,7 +154,7 @@ export function PdfDocumentPreview({
         </a>
       </div>
       <div className="pdf-stage-wrap" style={{ maxHeight: 540 }}>
-        <div className="pdf-page-box" style={{ width: pagePx.width, height: pagePx.height }}>
+        <div className="pdf-page-box" style={{ width: pagePx.width, height: pagePx.height, touchAction: "pan-x pan-y pinch-zoom" }}>
           <canvas ref={canvasRef} style={{ display: "block" }} />
           {fields
             .filter((f) => f.pageIndex === currentPage)

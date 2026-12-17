@@ -247,11 +247,13 @@ th {
   overflow: auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
 }
 
 .pdf-page-box {
   position: relative;
+  /* centres like align-items: center, but a page wider than the frame starts at its left edge, within scroll reach */
+  margin-inline: auto;
   background: #ffffff;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
   touch-action: none;
