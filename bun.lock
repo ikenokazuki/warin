@@ -11,6 +11,8 @@
         "@pdf-lib/fontkit": "^1.1.1",
         "@simplewebauthn/browser": "^14.2.0",
         "@simplewebauthn/server": "^14.2.0",
+        "@upyo/core": "0.6.1",
+        "@upyo/smtp": "0.6.1",
         "asn1js": "^4.1.0",
         "cborg": "^7.0.0",
         "fflate": "^0.8.4",
@@ -163,6 +165,12 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
+    "@upyo/core": ["@upyo/core@0.6.1", "", {}, "sha512-jaKSnxWEHifWPu4ZUXXkZH488n+tCrKezBGAjKgDFjyqXQcseoyyVNBN0qVbt5x5APeU/TYr+jAU4KsjvLsVPA=="],
+
+    "@upyo/mime": ["@upyo/mime@0.6.1", "", { "dependencies": { "@noble/hashes": "^1.8.0" }, "peerDependencies": { "@upyo/core": "0.6.1" } }, "sha512-ZFMdNNzP/9Yk4jSmEcVdZIrfMLpIopJRz64BCiZMQ1Plx2TNz6wLOCoAOGjK28uD30MEaICeYjscE2wK5M5MAA=="],
+
+    "@upyo/smtp": ["@upyo/smtp@0.6.1", "", { "dependencies": { "@upyo/mime": "0.6.1" }, "peerDependencies": { "@upyo/core": "0.6.1" } }, "sha512-S9/oGsET6et0KGA6gNX+0kpSvcvoCbqKSVqlGpL+9okIjQosdKHvWMIxmZj/PP818a/IP0MxNZrQus7swRO3SQ=="],
+
     "asn1js": ["asn1js@4.1.0", "", { "dependencies": { "@peculiar/utils": "^4.1.0" } }, "sha512-kcL7adqQpfp+n+18Hh43X5bmN97JSULs26OpJSycfQA6pWXxxPUgMZc+SqfmB3im32zno+u2qxCd7fTJxVai+A=="],
 
     "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
@@ -276,6 +284,8 @@
     "@peculiar/x509/tslib": ["tslib@2.9.1", "", {}, "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="],
 
     "@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
+
+    "@upyo/mime/@noble/hashes": ["@noble/hashes@1.8.2", "", {}, "sha512-VikVyIydzTgljeRv24Tm3dC6OlUzV9maz6WNtXgNsXXqSWsLggZ5SiVRjnIOuPIscCxpV/8PszvRW2mpsVgKBA=="],
 
     "pvtsutils/tslib": ["tslib@2.9.1", "", {}, "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="],
 
