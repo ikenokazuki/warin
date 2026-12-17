@@ -4,6 +4,7 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { apiFetch } from "../lib/api.ts";
 import { withoutPrfResults } from "../lib/pq-consent-key.ts";
 import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
+import { reauthAware } from "../lib/reauth-text.ts";
 import { MailSendingCard } from "../components/MailSendingCard.tsx";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
@@ -207,13 +208,6 @@ const TSA_AUTH_METHODS: Array<[TsaAuthMethod, string]> = [
 ];
 const inlineLabel = { display: "flex", gap: 8, alignItems: "center" } as const;
 const inlineInput = { width: "auto", margin: 0 } as const;
-
-function reauthAware(e: unknown, fallback: string): string {
-  const m = e instanceof Error ? e.message : "";
-  return m.includes("REAUTH_REQUIRED")
-    ? "安全のため、ログインし直してから保存してください（ログインから 5 分以内に限り保存できます）。"
-    : m || fallback;
-}
 
 function secretLine(name: string, found: boolean) {
   return (

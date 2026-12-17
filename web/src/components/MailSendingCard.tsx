@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch } from "../lib/api.ts";
+import { reauthAware } from "../lib/reauth-text.ts";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
 interface DnsRecord { purpose: "mx" | "dkim" | "dmarc" | "spf"; name: string; type: "MX" | "TXT"; value: string; zoneValue: string }
@@ -29,15 +30,7 @@ const REASON_LABEL: Record<string, string> = {
 const MARK = { ok: ["badge-valid", "○"], warn: ["badge-indeterminate", "△"], ng: ["badge-invalid", "✕"] } as const;
 const SEND_CONSENT = "契約名・当事者の名前とメールアドレス・署名用の URL・確定 PDF の SHA-256 が、中継先を通ります。";
 const ATTACH_CONSENT =
-  "最終 PDF・合意締結証明書・証拠パッケージ（ZIP）が中継先を通り、中継先によっては一定期間保存されます。自社のメールサーバーを中継先にすれば外に出ません。中継先から先は暗号化されない経路もありえます。中継先に「TLS が使えない相手には送らない」設定があれば有効にしてください。";
-
-// Same wording as the other admin cards: a stale login is asked to log in again.
-function failText(e: unknown, fallback: string): string {
-  const m = e instanceof Error ? e.message : "";
-  return m.includes("REAUTH_REQUIRED")
-    ? "安全のため、ログインし直してから保存してください（ログインから 5 分以内に限り保存できます）。"
-    : m || fallback;
-}
+  "最終 PDF・合意締結証明書・証拠パッケージ（ZIP）が中継先を通り、中継先によっては一定期間保存されます。自社のメールサーバーを中継先にすれば外に出ません。中継先から先は暗号化されない経路もありえます。中継先に『TLS が使えない相手には送らない』設定があれば有効にしてください。";
 
 /** Outgoing mail: DNS values, relay, DKIM key, test mail, and the two consented switches. */
 export function MailSendingCard() {
@@ -65,7 +58,7 @@ export function MailSendingCard() {
     setSpf(x.view.spfInclude ?? "");
   };
   useEffect(() => {
-    apiFetch<MailData>("/settings/mail").then(fill, (e) => setLoadError(failText(e, "メールの設定を読み込めませんでした")));
+    apiFetch<MailData>("/settings/mail").then(fill, (e) => setLoadError(reauthAware(e, "メールの設定を読み込めませんでした")));
   }, []);
 
   const run = async (fn: () => Promise<string | void>, fallback: string, reload = true) => {
@@ -76,7 +69,7 @@ export function MailSendingCard() {
       if (reload) fill(await apiFetch<MailData>("/settings/mail"));
       if (msg) setStatus(msg);
     } catch (e) {
-      setStatus(failText(e, fallback));
+      setStatus(reauthAware(e, fallback));
     } finally {
       setBusy(false);
     }
@@ -120,6 +113,7 @@ export function MailSendingCard() {
     void run(async () => {
       const r = await apiFetch<{ passed: boolean }>("/settings/mail/test/verify", { method: "POST", body: JSON.stringify({ code: code.trim() }) });
       setCode("");
+      if (r.passed) setTest(null);
       return r.passed ? "確かめられました。" : "番号が違うか、期限が切れています。もう一度テストのメールを送ってください。";
     }, "確かめられませんでした");
   };
@@ -157,8 +151,8 @@ export function MailSendingCard() {
       ) : (
         <>
           <p>
-            <button type="button" className="btn" aria-pressed={!zone} onClick={() => setZone(false)}>そのまま入れる値</button>{" "}
-            <button type="button" className="btn" aria-pressed={zone} onClick={() => setZone(true)}>ゾーンファイルの形</button>
+            <button type="button" className={zone ? "btn" : "btn btn-primary"} aria-pressed={!zone} onClick={() => setZone(false)}>そのまま入れる値</button>{" "}
+            <button type="button" className={zone ? "btn btn-primary" : "btn"} aria-pressed={zone} onClick={() => setZone(true)}>ゾーンファイルの形</button>
           </p>
           {d.records.map((r) => {
             const c = checks?.find((x) => x.purpose === r.purpose);
