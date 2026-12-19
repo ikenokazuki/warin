@@ -27,7 +27,7 @@
      run /app/src/reset-owner-passkeys.ts
    ```
 
-   `<同じイメージ>` には、アプリを動かしているイメージ（例: `ghcr.io/ikenokazuki/warin:v0.7.2`）を入れます。データディレクトリも、アプリを動かしているときと同じものにしてください。
+   `<同じイメージ>` には、アプリを動かしているイメージ（例: `ghcr.io/ikenokazuki/warin:v0.8.0`）を入れます。データディレクトリも、アプリを動かしているときと同じものにしてください。
 3. アプリを起動する（例: `podman start warin`、Quadlet なら `systemctl --user start japanese-contract`）。
 4. 起動ログの「setup token」の行のトークンをサイトの初期設定の画面に入れ、新しいパスキーを登録する（初期設定の再開と同じ手順です。4. の 5 を参照）。
 
