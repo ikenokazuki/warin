@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Link, Outlet, useNavigate, useRouteError } from "react-router";
-import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
+import { apiFetch, getCachedAuth } from "../lib/api.ts";
 import { navItemsFor, type NavItem, type Role } from "../lib/roles.ts";
 
 const NAV: Record<NavItem, [string, string]> = {
@@ -14,10 +14,8 @@ const NAV: Record<NavItem, [string, string]> = {
 
 export function AppLayout() {
   const navigate = useNavigate();
-  const [role, setRole] = useState<Role | null>(null);
-  useEffect(() => {
-    refreshAuthCsrf().then((a) => setRole((a.user?.role as Role | undefined) ?? null), () => setRole(null));
-  }, []);
+  // The route loader has just fetched /auth/me; reading it again here would double the auth requests of every page load.
+  const role = (getCachedAuth()?.user?.role as Role | undefined) ?? null;
   // Until the role is known only the entries every role has are shown.
   const items = role ? navItemsFor(role) : (["dashboard", "verify"] as NavItem[]);
 
@@ -64,6 +62,17 @@ export function AppLayout() {
 
 export function RouteErrorBoundary() {
   const err = useRouteError() as Error;
+  return (
+      <div className="container">
+        <div className="card notice-error">
+          <h3>契約が見つかりません。</h3>
+          <Link to="/" className="btn">
+            ダッシュボードへ戻る
+          </Link>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="container">
       <div className="card notice-error">

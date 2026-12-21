@@ -63,12 +63,8 @@ export async function api(page: Page, method: string, path: string, body?: unkno
     async ({ method, path, body }) => {
       const w = window as unknown as { __e2eCsrf?: string };
       if (w.__e2eCsrf === undefined) {
-        // The role-aware menu adds an /auth/me per page load, so this one can meet the 30-a-minute limit: wait it out.
-        for (let i = 0; i < 5 && w.__e2eCsrf === undefined; i++) {
-          const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
-          if (me.error === "RATE_LIMIT_EXCEEDED") await new Promise((r) => setTimeout(r, 15_000));
-          else w.__e2eCsrf = me.csrfToken ?? "";
-        }
+        const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
+        w.__e2eCsrf = me.csrfToken ?? "";
       }
       const res = await fetch("/api/v1" + path, {
         method,
@@ -154,12 +150,8 @@ export async function prepareContract(owner: Page, title: string, parties: Party
     async ({ cid, b64 }) => {
       const w = window as unknown as { __e2eCsrf?: string };
       if (w.__e2eCsrf === undefined) {
-        // The role-aware menu adds an /auth/me per page load, so this one can meet the 30-a-minute limit: wait it out.
-        for (let i = 0; i < 5 && w.__e2eCsrf === undefined; i++) {
-          const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
-          if (me.error === "RATE_LIMIT_EXCEEDED") await new Promise((r) => setTimeout(r, 15_000));
-          else w.__e2eCsrf = me.csrfToken ?? "";
-        }
+        const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
+        w.__e2eCsrf = me.csrfToken ?? "";
       }
       const form = new FormData();
       form.append("file", new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "contract.pdf", { type: "application/pdf" }));

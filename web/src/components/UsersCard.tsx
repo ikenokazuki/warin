@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { apiFetch } from "../lib/api.ts";
+import { apiFetch, getCachedAuth } from "../lib/api.ts";
 import { mailFailureHint } from "../lib/mail-failure-text.ts";
 import { reauthAware } from "../lib/reauth-text.ts";
 import { assignableRoles, ROLE_LABEL, type Role } from "../lib/roles.ts";
@@ -35,7 +35,8 @@ export function UsersCard() {
   }, []);
   useEffect(() => {
     void load();
-    apiFetch<{ authenticated: boolean; user?: { id: string; role: string } }>("/auth/me").then((a) => a.user && setMe({ id: a.user.id, role: a.user.role as Role }), () => undefined);
+    const u = getCachedAuth()?.user; // fetched by the page's route loader
+    if (u) setMe({ id: u.id, role: u.role as Role });
     // Offering "send by mail" only when the server can; a failure here just hides it.
     apiFetch<{ view: { enabled: boolean } }>("/settings/mail").then((m) => setMailOn(m.view.enabled), () => setMailOn(false));
   }, [load]);

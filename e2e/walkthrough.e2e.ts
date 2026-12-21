@@ -48,16 +48,6 @@ test.describe.serial("通し試験", () => {
     owner.on("response", (r) => {
       if (r.url().endsWith("/api/v1/verify/package")) verifyStatuses.push(r.status());
     });
-    // The role-aware menu adds an /auth/me per page load; /auth/* allows 30 a minute per IP, so a load can be refused.
-    // Reload after the window has passed instead of failing on an error page.
-    const plainGoto = owner.goto.bind(owner);
-    owner.goto = (async (url: string, options?: Parameters<Page["goto"]>[1]) => {
-      for (let attempt = 0; ; attempt++) {
-        const res = await plainGoto(url, options);
-        if (attempt >= 4 || !(await owner.evaluate(() => document.body.innerText.includes("RATE_LIMIT_EXCEEDED")))) return res;
-        await owner.waitForTimeout(20_000);
-      }
-    }) as Page["goto"];
     cp = await open("counterparty", true);
     np = await open("noprf", false);
     np2 = await open("prf2", true);

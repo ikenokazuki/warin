@@ -64,15 +64,21 @@ export interface AuthenticatedUserInfo {
   emailNormalized?: string | null;
 }
 
-export async function refreshAuthCsrf(): Promise<{
-  authenticated: boolean;
-  user?: AuthenticatedUserInfo;
-}> {
+type AuthInfo = { authenticated: boolean; user?: AuthenticatedUserInfo };
+let lastAuth: AuthInfo | null = null;
+
+/** The newest /auth/me answer a route loader fetched, so the menu and cards need no /auth/me of their own (the auth routes allow 30 requests a minute). */
+export function getCachedAuth(): AuthInfo | null {
+  return lastAuth;
+}
+
+export async function refreshAuthCsrf(): Promise<AuthInfo> {
   const res = await apiFetch<{
     authenticated: boolean;
     csrfToken?: string;
     user?: AuthenticatedUserInfo;
   }>("/auth/me");
   if (res.csrfToken) cachedCsrfToken = res.csrfToken;
+  lastAuth = res;
   return res;
 }
