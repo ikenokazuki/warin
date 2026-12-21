@@ -50,7 +50,7 @@ import {
 import { buildConfirmationMail } from "../../email/confirmation-mail.ts";
 import { starttlsSupported } from "../../email/smtp-receiver.ts";
 import { HttpError, requireSession, SESSION_COOKIE_NAME } from "../middleware/security.ts";
-import { assigneeFilterOf, requireContractAccess } from "../../contracts/access.ts";
+import { assigneeFilterOf } from "../../contracts/access.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
 const InitializeSchema = z.object({
@@ -601,9 +601,10 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       .query(
         `SELECT tr.* FROM timestamp_receipts tr
          JOIN contracts ct ON ct.id = tr.contract_id
-         WHERE tr.id = ?1 AND ct.tenant_id = ?2`
+         WHERE tr.id = ?1 AND ct.tenant_id = ?2 AND (?3 IS NULL OR ct.assignee_user_id = ?3)`
       )
-      .get(receiptId, session.tenantId) as {
+      // A receipt of a contract the operator is not assigned answers as an unknown one.
+      .get(receiptId, session.tenantId, assigneeFilterOf(session) ?? null) as {
       id: string;
       contract_id: string;
       commitment_salt: Uint8Array;
@@ -614,7 +615,6 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       status: string;
     } | null;
     if (!receipt) throw new HttpError(404, "RECEIPT_NOT_FOUND", "Receipt not found");
-    requireContractAccess(services.db, session, receipt.contract_id, "read");
     if (!receipt.token_blob) {
       return c.json({ status: "indeterminate", reason: `No token stored (${receipt.status})` });
     }

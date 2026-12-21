@@ -162,11 +162,9 @@ describe("contract-access", () => {
         .run(receiptId, idB, now);
 
       expect((await call(env, t.opB, "GET", `/timestamps/${receiptId}/verify`)).status).toBe(200);
-      expect(await outcome(await call(env, t.opA, "GET", `/timestamps/${receiptId}/verify`))).toEqual({
-        status: 404,
-        error: "CONTRACT_NOT_FOUND",
-        message: "Contract not found",
-      });
+      const ofOther = await outcome(await call(env, t.opA, "GET", `/timestamps/${receiptId}/verify`));
+      expect(ofOther).toEqual({ status: 404, error: "RECEIPT_NOT_FOUND", message: "Receipt not found" });
+      expect(ofOther).toEqual(await outcome(await call(env, t.opA, "GET", `/timestamps/${uuidv7()}/verify`)));
 
       type Warnings = { failing: Array<{ contractId: string }>; dueWithoutTsa: Array<{ contractId: string }> };
       const warned = async (session: HttpSession) => {
