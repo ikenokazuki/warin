@@ -6,6 +6,7 @@ import { withoutPrfResults } from "../lib/pq-consent-key.ts";
 import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
 import { reauthAware } from "../lib/reauth-text.ts";
 import { MailSendingCard } from "../components/MailSendingCard.tsx";
+import { UsersCard } from "../components/UsersCard.tsx";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
 /** Screen 10: Electronic Bookkeeping Act Search & Export */
@@ -629,6 +630,7 @@ export function AdminSettingsPage() {
       {data.email && (
         <>
           <EmailConfirmSettingsCard initial={data.email} onDomainSaved={() => setMailKey((k) => k + 1)} />
+          <UsersCard />
           <MailSendingCard key={mailKey} />
         </>
       )}

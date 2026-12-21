@@ -15,6 +15,7 @@ import {
   ContractEditorPage,
   DashboardPage,
 } from "../pages/ContractPages.tsx";
+import { JoinPage } from "../pages/JoinPage.tsx";
 import { SignerPortalPage } from "../pages/SignerPortalPage.tsx";
 import { LoginPage, SetupPage } from "../pages/SetupAndAuthPages.tsx";
 import {
@@ -54,6 +55,11 @@ export const router = createBrowserRouter([
       return null;
     },
     Component: LoginPage,
+  },
+  {
+    path: "/join/:token",
+    ErrorBoundary: RouteErrorBoundary,
+    Component: JoinPage,
   },
   {
     path: "/sign/:token",

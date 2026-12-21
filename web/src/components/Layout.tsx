@@ -1,9 +1,25 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link, Outlet, useNavigate, useRouteError } from "react-router";
-import { apiFetch } from "../lib/api.ts";
+import { apiFetch, refreshAuthCsrf } from "../lib/api.ts";
+import { navItemsFor, type NavItem, type Role } from "../lib/roles.ts";
+
+const NAV: Record<NavItem, [string, string]> = {
+  dashboard: ["/", "ダッシュボード"],
+  new: ["/contracts/new", "新規契約作成"],
+  search: ["/search", "電帳法検索"],
+  audit: ["/audit", "監査ログ"],
+  admin: ["/admin/settings", "TSA・バックアップ"],
+  verify: ["/verify", "証跡検証"],
+};
 
 export function AppLayout() {
   const navigate = useNavigate();
+  const [role, setRole] = useState<Role | null>(null);
+  useEffect(() => {
+    refreshAuthCsrf().then((a) => setRole((a.user?.role as Role | undefined) ?? null), () => setRole(null));
+  }, []);
+  // Until the role is known only the entries every role has are shown.
+  const items = role ? navItemsFor(role) : (["dashboard", "verify"] as NavItem[]);
 
   const handleLogout = async () => {
     try {
@@ -20,12 +36,11 @@ export function AppLayout() {
           Warin（割印）— 自己所有型電子契約インフラ
         </Link>
         <nav className="topbar-nav">
-          <Link to="/">ダッシュボード</Link>
-          <Link to="/contracts/new">新規契約作成</Link>
-          <Link to="/search">電帳法検索</Link>
-          <Link to="/audit">監査ログ</Link>
-          <Link to="/admin/settings">TSA・バックアップ</Link>
-          <Link to="/verify">証跡検証</Link>
+          {items.map((i) => (
+            <Link key={i} to={NAV[i][0]}>
+              {NAV[i][1]}
+            </Link>
+          ))}
           <button type="button" className="btn" onClick={() => void handleLogout()}>
             ログアウト
           </button>
