@@ -130,3 +130,12 @@ ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と�
 - 文書タイムスタンプ（`src/pdf/doc-timestamp.ts`）: 完成 PDF の後ろに、`/Type /DocTimeStamp`・`/SubFilter /ETSI.RFC3161` の署名辞書（`/Contents` は 16 KiB を予約）と、それを指す見えない欄を追記し、`/ByteRange` の範囲の SHA-256 のタイムスタンプを入れる。続けて DSS（`/Certs`・`/OCSPs`・`/CRLs`）を追記する。前の trailer の `/Info`・`/ID` は引き継ぐ。取ったトークンは確かめてから入れ、確かめられないものは入れない（`stampPdf`）。
 - 失効の情報（`src/evidence/revocation.ts`）: 検証した経路の証明書に書かれた OCSP（先に試す）と CRL の URL だけを、内部のアドレスを断る取得口（`createGuardedFetcher`）で取る。取れなければ `revocation_status: missing`。
 - 取り直し（`src/evidence/renewal-job.ts`）: 締結済み（`SIGNED`・`SUPERSEDED`）の契約ごとに、PDF と ZIP の最新のタイムスタンプから期日（`genTime` + 9 年 11 か月と、証明書の期限 − 1 か月の早い方）を出し、期日が来たら両方を取り直す。PDF は最新の版の後ろに DSS と新しい文書タイムスタンプを足した版を暗号化 Blob にして `final_pdf_versions` に、そのタイムスタンプの記録を `pdf_timestamps` に保存する（前の版は残す）。ZIP は変えず、RFC 4998 の Evidence Record（`src/evidence/ers.ts`、SHA-256、ZIP ごとに 1 つ）を作るか、新しい Archive Timestamp を足して `evidence_records` に保存する。状態は `timestamp_renewals`（失敗の回数・最後の理由・止まった時刻）。1 回目は起動の約 60 秒後、その後 6 時間ごと、1 回に 20 件まで。失敗は 24 時間後にやり直し、6 回で止める。TSA を有効にして保存し直すと、止まった取り直しを戻す。前の証明書が切れていれば延ばさず（`PREVIOUS_TIMESTAMP_EXPIRED`）、新しい証明書の残りが 1 か月以下なら取ったものは残して失敗として出す（`NEW_TIMESTAMP_EXPIRES_TOO_SOON`）。
+
+## 10. 役割・担当者・受取人
+
+- 役割は DB の 4 つ（`owner`・`admin`・`operator`・`auditor`。画面では所有者・管理者・担当者・監査）。所有者は何人でもよく、「所有者」を付けられるのは所有者だけ。役割と状態（`active`・`disabled`）は、要求のたびに DB から読むので、変更と停止はすぐに効く。できることの一覧は `docs/OPERATIONS.md` の 11.1。
+- 契約には `created_by_user_id`（作った人）と `assignee_user_id`（担当者）がある。作った人は変えず、証拠パッケージの `creator` と署名意思（`contract-sign-intent-v4`）の発行者に使い続ける（形式を変えない）。担当者は、署名のお願いの差出人の名前・返信先と、締結完了のお知らせの宛先に使い、所有者・管理者が付け替える（`CONTRACT_ASSIGNEE_CHANGED`）。担当者が停止中のときは、宛先にも返信先にも使わない。
+- 見える範囲の判定は `src/contracts/access.ts` の 1 か所にあり、契約ごとのデータを返す経路が通る。所有者・管理者・監査は全部の契約、担当者は `assignee_user_id` が自分の契約だけ。担当でない契約と、ほかの組織の契約は、存在しない契約と同じ 404（`CONTRACT_NOT_FOUND`）。監査の役割が操作の経路を呼ぶと 403（`FORBIDDEN`）。
+- 招待（表 `user_invites`）は、トークンの SHA-256 だけを保存し、期限 7 日・1 回だけ使える。出し直すと前の招待は取り消す。受け取るときに、招いた人がまだ有効で、その役割を付けられる立場かを確かめる。パスキーの作り直しは、対象のユーザーの有効なパスキーとセッションを無効にしてから、そのユーザー宛ての招待を出す。ユーザー管理の操作は `requireRecentReauth`（5 分）を通す。
+- 受取人（表 `contract_viewers`）は、契約ごとに最大 10 人で、締結の前の状態（`DRAFT`・`READY_FOR_SIGNATURE`・`SIGNER_REVIEWED`）だけ変えられる。署名者・担当者と同じアドレスは足せない。やり直しの新しい契約へ写す。締結完了のお知らせの宛先に入るが、署名意思・合意締結証明書・マニフェストには入らない。足す・外すは、その契約の監査記録に残るので、証拠パッケージの `audit-events.jsonl` に入る。
+- DB の移行は `011_users_and_viewers.sql`（`user_invites`・`contract_viewers`・`contracts.assignee_user_id`・`mail_deliveries.kind` の `user_invite`）。移行のとき、今の契約の担当者に作った人を入れる。
