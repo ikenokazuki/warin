@@ -63,8 +63,12 @@ export async function api(page: Page, method: string, path: string, body?: unkno
     async ({ method, path, body }) => {
       const w = window as unknown as { __e2eCsrf?: string };
       if (w.__e2eCsrf === undefined) {
-        const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
-        w.__e2eCsrf = me.csrfToken ?? "";
+        // The role-aware menu adds an /auth/me per page load, so this one can meet the 30-a-minute limit: wait it out.
+        for (let i = 0; i < 5 && w.__e2eCsrf === undefined; i++) {
+          const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
+          if (me.error === "RATE_LIMIT_EXCEEDED") await new Promise((r) => setTimeout(r, 15_000));
+          else w.__e2eCsrf = me.csrfToken ?? "";
+        }
       }
       const res = await fetch("/api/v1" + path, {
         method,
@@ -126,6 +130,7 @@ export interface Party {
 
 export async function placeStampsAndPrepare(owner: Page, cid: string): Promise<void> {
   const det = await api(owner, "GET", `/contracts/${cid}`);
+  if (det.status !== 200) throw new Error(`contract detail failed: ${JSON.stringify(det)}`);
   const signers = [...det.json.signers].sort((a: { sequence: number }, b: { sequence: number }) => a.sequence - b.sequence);
   const fields = signers.map((s: { id: string }, i: number) => ({
     fieldId: `${cid}-f${i + 1}`, pageIndex: 0, fieldType: "company_round", signerId: s.id,
@@ -138,6 +143,7 @@ export async function placeStampsAndPrepare(owner: Page, cid: string): Promise<v
 
 export async function prepareContract(owner: Page, title: string, parties: Party[], pdf: Buffer): Promise<{ cid: string; ids: string[] }> {
   const created = await api(owner, "POST", "/contracts", { title, counterpartyName: "相手方株式会社", transactionDate: "2026-12-13" });
+  if (created.status !== 201) throw new Error(`contract create failed: ${JSON.stringify(created)}`);
   const cid: string = created.json.contractId;
   const ids: string[] = [];
   for (const [i, p] of parties.entries()) {
@@ -148,8 +154,12 @@ export async function prepareContract(owner: Page, title: string, parties: Party
     async ({ cid, b64 }) => {
       const w = window as unknown as { __e2eCsrf?: string };
       if (w.__e2eCsrf === undefined) {
-        const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
-        w.__e2eCsrf = me.csrfToken ?? "";
+        // The role-aware menu adds an /auth/me per page load, so this one can meet the 30-a-minute limit: wait it out.
+        for (let i = 0; i < 5 && w.__e2eCsrf === undefined; i++) {
+          const me = await (await fetch("/api/v1/auth/me", { credentials: "include" })).json();
+          if (me.error === "RATE_LIMIT_EXCEEDED") await new Promise((r) => setTimeout(r, 15_000));
+          else w.__e2eCsrf = me.csrfToken ?? "";
+        }
       }
       const form = new FormData();
       form.append("file", new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "contract.pdf", { type: "application/pdf" }));

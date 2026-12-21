@@ -48,6 +48,16 @@ test.describe.serial("通し試験", () => {
     owner.on("response", (r) => {
       if (r.url().endsWith("/api/v1/verify/package")) verifyStatuses.push(r.status());
     });
+    // The role-aware menu adds an /auth/me per page load; /auth/* allows 30 a minute per IP, so a load can be refused.
+    // Reload after the window has passed instead of failing on an error page.
+    const plainGoto = owner.goto.bind(owner);
+    owner.goto = (async (url: string, options?: Parameters<Page["goto"]>[1]) => {
+      for (let attempt = 0; ; attempt++) {
+        const res = await plainGoto(url, options);
+        if (attempt >= 4 || !(await owner.evaluate(() => document.body.innerText.includes("RATE_LIMIT_EXCEEDED")))) return res;
+        await owner.waitForTimeout(20_000);
+      }
+    }) as Page["goto"];
     cp = await open("counterparty", true);
     np = await open("noprf", false);
     np2 = await open("prf2", true);
@@ -514,6 +524,60 @@ test.describe.serial("通し試験", () => {
           "管理画面: 管理者のパスキーを追加するボタンがある",
           await owner.getByRole("button", { name: "パスキーを追加" }).isVisible()
         );
+      });
+
+      await test.step("ユーザー: 担当者を招待し、所有者の契約が見えないことを確かめる", async () => {
+        // Auth requests (limit 30 per 60 s per IP): the owner's reload of /admin/settings and the invite call cost about 3 and
+        // the operator's join page, passkey options, verify, the dashboard load and later reloads about 8, so about 11 in all.
+        // The previous step's login and reloads may still fill the window: wait it out first. The owner's login (the previous
+        // step) is still well inside the 5 minutes the invite needs.
+        await owner.waitForTimeout(61_000);
+        await forgetCsrf(owner);
+        await owner.goto("/admin/settings", { waitUntil: "networkidle" });
+        await owner.locator("#inv-email").fill("operator@example.jp");
+        await owner.locator("#inv-name").fill("佐々木 次郎");
+        await click(owner, "招待を作る");
+        await waitText(owner, "二度と表示されません");
+        const joinUrl = (await owner.locator(".notice-warn .mono").innerText()).trim();
+        await check("ユーザー: 招待の URL が 1 度だけ画面に出る", /\/join\/[A-Za-z0-9_-]{43}$/.test(joinUrl), "");
+        const joinPath = new URL(joinUrl).pathname;
+
+        // A separate context: its own cookies and its own authenticator.
+        const opCtx = await owner.context().browser()!.newContext({ baseURL: BASE_URL, viewport: { width: 1280, height: 900 } });
+        contexts.push(opCtx);
+        const op = await opCtx.newPage();
+        watchPage(op, "operator");
+        await addAuthenticator(op, { prf: true });
+        await op.goto(joinPath, { waitUntil: "networkidle" });
+        await waitText(op, "Warin への招待");
+        await click(op, "パスキーを作る");
+        await waitPath(op, { endsWith: "/" });
+        await waitText(op, "最近の契約");
+        await check(
+          "担当者: 招待の URL でパスキーを作ってログインでき、所有者の契約が一覧に出ない",
+          !(await hasText(op, "E2E 業務委託契約 1")) && !(await hasText(op, "相手方株式会社")),
+        );
+        await op.goto(`/contracts/${cid1}`, { waitUntil: "networkidle" });
+        await waitText(op, "画面エラーが発生しました");
+        await check(
+          "担当者: 所有者の契約の URL を直接開くと「見つかりません」（Contract not found）",
+          (await hasText(op, "Contract not found")) && !(await hasText(op, "E2E 業務委託契約 1")),
+        );
+
+        const mine = await api(op, "POST", "/contracts", { title: "E2E 担当者の契約", counterpartyName: "担当者の取引先", transactionDate: "2026-12-13" });
+        const opCid: string = mine.json.contractId;
+        await check("担当者: 契約を作れる", mine.status === 201 || mine.status === 200, `status=${mine.status}`, { hard: true });
+        await op.goto(`/contracts/${opCid}`, { waitUntil: "networkidle" });
+        await op.getByLabel("受取人のメールアドレス").fill("viewer@example.com");
+        await op.getByLabel("受取人の名前（任意）").fill("閲覧 太郎");
+        await click(op, "受取人を追加");
+        await waitText(op, "viewer@example.com");
+        await check("担当者: 契約に受取人を 1 人足せる", await hasText(op, "閲覧 太郎"));
+
+        await owner.goto("/", { waitUntil: "networkidle" });
+        await waitText(owner, "E2E 担当者の契約");
+        const row = owner.locator("table tbody tr").filter({ hasText: "E2E 担当者の契約" });
+        await check("所有者: ダッシュボードに担当者の契約が担当者つきで出る", (await row.innerText()).includes("佐々木 次郎"));
       });
 
       await test.step("監査ログ", async () => {
