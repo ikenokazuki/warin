@@ -79,19 +79,59 @@ describe("user-invites", () => {
     }
   });
 
+  test("accepts an invite in a browser that holds another user's session, without its CSRF token, and ends that session", async () => {
+    const { env, owner, create } = await setup();
+    try {
+      const { token } = await create();
+      // The join page has no loader, so on a fresh load it never learns the other session's CSRF token.
+      const other = { ...owner, csrfToken: "" };
+      const res = await callApi(env.app, `/auth/invites/${token}/register/options`, { session: other, body: {} });
+      expect(res.status).toBe(200);
+      const o = (await res.json()) as { challengeId: string; options: { challenge: string } };
+      const response = await (await newAuth()).register(o.options.challenge, TEST_ORIGIN, TEST_RP_ID);
+      const done = await callApi(env.app, `/auth/invites/${token}/register/verify`, { session: other, body: { challengeId: o.challengeId, response } });
+      expect(done.status).toBe(200);
+      expect(((await done.json()) as { role: string }).role).toBe("operator");
+      expect(await (await callApi(env.app, "/auth/me", { session: owner })).json()).toEqual({ authenticated: false });
+      expect(env.db.query("SELECT revoked_at IS NOT NULL AS revoked FROM sessions WHERE user_id = ?1").all(owner.ownerUserId)).toEqual([{ revoked: 1 }]);
+    } finally {
+      env.close();
+    }
+  });
+
   test("accepting one invite twice at once creates one user", async () => {
     const { env, create } = await setup();
     try {
       const { token } = await create();
-      // Two tabs: each asks for its own challenge, then both send their passkey at the same moment.
-      const first = await options(env, token);
-      const second = await options(env, token);
-      const results = await Promise.all([verify(env, token, first, await newAuth()), verify(env, token, second, await newAuth())]);
-      expect(results.map((r) => r.status).sort()).toEqual([200, 410]);
-      expect((await errorOf(results.find((r) => r.status === 410)!)).error).toBe("INVITE_USED");
+      // One challenge, two authenticators: both registrations are valid for it, and both verify calls are in flight together.
+      const o = await options(env, token);
+      const bodies = await Promise.all([newAuth(), newAuth()].map(async (a) => ({ challengeId: o.challengeId, response: await (await a).register(o.options.challenge, TEST_ORIGIN, TEST_RP_ID) })));
+      const results = await Promise.all(bodies.map((body) => callApi(env.app, `/auth/invites/${token}/register/verify`, { body })));
+      // The challenge is spent synchronously before the passkey's verification is awaited, so the later call is refused
+      // as a replayed challenge; the invite's own claim (used_at, challenge_id) backs this up inside the write transaction.
+      expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
+      expect((await errorOf(results.find((r) => r.status === 400)!)).error).toBe("WEBAUTHN_CHALLENGE_REPLAYED");
       expect(env.db.query("SELECT COUNT(*) AS n FROM users WHERE email_normalized = 'new@example.jp'").get()).toEqual({ n: 1 });
       expect(env.db.query("SELECT COUNT(*) AS n FROM webauthn_credentials wc JOIN users u ON u.id = wc.user_id WHERE u.email_normalized = 'new@example.jp'").get()).toEqual({ n: 1 });
       expect(env.db.query("SELECT COUNT(*) AS n FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email_normalized = 'new@example.jp'").get()).toEqual({ n: 1 });
+    } finally {
+      env.close();
+    }
+  });
+
+  test("only the newest challenge can accept an invite", async () => {
+    const { env, create } = await setup();
+    try {
+      const { token } = await create();
+      // Two tabs: each asks for its own challenge; the second request made the first one stale.
+      const first = await options(env, token);
+      const second = await options(env, token);
+      const stale = await verify(env, token, first, await newAuth());
+      expect(stale.status).toBe(410);
+      expect((await errorOf(stale)).error).toBe("INVITE_USED");
+      expect(env.db.query("SELECT COUNT(*) AS n FROM users WHERE email_normalized = 'new@example.jp'").get()).toEqual({ n: 0 });
+      expect((await verify(env, token, second, await newAuth())).status).toBe(200);
+      expect(env.db.query("SELECT COUNT(*) AS n FROM users WHERE email_normalized = 'new@example.jp'").get()).toEqual({ n: 1 });
     } finally {
       env.close();
     }

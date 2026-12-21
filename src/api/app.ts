@@ -114,10 +114,9 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   const signLimiter = new SlidingWindowRateLimiter(60, 60_000);
   // Package verification is public and CPU-heavy.
   const verifyLimiter = new SlidingWindowRateLimiter(10, 60_000);
-  app.use(
-    "/api/v1/auth/*",
-    rateLimitMiddleware(authLimiter, (c) => `auth:${c.get("clientIp")}`)
-  );
+  const authLimit = rateLimitMiddleware(authLimiter, (c) => `auth:${c.get("clientIp")}`);
+  // GET /auth/me only reads the session cookie (32 random bytes) but runs on every page load: users behind one NAT would share the limit.
+  app.use("/api/v1/auth/*", (c, next) => (c.req.method === "GET" && c.req.path === "/api/v1/auth/me" ? next() : authLimit(c, next)));
   app.use(
     "/api/v1/verify/*",
     rateLimitMiddleware(verifyLimiter, (c) => `verify:${c.get("clientIp")}`, VERIFY_RATE_LIMITED_MESSAGE)

@@ -83,6 +83,22 @@ describe("what the 500 log may contain", () => {
   });
 });
 
+describe("auth requests are rate limited", () => {
+  test("GET /auth/me is not counted, while the 31st login request within a minute from one address gets 429", async () => {
+    const env = await createTestEnv("auth-rate-limit");
+    try {
+      // Every page load and every reload after an action reads /auth/me; an office behind one NAT shares the address.
+      for (let i = 0; i < 40; i++) expect((await callApi(env.app, "/auth/me")).status).toBe(200);
+      for (let i = 0; i < 30; i++) expect((await callApi(env.app, "/auth/webauthn/authenticate/options", { body: {} })).status).not.toBe(429);
+      const res = await callApi(env.app, "/auth/webauthn/authenticate/options", { body: {} });
+      expect(res.status).toBe(429);
+      expect(((await res.json()) as { error: string }).error).toBe("RATE_LIMIT_EXCEEDED");
+    } finally {
+      env.close();
+    }
+  });
+});
+
 describe("package verification is rate limited", () => {
   test("the 11th request within a minute from one address gets 429", async () => {
     const env = await createTestEnv("verify-rate-limit");
