@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import type {
   AuthenticationResponseJSON,
@@ -19,6 +19,7 @@ import {
 } from "../../auth/webauthn.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../../config/env.ts";
 import { appendAuditEvent } from "../../evidence/audit-chain.ts";
+import { acceptUserInvite, findAcceptableUserInvite, findUserInviteByToken } from "../../users/invites.ts";
 import { HttpError, requireSession, SESSION_COOKIE_NAME } from "../middleware/security.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
@@ -33,6 +34,15 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
       .get(session.userId);
     if (hasPasskey) requireRecentReauth(session);
   };
+
+  const setSessionCookie = (c: Context<HonoAppEnv>, rawToken: string) =>
+    setCookie(c, SESSION_COOKIE_NAME, rawToken, {
+      httpOnly: true,
+      secure: services.config.secureCookies,
+      sameSite: "Lax",
+      path: "/",
+      maxAge: Math.floor(APP_PROTOCOL_CONSTANTS.SESSION_MAX_TTL_MS / 1000),
+    });
 
   r.get("/me", (c) => {
     const session = c.get("session");
@@ -97,6 +107,7 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
       challengeId: body.challengeId,
       flowType: "register_user",
       response: body.response as RegistrationResponseJSON,
+      credentialUserId: session.userId,
     });
 
     appendAuditEvent(services.db, {
@@ -181,13 +192,7 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
       authMethod: "webauthn",
     });
 
-    setCookie(c, SESSION_COOKIE_NAME, issued.rawToken, {
-      httpOnly: true,
-      secure: services.config.secureCookies,
-      sameSite: "Lax",
-      path: "/",
-      maxAge: Math.floor(APP_PROTOCOL_CONSTANTS.SESSION_MAX_TTL_MS / 1000),
-    });
+    setSessionCookie(c, issued.rawToken);
 
     appendAuditEvent(services.db, {
       tenantId: user.tenant_id,
@@ -213,6 +218,70 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
       },
       csrfToken: issued.session.csrfSecret,
     });
+  });
+
+  // Invites (before login): the token in the path is the credential, so it never reaches a log line or audit row.
+  r.get("/invites/:token", (c) => {
+    const invite = findUserInviteByToken(services.db, c.req.param("token"));
+    const names = services.db
+      .query("SELECT t.name AS tenantName, u.display_name AS invitedBy FROM tenants t JOIN users u ON u.id = ?2 WHERE t.id = ?1")
+      .get(invite.tenantId, invite.createdByUserId) as { tenantName: string; invitedBy: string };
+    return c.json({
+      ...names,
+      role: invite.role,
+      email: invite.email,
+      displayName: invite.displayName,
+      kind: invite.targetUserId === null ? "new" : "reissue",
+      expiresAt: invite.expiresAt,
+    });
+  });
+
+  r.post("/invites/:token/register/options", async (c) => {
+    const invite = findAcceptableUserInvite(services.db, c.req.param("token"));
+    const res = await createWebAuthnRegistrationChallenge(services.db, {
+      flowType: "register_user",
+      rpName: services.config.rpName,
+      rpId: services.config.rpId,
+      expectedOrigin: services.config.expectedOrigin,
+      ...(invite.targetUserId ? { userId: invite.targetUserId } : {}),
+      userName: invite.email,
+      userDisplayName: invite.displayName,
+    });
+    // Only the newest challenge can accept the invite (see acceptUserInvite).
+    services.db.query("UPDATE user_invites SET challenge_id = ?1 WHERE id = ?2").run(res.challengeId, invite.id);
+    return c.json({ challengeId: res.challengeId, options: res.options });
+  });
+
+  r.post("/invites/:token/register/verify", async (c) => {
+    const token = c.req.param("token");
+    const body = z.object({ challengeId: z.string().min(1), response: z.unknown() }).parse(await c.req.json());
+    const invite = findAcceptableUserInvite(services.db, token);
+    // The checks above run before the passkey's verification is awaited; the claim, the user, the passkey
+    // and the session are written in one transaction after it, so only one of two concurrent requests wins.
+    let issued: ReturnType<typeof acceptUserInvite> | undefined;
+    const verified = await verifyAndStoreWebAuthnRegistration(services.db, {
+      challengeId: body.challengeId,
+      flowType: "register_user",
+      response: body.response as RegistrationResponseJSON,
+      credentialUserId: invite.newUserId,
+      beforeStore: () => {
+        issued = acceptUserInvite(services.db, token, body.challengeId);
+      },
+    });
+    const { session, rawToken } = issued!;
+    const existingSession = c.get("session");
+    if (existingSession) revokeSessionById(services.db, existingSession.id);
+    setSessionCookie(c, rawToken);
+    appendAuditEvent(services.db, {
+      tenantId: session.tenantId,
+      actorId: session.userId,
+      actorRole: session.role,
+      authMethod: "webauthn",
+      eventType: "WEBAUTHN_REGISTERED",
+      objectType: "webauthn_credential",
+      objectId: verified.credentialRecordId,
+    });
+    return c.json({ userId: session.userId, role: session.role, csrfToken: session.csrfSecret });
   });
 
   r.post("/logout", (c) => {

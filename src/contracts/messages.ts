@@ -41,6 +41,23 @@ export function buildInviteMessage(i: {
   ].join("\n");
 }
 
+export function buildUserInviteMessage(i: { tenantName: string; invitedBy: string; roleLabel: string; url: string; expiresAt: string }): string {
+  return [
+    `【Warin へのご招待】${i.tenantName}`,
+    "",
+    `${i.tenantName} の ${i.invitedBy} さんから、Warin へ招待されています。`,
+    "",
+    `■ 組織: ${i.tenantName}`,
+    `■ 招いた人: ${i.invitedBy}`,
+    `■ 役割: ${i.roleLabel}`,
+    `■ 参加用 URL: ${i.url}`,
+    `■ 期限: ${formatJapanTime(i.expiresAt)}`,
+    "",
+    "URL を開いてパスキーを作ると、ログインした状態になります。URL は 1 回だけ使えます。",
+    "心当たりがなければ、このメールは破棄してください。",
+  ].join("\n");
+}
+
 export function buildCompletionNoticeMessage(i: {
   contractTitle: string;
   finalPdfSha256: string;

@@ -3,11 +3,12 @@ import type { Database } from "bun:sqlite";
 import { issueSignatureInvite } from "../auth/invitations.ts";
 import { completionNoticeParts, latestCompletionCertificatePdf, latestFinalPdf } from "../contracts/downloads.ts";
 import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../contracts/invites.ts";
-import { buildCompletionNoticeMessage, buildEvidencePackageMessage, type AttachmentPart } from "../contracts/messages.ts";
+import { buildCompletionNoticeMessage, buildEvidencePackageMessage, buildUserInviteMessage, type AttachmentPart } from "../contracts/messages.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { getEmailConfirmSettings } from "../email/store.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
 import type { EncryptedBlobStore } from "../storage/encrypted-blob-store.ts";
+import { ROLE_LABEL } from "../users/invites.ts";
 import { countDeliveriesSince, finishDelivery, hasDelivery, latestDelivery, startDelivery, type MailKind } from "./deliveries.ts";
 import type { MailAttachment, MailSenderFactory, OutgoingMail, SendOutcome } from "./sender.ts";
 import { attachmentsEnabled, sendConfigOf, sendingEnabled } from "./settings.ts";
@@ -31,6 +32,8 @@ export interface MailNotifier {
   afterConsent(contractId: string): void;
   contractCompleted(contractId: string): void;
   resendCompletion(contractId: string, actor: MailActor): Promise<Array<{ to: string; kind: "completion" | "evidence"; outcome: SendOutcome }>>;
+  /** The invite's URL goes only into the mail body, never into the delivery row, the audit row or a log line. */
+  sendUserInvite(i: { inviteId: string; rawToken: string; actor: MailActor }): Promise<SendOutcome>;
   idle(): Promise<void>;
 }
 
@@ -47,6 +50,18 @@ export function uninvitedSignerIds(db: Database, contractId: string): string[] {
       )
       .all(contractId) as Array<{ id: string }>
   ).map((r) => r.id);
+}
+
+/** The resend limit of invite mails: one a minute and ten a day, to one signer or one address. */
+function overResendLimit(db: Database, q: { contractSignerId?: string; to?: string; kind: MailKind }, now: Date): boolean {
+  const since = (ms: number) => new Date(now.getTime() - ms).toISOString();
+  return countDeliveriesSince(db, { ...q, sinceIso: since(60_000) }) >= 1 || countDeliveriesSince(db, { ...q, sinceIso: since(86_400_000) }) >= 10;
+}
+
+/** Checked before a user invite is (re)issued for mail, so a refusal leaves the current invite alone. */
+export function assertUserInviteMailable(db: Database, to: string, now: Date = new Date()): void {
+  if (!sendingEnabled(db)) throw new MailSendingDisabledError();
+  if (overResendLimit(db, { kind: "user_invite", to }, now)) throw new MailResendLimitError();
 }
 
 /** Base64 body lines (76 characters plus CRLF per 57 bytes) plus the text (Japanese in quoted-printable is about 3.2 times its UTF-8 bytes) and the headers. */
@@ -107,7 +122,7 @@ export function createMailNotifier(d: {
     cfg: NonNullable<ReturnType<typeof sendConfigOf>>,
     deliveryId: string,
     mail: OutgoingMail,
-    a: { tenantId: string; actor: MailActor; objectType: string; objectId: string; documentVersion: number; documentSha256: string | null; meta: Record<string, unknown> }
+    a: { tenantId: string; actor: MailActor; objectType: string; objectId: string; documentVersion: number | null; documentSha256: string | null; meta: Record<string, unknown> }
   ): Promise<SendOutcome> {
     let outcome: SendOutcome;
     try {
@@ -140,13 +155,7 @@ export function createMailNotifier(d: {
     if (s.signerStatus === "SIGNED") throw new SignerAlreadySignedError();
     if (s.signerStatus === "DECLINED" || s.signerStatus === "REVOKED") throw new SignerNotPendingError();
     if (!to) throw new SignerEmailRequiredError();
-    if (i.limit) {
-      const since = (ms: number) => new Date(now.getTime() - ms).toISOString();
-      const q = { contractSignerId: s.id, kind: "invite" as MailKind };
-      if (countDeliveriesSince(db, { ...q, sinceIso: since(60_000) }) >= 1 || countDeliveriesSince(db, { ...q, sinceIso: since(86_400_000) }) >= 10) {
-        throw new MailResendLimitError();
-      }
-    }
+    if (i.limit && overResendLimit(db, { contractSignerId: s.id, kind: "invite" }, now)) throw new MailResendLimitError();
     const receiveDomain = getEmailConfirmSettings(db).receiveDomain;
     const cfg = receiveDomain ? sendConfigOf(db, d.dataMwk32, { receiveDomain, fromName: s.tenantName }) : null;
     if (!cfg) throw new MailSendingDisabledError();
@@ -164,6 +173,41 @@ export function createMailNotifier(d: {
     );
     console.error(`[mail] invite contract=${s.contractId} signer=${s.id} ${outcome.ok ? "sent" : "failed"}`);
     return { outcome, expiresAt: issued.expiresAt };
+  }
+
+  async function sendUserInvite(i: Parameters<MailNotifier["sendUserInvite"]>[0]): Promise<SendOutcome> {
+    const now = new Date();
+    if (!sendingEnabled(db)) throw new MailSendingDisabledError();
+    const r = db
+      .query(
+        `SELECT ui.tenant_id, ui.email_normalized AS email, ui.role, ui.expires_at, t.name AS tenant_name,
+                u.display_name AS invited_by, u.email_normalized AS inviter_email
+         FROM user_invites ui JOIN tenants t ON t.id = ui.tenant_id JOIN users u ON u.id = ui.created_by_user_id
+         WHERE ui.id = ?1 AND ui.tenant_id = ?2`
+      )
+      .get(i.inviteId, i.actor.tenantId) as {
+      tenant_id: string; email: string; role: keyof typeof ROLE_LABEL; expires_at: string; tenant_name: string; invited_by: string; inviter_email: string | null;
+    } | null;
+    if (!r) throw new Error("INVITE_NOT_FOUND");
+    const receiveDomain = getEmailConfirmSettings(db).receiveDomain;
+    const cfg = receiveDomain ? sendConfigOf(db, d.dataMwk32, { receiveDomain, fromName: r.tenant_name }) : null;
+    if (!cfg) throw new MailSendingDisabledError();
+    const text = buildUserInviteMessage({
+      tenantName: r.tenant_name,
+      invitedBy: r.invited_by,
+      roleLabel: ROLE_LABEL[r.role],
+      url: `${d.expectedOrigin}/join/${i.rawToken}`,
+      expiresAt: r.expires_at,
+    });
+    const deliveryId = startDelivery(db, { tenantId: r.tenant_id, contractId: null, contractSignerId: null, kind: "user_invite", to: r.email }, now);
+    const outcome = await sendAndRecord(
+      cfg,
+      deliveryId,
+      { to: r.email, replyTo: r.inviter_email, subject: `【Warin へのご招待】${r.tenant_name.replace(/[\r\n]+/g, " ")}`, text, attachments: [] },
+      { tenantId: r.tenant_id, actor: i.actor, objectType: "user_invite", objectId: i.inviteId, documentVersion: null, documentSha256: null, meta: { kind: "user_invite", to: r.email } }
+    );
+    console.error(`[mail] user invite invite=${i.inviteId} ${outcome.ok ? "sent" : "failed"}`);
+    return outcome;
   }
 
   type Kind = "completion" | "evidence";
@@ -308,6 +352,7 @@ export function createMailNotifier(d: {
       if (!hasDelivery(db, contractId, "completion")) return [];
       return startCompletion(contractId, actor, (to, kind) => needsSend(db, contractId, to, kind)).then((rs) => rs.map(({ to, kind, outcome }) => ({ to, kind, outcome })));
     },
+    sendUserInvite: (i) => track(sendUserInvite(i)),
     idle: async () => {
       while (inflight.size > 0) await Promise.allSettled([...inflight]);
     },

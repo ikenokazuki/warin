@@ -217,6 +217,10 @@ export async function verifyAndStoreWebAuthnRegistration(
     challengeId: string;
     flowType: "register_user" | "register_signer";
     response: RegistrationResponseJSON;
+    /** Stores the passkey for this user (the challenge's user, if any, must match); it may be a row beforeStore creates. */
+    credentialUserId?: string;
+    /** Runs in one transaction with the passkey's insert, before it; if it throws, nothing is stored. */
+    beforeStore?: () => void;
     nowMs?: number;
   }
 ): Promise<{ credentialRecordId: string; credentialId: string; userVerified: boolean }> {
@@ -229,6 +233,9 @@ export async function verifyAndStoreWebAuthnRegistration(
     flowType: opts.flowType,
     nowMs,
   });
+  if (opts.credentialUserId && ch.user_id && ch.user_id !== opts.credentialUserId) {
+    throw new Error("WEBAUTHN_CREDENTIAL_OWNER_MISMATCH");
+  }
 
   const verification = await verifyRegistrationResponse({
     response: opts.response,
@@ -251,24 +258,27 @@ export async function verifyAndStoreWebAuthnRegistration(
   const credRecordId = uuidv7();
   const nowIso = new Date(nowMs).toISOString();
 
-  db.query(
-    `INSERT INTO webauthn_credentials (
-      id, user_id, signer_identity_id, credential_id, public_key, counter,
-      transports_json, aaguid, backup_eligible, backup_state, created_at
-    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
-  ).run(
-    credRecordId,
-    ch.user_id,
-    ch.signer_identity_id,
-    info.credential.id,
-    info.credential.publicKey,
-    info.credential.counter,
-    JSON.stringify(info.credential.transports ?? []),
-    info.aaguid ?? null,
-    info.credentialDeviceType === "multiDevice" ? 1 : 0,
-    info.credentialBackedUp ? 1 : 0,
-    nowIso
-  );
+  db.transaction(() => {
+    opts.beforeStore?.();
+    db.query(
+      `INSERT INTO webauthn_credentials (
+        id, user_id, signer_identity_id, credential_id, public_key, counter,
+        transports_json, aaguid, backup_eligible, backup_state, created_at
+      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+    ).run(
+      credRecordId,
+      opts.credentialUserId ?? ch.user_id,
+      ch.signer_identity_id,
+      info.credential.id,
+      info.credential.publicKey,
+      info.credential.counter,
+      JSON.stringify(info.credential.transports ?? []),
+      info.aaguid ?? null,
+      info.credentialDeviceType === "multiDevice" ? 1 : 0,
+      info.credentialBackedUp ? 1 : 0,
+      nowIso
+    );
+  })();
 
   return {
     credentialRecordId: credRecordId,

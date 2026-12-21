@@ -54,7 +54,7 @@ function toWorkflowDeps(services: ApiServices): WorkflowDeps {
   };
 }
 
-function mailHttpError(e: unknown): unknown {
+export function mailHttpError(e: unknown): unknown {
   if (e instanceof InviteSubjectError) return new HttpError(e.status, e.code, e.message);
   if (e instanceof MailSendingDisabledError) return new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
   if (e instanceof SignerEmailRequiredError) return new HttpError(400, "SIGNER_EMAIL_REQUIRED", "署名者のメールアドレスがありません。");

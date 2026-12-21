@@ -21,6 +21,7 @@ import { createPublicSigningRoutes } from "./routes/signing.ts";
 import { createSignerPortalRoutes } from "./routes/signer-portal.ts";
 import { createMailSettingsRoutes } from "./routes/mail-settings.ts";
 import { createSystemRoutes } from "./routes/system.ts";
+import { createUserRoutes } from "./routes/users.ts";
 import { createVerifyAndAuditRoutes, VERIFY_RATE_LIMITED_MESSAGE, VERIFY_TOO_LARGE_MESSAGE } from "./routes/verify.ts";
 import type { ApiServices, HonoAppEnv } from "./types.ts";
 
@@ -91,7 +92,7 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
         : mapErrorToHttpStatus(err);
     if (mapped.status >= 500) {
       // Never log invite tokens (stored only as SHA-256); JSON-quote the path so it cannot forge log lines.
-      const path = JSON.stringify(c.req.path.replace(/^\/api\/v1\/sign\/[^/]+/, "/api/v1/sign/:token"));
+      const path = JSON.stringify(c.req.path.replace(/^\/api\/v1\/(sign|auth\/invites)\/[^/]+/, "/api/v1/$1/:token"));
       console.error(`[app-server] ${c.req.method} ${path} failed (requestId=${c.get("requestId") ?? "unknown"}):`, err);
     }
     return c.json(
@@ -156,6 +157,7 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   apiV1.route("/settings/mail", createMailSettingsRoutes(services));
   apiV1.route("/auth", createAuthRoutes(services));
   apiV1.route("/contracts", createContractRoutes(services));
+  apiV1.route("/users", createUserRoutes(services));
   apiV1.route("/sign", createPublicSigningRoutes(services));
   apiV1.route("/signer-portal", createSignerPortalRoutes(services));
   apiV1.route("/", createVerifyAndAuditRoutes(services));

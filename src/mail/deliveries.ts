@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import { uuidv7 } from "../crypto/hashing.ts";
 import type { SendOutcome } from "./sender.ts";
 
-export type MailKind = "invite" | "completion" | "evidence" | "test";
+export type MailKind = "invite" | "completion" | "evidence" | "test" | "user_invite";
 export interface DeliveryRow {
   id: string;
   kind: MailKind;
@@ -36,11 +36,12 @@ export function finishDelivery(db: Database, id: string, outcome: SendOutcome, n
   }
 }
 
-function where(q: { contractSignerId?: string; contractId?: string; kind: MailKind }): { sql: string; args: string[] } {
+function where(q: { contractSignerId?: string; contractId?: string; kind: MailKind; to?: string }): { sql: string; args: string[] } {
   const parts = ["kind = ?"];
   const args: string[] = [q.kind];
   if (q.contractSignerId !== undefined) { parts.push("contract_signer_id = ?"); args.push(q.contractSignerId); }
   if (q.contractId !== undefined) { parts.push("contract_id = ?"); args.push(q.contractId); }
+  if (q.to !== undefined) { parts.push("to_address = ?"); args.push(q.to); }
   return { sql: parts.join(" AND "), args };
 }
 
@@ -49,7 +50,6 @@ export function latestDelivery(
   q: { contractSignerId?: string; contractId?: string; kind: MailKind; to?: string },
 ): DeliveryRow | null {
   const w = where(q);
-  if (q.to !== undefined) { w.sql += " AND to_address = ?"; w.args.push(q.to); }
   const r = db.query(`SELECT * FROM mail_deliveries WHERE ${w.sql} ORDER BY created_at DESC, id DESC LIMIT 1`).get(...w.args) as Record<string, unknown> | null;
   if (!r) return null;
   return {
@@ -66,7 +66,7 @@ export function latestDelivery(
 
 export function countDeliveriesSince(
   db: Database,
-  q: { contractSignerId?: string; contractId?: string; kind: MailKind; sinceIso: string },
+  q: { contractSignerId?: string; contractId?: string; kind: MailKind; to?: string; sinceIso: string },
 ): number {
   const w = where(q);
   const r = db.query(`SELECT COUNT(*) AS n FROM mail_deliveries WHERE ${w.sql} AND created_at >= ?`).get(...w.args, q.sinceIso) as { n: number };
