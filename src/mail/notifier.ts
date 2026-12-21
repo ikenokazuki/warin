@@ -58,9 +58,13 @@ function overResendLimit(db: Database, q: { contractSignerId?: string; to?: stri
   return countDeliveriesSince(db, { ...q, sinceIso: since(60_000) }) >= 1 || countDeliveriesSince(db, { ...q, sinceIso: since(86_400_000) }) >= 10;
 }
 
-/** Checked before a user invite is (re)issued for mail, so a refusal leaves the current invite alone. */
-export function assertUserInviteMailable(db: Database, to: string, now: Date = new Date()): void {
-  if (!sendingEnabled(db)) throw new MailSendingDisabledError();
+/**
+ * Checked before a user invite is (re)issued for mail, so a refusal leaves the current invite (and, for a passkey
+ * reissue, the passkeys) alone. Reads the relay, DKIM and receiving domain as sendUserInvite will.
+ */
+export function assertUserInviteMailable(db: Database, dataMwk32: Uint8Array, to: string, now: Date = new Date()): void {
+  const receiveDomain = getEmailConfirmSettings(db).receiveDomain;
+  if (!sendingEnabled(db) || !receiveDomain || !sendConfigOf(db, dataMwk32, { receiveDomain, fromName: "" })) throw new MailSendingDisabledError();
   if (overResendLimit(db, { kind: "user_invite", to }, now)) throw new MailResendLimitError();
 }
 

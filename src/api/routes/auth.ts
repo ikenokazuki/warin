@@ -108,6 +108,12 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
       flowType: "register_user",
       response: body.response as RegistrationResponseJSON,
       credentialUserId: session.userId,
+      // The session ended during the await (the user was disabled or got a passkey reissue): store nothing.
+      beforeStore: () => {
+        if (!services.db.query("SELECT 1 FROM sessions WHERE id = ?1 AND revoked_at IS NULL").get(session.id)) {
+          throw new HttpError(401, "UNAUTHORIZED", "Authentication required");
+        }
+      },
     });
 
     appendAuditEvent(services.db, {
@@ -175,13 +181,16 @@ export function createAuthRoutes(services: ApiServices): Hono<HonoAppEnv> {
     }
 
     const user = services.db
-      .query("SELECT id, tenant_id, role, display_name FROM users WHERE id = ?1")
+      .query("SELECT id, tenant_id, role, display_name, status FROM users WHERE id = ?1")
       .get(summary.userId) as {
       id: string;
       tenant_id: string;
       role: string;
       display_name: string;
+      status: string;
     };
+    // Disabled after the challenge was issued: refuse before touching any session.
+    if (user.status !== "active") throw new HttpError(403, "USER_DISABLED", "このユーザーは停止中です。管理者に再開を頼んでください。");
 
     // The session goes to the passkey's owner, never to whoever was logged in before.
     const existingSession = c.get("session");

@@ -425,11 +425,11 @@ export async function verifyWebAuthnAssertion(
   // Synced passkeys may report counter=0; record anomaly warning only when non-zero counter fails to advance
   const counterAnomalyWarning = prevCounter > 0 && newCounter <= prevCounter;
 
-  db.query("UPDATE webauthn_credentials SET counter = ?1, last_used_at = ?2 WHERE id = ?3").run(
-    newCounter,
-    new Date(nowMs).toISOString(),
-    credRow.id
-  );
+  // Revoked during the await (a passkey reissue or reset): refuse, as if it had been revoked before.
+  const used = db
+    .query("UPDATE webauthn_credentials SET counter = ?1, last_used_at = ?2 WHERE id = ?3 AND revoked_at IS NULL")
+    .run(newCounter, new Date(nowMs).toISOString(), credRow.id);
+  if (used.changes !== 1) throw new Error("WEBAUTHN_CREDENTIAL_NOT_FOUND");
 
   return {
     credentialId: credRow.credential_id,

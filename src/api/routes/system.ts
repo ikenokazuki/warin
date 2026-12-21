@@ -233,7 +233,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     }
     const owner = services.db
       .query(
-        "SELECT u.id, u.tenant_id FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.role = 'owner' ORDER BY u.created_at LIMIT 1"
+        "SELECT u.id, u.tenant_id FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.role = 'owner' AND u.status = 'active' ORDER BY u.created_at LIMIT 1"
       )
       .get() as { id: string; tenant_id: string } | null;
     if (!owner) throw new HttpError(409, "SETUP_NOT_STARTED", "初期管理者が見つかりません。");
