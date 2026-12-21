@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildCompletionNoticeMessage, buildInviteMessage, formatJapanTime } from "../../src/contracts/messages.ts";
+import { buildCompletionNoticeMessage, buildInviteMessage, buildViewerCompletionNoticeMessage, formatJapanTime } from "../../src/contracts/messages.ts";
 
 const frozen = "a".repeat(64);
 const issuer = {
@@ -98,6 +98,15 @@ describe("Copyable messages", () => {
     const none = buildCompletionNoticeMessage({ ...base, attachments: { attached: [], dropped: ["certificate", "final_pdf"] } });
     expect(none).not.toContain("を添付します");
     expect(none).toContain("証拠パッケージ（ZIP）は別のメールでお送りします。");
+  });
+
+  test("viewer notice names who registered the viewer: the assignee, or the organization alone without one", () => {
+    const base = { contractTitle: "t", finalPdfSha256: "b".repeat(64), frozenPdfSha256: frozen, evidenceZipSha256: "c".repeat(64), signers: [], organizationName: "株式会社テスト", attachments: "none" as const };
+    const withAssignee = buildViewerCompletionNoticeMessage({ ...base, assignee: { displayName: "担当 次郎", email: "op@example.jp" } });
+    expect(withAssignee).toContain("株式会社テスト の 担当 次郎 さんが、あなたをこの契約の受取人に登録しました。");
+    const orgOnly = buildViewerCompletionNoticeMessage({ ...base, assignee: null });
+    expect(orgOnly).toContain("株式会社テストが、あなたをこの契約の受取人に登録しました。");
+    expect(orgOnly).toContain("書類は株式会社テストにお問い合わせください。");
   });
 
   test("times are shown in Japan time, including across midnight UTC", () => {

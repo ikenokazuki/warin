@@ -109,10 +109,12 @@ export function buildViewerCompletionNoticeMessage(i: {
   organizationName: string;
   attachments: "copy" | "none" | { attached: AttachmentPart[]; dropped: AttachmentPart[] };
 }): string {
+  const registrar = i.assignee ? `${i.organizationName} の ${i.assignee.displayName} さん` : i.organizationName;
   return [
     `【締結完了のお知らせ】${i.contractTitle}`,
     "",
-    "あなたは、この契約の写しを受け取る方として登録されています。署名する方ではありません。",
+    `${registrar}が、あなたをこの契約の受取人に登録しました。`,
+    "あなたは、この契約の写しを受け取る方です。署名する方ではありません。",
     "",
     `■ 契約名: ${i.contractTitle}`,
     "■ 最終 PDF の SHA-256:",

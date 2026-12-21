@@ -150,10 +150,10 @@ export function createDraftContract(
   const tx = deps.db.transaction(() => {
     if (opts.supersedesContractId) {
       const prev = deps.db
-        .query("SELECT c.status, u.id AS active_assignee FROM contracts c LEFT JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active' WHERE c.id = ?1 AND c.tenant_id = ?2")
+        .query("SELECT c.status, u.id AS active_assignee FROM contracts c LEFT JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active' AND u.role IN ('owner', 'admin', 'operator') WHERE c.id = ?1 AND c.tenant_id = ?2")
         .get(opts.supersedesContractId, opts.tenantId) as { status: ContractStatus; active_assignee: string | null } | null;
       if (!prev) throw new Error("SUPERSEDED_CONTRACT_NOT_FOUND");
-      // The replacement keeps the old assignee while they are active; otherwise whoever made it.
+      // The replacement keeps the old assignee while they are active and not an auditor; otherwise whoever made it.
       if (prev.active_assignee) assigneeUserId = prev.active_assignee;
       assertContractTransition(prev.status, "SUPERSEDED");
       deps.db.query("UPDATE contracts SET status = 'SUPERSEDED', updated_at = ?1 WHERE id = ?2").run(
@@ -198,8 +198,6 @@ export function createDraftContract(
         opts.senderChat?.id ?? null,
         assigneeUserId
       );
-    if (opts.supersedesContractId) copyViewers(deps.db, opts.supersedesContractId, contractId, opts.createdByUserId);
-
     appendAuditEvent(deps.db, {
       tenantId: opts.tenantId,
       actorId: opts.createdByUserId,
@@ -215,6 +213,8 @@ export function createDraftContract(
         amountMinor: opts.amountMinor ?? null,
       },
     });
+    // After CONTRACT_CREATED, so the new contract's sealed audit log does not show viewers added before it existed.
+    if (opts.supersedesContractId) copyViewers(deps.db, opts.supersedesContractId, contractId, opts.createdByUserId);
   });
   tx();
 

@@ -50,7 +50,7 @@ describe("contract-viewers", () => {
       const id = ((await (await s.add()).json()) as { viewer: { id: string } }).viewer.id;
       await signAllParties(s.env, s.fc);
       const res = await s.add("late@example.com");
-      expect({ status: res.status, error: await s.code(res) }).toEqual({ status: 409, error: "VIEWER_LOCKED" });
+      expect({ status: res.status, ...((await res.json()) as object) }).toMatchObject({ status: 409, error: "VIEWER_LOCKED", message: "締結・取り消し・差し替えのあとは、受取人を変えられません。" });
       const del = await callApi(s.env.app, `/contracts/${s.fc.contractId}/viewers/${id}`, { method: "DELETE", session: s.owner });
       expect({ status: del.status, error: await s.code(del) }).toEqual({ status: 409, error: "VIEWER_LOCKED" });
       for (const st of ["CANCELLED", "SUPERSEDED"]) {
@@ -126,6 +126,8 @@ describe("contract-viewers", () => {
       const mine = s.to(s.sent);
       expect(mine.map((m) => m.subject.slice(0, 5)).sort()).toEqual(["【締結完了", "【証拠パッ"]);
       for (const m of mine) expect(m.text).not.toContain("/signer");
+      // Spec 5.9: the notice says who put this person on the contract, also when the documents are attached.
+      expect(mine.find((m) => m.subject.startsWith("【締結完了"))!.text).toContain("株式会社テスト の 管理者 さんが、あなたをこの契約の受取人に登録しました。");
       const party = s.to(s.sent, "one@example.com");
       for (const kind of ["【締結完了のお知らせ】", "【証拠パッケージ】"]) {
         const a = mine.find((m) => m.subject.startsWith(kind))!;
@@ -217,7 +219,7 @@ describe("contract-viewers", () => {
     }
   });
 
-  test("copies viewers and the active assignee to a superseding contract", async () => {
+  test("copies viewers, after the creation record, and the active non-auditor assignee to a superseding contract", async () => {
     const s = await setup();
     try {
       const op = addUser(s.env, s.fc.tenantId, "operator", "op@example.jp");
@@ -235,9 +237,16 @@ describe("contract-viewers", () => {
       const a = await make();
       expect(a.row.a).toBe(op);
       expect(a.viewers.viewers.map((v) => v.email)).toEqual([V]);
+      // The new contract's own record (sealed into its evidence) starts with its creation.
+      const events = s.env.db.query("SELECT event_type FROM audit_events WHERE object_id = ?1 ORDER BY sequence").all(a.id) as Array<{ event_type: string }>;
+      expect(events.map((e) => e.event_type).slice(0, 2)).toEqual(["CONTRACT_CREATED", "CONTRACT_VIEWER_ADDED"]);
       // A disabled assignee: the creator takes over.
       s.env.db.query("UPDATE contracts SET status = 'SIGNED' WHERE id = ?1").run(s.fc.contractId);
       s.env.db.query("UPDATE users SET status = 'disabled', disabled_at = ?1 WHERE id = ?2").run(new Date().toISOString(), op);
+      expect((await make()).row.a).toBe(s.fc.ownerUserId);
+      // An assignee who has since become an auditor (spec 5.3: an auditor cannot be an assignee): the creator takes over.
+      s.env.db.query("UPDATE contracts SET status = 'SIGNED' WHERE id = ?1").run(s.fc.contractId);
+      s.env.db.query("UPDATE users SET status = 'active', disabled_at = NULL, role = 'auditor' WHERE id = ?1").run(op);
       expect((await make()).row.a).toBe(s.fc.ownerUserId);
     } finally {
       s.env.close();

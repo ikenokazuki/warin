@@ -45,11 +45,12 @@ async function outcome(res: Response): Promise<{ status: number; error: string |
   return { status: res.status, error: body.error, message: body.message };
 }
 
+// A valid viewer body: without the access check, POST /viewers would add a viewer to the other operator's contract.
 const call = (env: TestEnv, session: HttpSession, method: string, path: string) =>
-  callApi(env.app, path, { method, session, ...(method === "POST" || method === "PATCH" ? { body: {} } : {}) });
+  callApi(env.app, path, { method, session, ...(method === "POST" || method === "PATCH" ? { body: { email: "intruder@example.com" } } : {}) });
 
 // passkeys/reset and finalize are owner/admin only: an operator gets 403 there before any contract lookup.
-const contractRoutes = (id: string, signerId: string): Array<[string, string]> => [
+const contractRoutes = (id: string, signerId: string, viewerId: string): Array<[string, string]> => [
   ["GET", `/contracts/${id}`],
   ["GET", `/contracts/${id}/documents/1`],
   ["GET", `/contracts/${id}/stages`],
@@ -69,6 +70,8 @@ const contractRoutes = (id: string, signerId: string): Array<[string, string]> =
   ["POST", `/contracts/${id}/mail/completion`],
   ["POST", `/contracts/${id}/cancel`],
   ["POST", `/contracts/${id}/completion-certificate/issue`],
+  ["POST", `/contracts/${id}/viewers`],
+  ["DELETE", `/contracts/${id}/viewers/${viewerId}`],
 ];
 
 describe("contract-access", () => {
@@ -78,9 +81,12 @@ describe("contract-access", () => {
       const t = await team(env);
       const signerId = t.contractOfA.signers[0]!.contractSignerId;
       expect((await call(env, t.opA, "GET", `/contracts/${t.contractOfA.contractId}`)).status).toBe(200);
+      const added = await callApi(env.app, `/contracts/${t.contractOfA.contractId}/viewers`, { session: t.opA, body: { email: "keep@example.com" } });
+      expect(added.status).toBe(201);
+      const viewerId = ((await added.json()) as { viewer: { id: string } }).viewer.id;
 
       const missing = uuidv7();
-      for (const [method, path] of contractRoutes(t.contractOfA.contractId, signerId)) {
+      for (const [method, path] of contractRoutes(t.contractOfA.contractId, signerId, viewerId)) {
         const got = await outcome(await call(env, t.opB, method, path));
         const ofMissing = await outcome(await call(env, t.opB, method, path.replace(t.contractOfA.contractId, missing)));
         expect({ method, path, ...got }).toEqual({ method, path, status: 404, error: "CONTRACT_NOT_FOUND", message: "Contract not found" });
@@ -88,6 +94,7 @@ describe("contract-access", () => {
       }
       const row = env.db.query("SELECT status, title FROM contracts WHERE id = ?1").get(t.contractOfA.contractId);
       expect(row).toEqual({ status: "READY_FOR_SIGNATURE", title: "業務委託契約" });
+      expect(env.db.query("SELECT id, email_normalized FROM contract_viewers WHERE contract_id = ?1").all(t.contractOfA.contractId)).toEqual([{ id: viewerId, email_normalized: "keep@example.com" }]);
     } finally {
       env.close();
     }

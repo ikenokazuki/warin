@@ -21,7 +21,7 @@ export function listViewers(db: Database, contractId: string): ContractViewer[] 
 function assertEditable(db: Database, tenantId: string, contractId: string): void {
   const c = db.query("SELECT status FROM contracts WHERE id = ?1 AND tenant_id = ?2").get(contractId, tenantId) as { status: string } | null;
   if (!c) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
-  if (!EDITABLE.has(c.status)) throw new HttpError(409, "VIEWER_LOCKED", "署名が始まった（または終わった）契約では、受取人を変えられません。");
+  if (!EDITABLE.has(c.status)) throw new HttpError(409, "VIEWER_LOCKED", "締結・取り消し・差し替えのあとは、受取人を変えられません。");
 }
 
 function audit(db: Database, actor: SessionRecord, contractId: string, type: "CONTRACT_VIEWER_ADDED" | "CONTRACT_VIEWER_REMOVED", email: string): void {
