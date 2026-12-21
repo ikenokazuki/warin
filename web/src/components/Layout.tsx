@@ -1,6 +1,6 @@
 import React from "react";
 import { Link, Outlet, useNavigate, useRouteError } from "react-router";
-import { apiFetch, getCachedAuth } from "../lib/api.ts";
+import { ApiError, apiFetch, getCachedAuth } from "../lib/api.ts";
 import { navItemsFor, type NavItem, type Role } from "../lib/roles.ts";
 
 const NAV: Record<NavItem, [string, string]> = {
@@ -62,7 +62,9 @@ export function AppLayout() {
 
 export function RouteErrorBoundary() {
   const err = useRouteError() as Error;
-  return (
+  // A contract that is not there, or not the viewer's to see, looks the same: the server does not say which.
+  if (err instanceof ApiError && err.code === "CONTRACT_NOT_FOUND") {
+    return (
       <div className="container">
         <div className="card notice-error">
           <h3>契約が見つかりません。</h3>

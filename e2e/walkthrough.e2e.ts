@@ -548,10 +548,10 @@ test.describe.serial("通し試験", () => {
           !(await hasText(op, "E2E 業務委託契約 1")) && !(await hasText(op, "相手方株式会社")),
         );
         await op.goto(`/contracts/${cid1}`, { waitUntil: "networkidle" });
-        await waitText(op, "画面エラーが発生しました");
+        await waitText(op, "契約が見つかりません。");
         await check(
-          "担当者: 所有者の契約の URL を直接開くと「見つかりません」（Contract not found）",
-          (await hasText(op, "Contract not found")) && !(await hasText(op, "E2E 業務委託契約 1")),
+          "担当者: 所有者の契約の URL を直接開くと「契約が見つかりません。」と出て、ダッシュボードへ戻れる",
+          (await op.getByRole("link", { name: "ダッシュボードへ戻る" }).isVisible()) && !(await hasText(op, "E2E 業務委託契約 1")),
         );
 
         const mine = await api(op, "POST", "/contracts", { title: "E2E 担当者の契約", counterpartyName: "担当者の取引先", transactionDate: "2026-12-13" });
