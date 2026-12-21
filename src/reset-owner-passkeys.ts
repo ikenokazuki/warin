@@ -43,9 +43,10 @@ if (import.meta.main) {
   try {
     const { passkeys, sessions } = resetOwnerPasskeys(db);
     console.log(
-      `管理者のパスキー ${passkeys} 件とログイン中のセッション ${sessions} 件を無効にしました。\n` +
+      `組織のユーザー全員のパスキー ${passkeys} 件とログイン中のセッション ${sessions} 件を無効にしました。\n` +
         "アプリを起動すると、起動ログに初期設定のトークン（「setup token」の行）が出ます。" +
-        "サイトの初期設定の画面でそのトークンを入れ、新しいパスキーを登録してください。"
+        "サイトの初期設定の画面でそのトークンを入れ、新しいパスキーを登録してください。" +
+        "所有者以外のユーザーは、初期設定の再開のあとに、所有者が「パスキーの作り直し」を出してください。"
     );
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
