@@ -5,7 +5,9 @@ import { BitcoinAnchorCard, type BitcoinAnchorSummaryView } from "../components/
 import { PdfDocumentPreview, PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
 import { localDateIso } from "../lib/dates.ts";
+import { reauthAware } from "../lib/reauth-text.ts";
 import { needsFinalizeRetry } from "../lib/finalize-retry.ts";
+import { ROLE_LABEL, type Role } from "../lib/roles.ts";
 import type { UiStampField } from "../lib/stamps.ts";
 
 interface ContractSummary {
@@ -17,6 +19,26 @@ interface ContractSummary {
   amount_minor: number | null;
   status: string;
   current_version: number;
+  assignee?: Assignee;
+}
+
+interface Assignee { id: string; displayName: string; email: string | null; status: "active" | "disabled" }
+
+function AssigneeName({ a }: { a: Assignee | undefined }) {
+  if (!a) return <>-</>;
+  return <>{a.displayName}{a.status === "disabled" && <> <span className="badge">停止中</span></>}</>;
+}
+
+type MailResult = { status: "sending" | "sent" | "failed" | "unknown"; at: string; command: string | null; response: string | null } | null;
+
+function mailResultText(m: NonNullable<MailResult>): string {
+  return m.status === "sent"
+    ? `送りました（${formatJapanTime(m.at)}、中継先が受け付けました）`
+    : m.status === "failed"
+      ? `送れませんでした${m.response ? `: ${m.response}` : ""}`
+      : m.status === "sending"
+        ? "送っています"
+        : "送れたか分かりません";
 }
 
 function WorkflowStepBar({ active }: { active: 1 | 2 | 3 | 4 }) {
@@ -118,6 +140,7 @@ export function DashboardPage() {
               <th>契約名</th>
               <th>契約番号</th>
               <th>取引先</th>
+              <th>担当者</th>
               <th>取引日</th>
               <th>金額 (JPY)</th>
               <th>状態</th>
@@ -130,6 +153,7 @@ export function DashboardPage() {
                 <td>{c.title}</td>
                 <td>{c.contract_number || "-"}</td>
                 <td>{c.counterparty_name}</td>
+                <td><AssigneeName a={c.assignee} /></td>
                 <td>{c.transaction_date}</td>
                 <td>{c.amount_minor !== null ? c.amount_minor.toLocaleString() : "-"}</td>
                 <td><span className="badge">{c.status}</span></td>
@@ -911,9 +935,10 @@ export function ContractDetailPage() {
         invite: {
           channel: "email" | "link" | "in_person" | null;
           expiresAt: string | null;
-          lastMail: { status: "sending" | "sent" | "failed" | "unknown"; at: string; command: string | null; response: string | null } | null;
+          lastMail: MailResult;
         };
       }>;
+      viewers: Array<{ id: string; email: string; displayName: string | null; lastMail: MailResult }>;
       mailSending?: { enabled: boolean; attachEnabled: boolean; completionResendable: boolean };
       certificates: Array<{ id: string; certificate_version: number }>;
       evidence: { id: string; manifest_sha256: string } | null;
@@ -953,6 +978,13 @@ export function ContractDetailPage() {
   const [inviteUrls, setInviteUrls] = useState<Record<string, string>>({});
   const [inviteMessages, setInviteMessages] = useState<Record<string, string>>({});
   const [completionNotice, setCompletionNotice] = useState("");
+  const [viewerNotice, setViewerNotice] = useState<{ text: string; to: string[] } | null>(null);
+  const [users, setUsers] = useState<Array<{ id: string; displayName: string; role: string; status: string }> | null>(null);
+  const [pickUser, setPickUser] = useState("");
+  const [viewerEmail, setViewerEmail] = useState("");
+  const [viewerName, setViewerName] = useState("");
+  const [peopleErr, setPeopleErr] = useState("");
+  const [peopleBusy, setPeopleBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busySignerId, setBusySignerId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState(false);
@@ -960,16 +992,52 @@ export function ContractDetailPage() {
   const [mailNote, setMailNote] = useState("");
   const [err, setErr] = useState("");
   const [showPdf, setShowPdf] = useState(false);
-  const { contract, signers, mailSending, certificates, evidence, timestamps, docTimestamp, latestDocTimestamp, bitcoinAnchor } = data.detail;
+  const { contract, signers, viewers, mailSending, certificates, evidence, timestamps, docTimestamp, latestDocTimestamp, bitcoinAnchor } = data.detail;
   const pdfUrl = `/api/v1/contracts/${contract.id}/documents/${contract.current_version}`;
 
   // Fetched ahead of the click so the copy button writes inside the user gesture.
   useEffect(() => {
     if (!evidence) return;
-    void apiFetch<{ message: string }>(`/contracts/${contract.id}/completion-notice`)
-      .then((r) => setCompletionNotice(r.message))
-      .catch(() => setCompletionNotice(""));
+    void apiFetch<{ message: string; viewerText: string | null; viewerRecipients: string[] }>(`/contracts/${contract.id}/completion-notice`)
+      .then((r) => {
+        setCompletionNotice(r.message);
+        setViewerNotice(r.viewerText ? { text: r.viewerText, to: r.viewerRecipients } : null);
+      })
+      .catch(() => {
+        setCompletionNotice("");
+        setViewerNotice(null);
+      });
   }, [contract.id, evidence]);
+
+  const isAuditor = data.user?.role === "auditor";
+  const viewersEditable = ["DRAFT", "READY_FOR_SIGNATURE", "SIGNER_REVIEWED"].includes(contract.status);
+  const assigneeDisabled = contract.assignee?.status === "disabled";
+
+  const loadUsers = async () => {
+    setPeopleErr("");
+    try {
+      const r = await apiFetch<{ users: NonNullable<typeof users> }>("/users");
+      const list = r.users.filter((u) => u.status === "active" && ["owner", "admin", "operator"].includes(u.role));
+      setUsers(list);
+      setPickUser(list.find((u) => u.id !== contract.assignee?.id)?.id ?? "");
+    } catch (e) {
+      setPeopleErr(reauthAware(e, "ユーザーを読み込めませんでした"));
+    }
+  };
+  // Runs one assignee/viewer change, then reloads the page data.
+  const changePeople = async (fn: () => Promise<unknown>, fallback: string) => {
+    setPeopleErr("");
+    setPeopleBusy(true);
+    try {
+      await fn();
+      setUsers(null);
+      revalidator.revalidate();
+    } catch (e) {
+      setPeopleErr(reauthAware(e, fallback));
+    } finally {
+      setPeopleBusy(false);
+    }
+  };
 
   const mailOn = mailSending?.enabled === true;
   const contractOpen = !["SIGNED", "CANCELLED", "SUPERSEDED"].includes(contract.status);
@@ -1107,6 +1175,32 @@ export function ContractDetailPage() {
           取引先: <strong>{contract.counterparty_name}</strong> | 取引日: {contract.transaction_date} | ステータス:{" "}
           <span className="badge">{contract.status}</span>
         </p>
+        <p>
+          担当者: <strong><AssigneeName a={contract.assignee} /></strong>
+          {isOwnerOrAdmin && users === null && (
+            <>{" "}<button type="button" className="btn" onClick={() => void loadUsers()}>担当を変える</button></>
+          )}
+        </p>
+        {assigneeDisabled && <div className="notice notice-warn">担当者が停止中です。担当を変えてください</div>}
+        {isOwnerOrAdmin && users !== null && (
+          <p style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            <select aria-label="新しい担当者" value={pickUser} onChange={(e) => setPickUser(e.target.value)}>
+              {users.filter((u) => u.id !== contract.assignee?.id).map((u) => (
+                <option key={u.id} value={u.id}>{u.displayName}（{ROLE_LABEL[u.role as Role] ?? u.role}）</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={peopleBusy || !pickUser}
+              onClick={() => void changePeople(() => apiFetch(`/contracts/${contract.id}/assignee`, { method: "PUT", body: JSON.stringify({ userId: pickUser }) }), "担当を変えられませんでした")}
+            >
+              変える
+            </button>
+            <button type="button" className="btn" onClick={() => setUsers(null)}>やめる</button>
+          </p>
+        )}
+        {peopleErr && <div className="notice notice-error">{peopleErr}</div>}
         {err && <div className="notice notice-error">{err}</div>}
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           {contract.status === "DRAFT" && (
@@ -1142,6 +1236,12 @@ export function ContractDetailPage() {
               相手方には、完成 PDF を添付して次の文面を送ってください（証拠パッケージの ZIP は送りません）。
             </p>
             <CopyableText text={completionNotice} name="完了通知の文面" />
+          </div>
+        )}
+        {viewerNotice && contract.status === "SIGNED" && !mailOn && (
+          <div style={{ marginTop: 12 }}>
+            <p style={{ marginBottom: 0 }}>受取人に送る文面です（宛先: {viewerNotice.to.join("、")}）。完成 PDF を添付して送ってください。</p>
+            <CopyableText text={viewerNotice.text} name="受取人に送る文面" />
           </div>
         )}
       </div>
@@ -1248,13 +1348,7 @@ export function ContractDetailPage() {
                     )}
                     {s.invite.lastMail && (
                       <div style={{ fontSize: 13 }}>
-                        {s.invite.lastMail.status === "sent"
-                          ? `送りました（${formatJapanTime(s.invite.lastMail.at)}、中継先が受け付けました）`
-                          : s.invite.lastMail.status === "failed"
-                            ? `送れませんでした${s.invite.lastMail.response ? `: ${s.invite.lastMail.response}` : ""}`
-                            : s.invite.lastMail.status === "sending"
-                              ? "送っています"
-                              : "送れたか分かりません"}
+                        {mailResultText(s.invite.lastMail)}
                       </div>
                     )}
                   </td>
@@ -1352,6 +1446,53 @@ export function ContractDetailPage() {
             </button>
           </p>
         )}
+      </div>
+
+      <div className="card">
+        <h3>受取人（閲覧のみ）</h3>
+        <p>署名には加わらず、締結が完了したときに完成 PDF の送付先になる人です。</p>
+        {viewers.length === 0 ? <p>受取人はいません。</p> : (
+          <table>
+            <thead><tr><th>メールアドレス</th><th>名前</th><th>締結完了のメール</th>{!isAuditor && viewersEditable && <th>操作</th>}</tr></thead>
+            <tbody>
+              {viewers.map((v) => (
+                <tr key={v.id}>
+                  <td>{v.email}</td>
+                  <td>{v.displayName ?? "-"}</td>
+                  <td>{v.lastMail ? mailResultText(v.lastMail) : "-"}</td>
+                  {!isAuditor && viewersEditable && (
+                    <td>
+                      <button type="button" className="btn" disabled={peopleBusy} onClick={() => void changePeople(() => apiFetch(`/contracts/${contract.id}/viewers/${v.id}`, { method: "DELETE" }), "外せませんでした")}>
+                        外す
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {!isAuditor && viewersEditable && (
+          <form
+            style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void changePeople(async () => {
+                await apiFetch(`/contracts/${contract.id}/viewers`, {
+                  method: "POST",
+                  body: JSON.stringify({ email: viewerEmail.trim(), displayName: viewerName.trim() || null }),
+                });
+                setViewerEmail("");
+                setViewerName("");
+              }, "受取人を追加できませんでした");
+            }}
+          >
+            <input type="email" required aria-label="受取人のメールアドレス" placeholder="mail@example.jp" value={viewerEmail} onChange={(e) => setViewerEmail(e.target.value)} />
+            <input aria-label="受取人の名前（任意）" placeholder="名前（任意）" value={viewerName} onChange={(e) => setViewerName(e.target.value)} />
+            <button type="submit" className="btn" disabled={peopleBusy}>受取人を追加</button>
+          </form>
+        )}
+        {peopleErr && <div className="notice notice-error">{peopleErr}</div>}
       </div>
 
       {latestDocTimestamp && (
