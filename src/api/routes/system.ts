@@ -50,6 +50,7 @@ import {
 import { buildConfirmationMail } from "../../email/confirmation-mail.ts";
 import { starttlsSupported } from "../../email/smtp-receiver.ts";
 import { HttpError, requireSession, SESSION_COOKIE_NAME } from "../middleware/security.ts";
+import { assigneeFilterOf, requireContractAccess } from "../../contracts/access.ts";
 import type { ApiServices, HonoAppEnv } from "../types.ts";
 
 const InitializeSchema = z.object({
@@ -581,7 +582,11 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const tsa = getTsaSettings(services.db);
     const warnings = listRenewalWarnings(services.db, new Date(), tsa.enabled && tsa.adminConsentedAt !== null);
     const own = new Set(
-      (services.db.query("SELECT id FROM contracts WHERE tenant_id = ?1").all(session.tenantId) as Array<{ id: string }>).map((r) => r.id)
+      (
+        services.db
+          .query("SELECT id FROM contracts WHERE tenant_id = ?1 AND (?2 IS NULL OR assignee_user_id = ?2)")
+          .all(session.tenantId, assigneeFilterOf(session) ?? null) as Array<{ id: string }>
+      ).map((r) => r.id)
     );
     return c.json({
       failing: warnings.failing.filter((w) => own.has(w.contractId)),
@@ -609,6 +614,7 @@ export function createSystemRoutes(services: ApiServices): Hono<HonoAppEnv> {
       status: string;
     } | null;
     if (!receipt) throw new HttpError(404, "RECEIPT_NOT_FOUND", "Receipt not found");
+    requireContractAccess(services.db, session, receipt.contract_id, "read");
     if (!receipt.token_blob) {
       return c.json({ status: "indeterminate", reason: `No token stored (${receipt.status})` });
     }

@@ -173,8 +173,8 @@ export function createDraftContract(
           id, tenant_id, title, contract_number, contract_type, counterparty_name,
           transaction_date, amount_minor, currency, status, current_version,
           supersedes_contract_id, correction_reason, created_by_user_id, created_at, updated_at,
-          sender_chat_service, sender_chat_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'DRAFT', 1, ?10, ?11, ?12, ?13, ?13, ?14, ?15)`
+          sender_chat_service, sender_chat_id, assignee_user_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'DRAFT', 1, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?12)`
       )
       .run(
         contractId,
@@ -1650,6 +1650,8 @@ export interface ContractSearchQuery {
   contractType?: string;
   title?: string;
   status?: ContractStatus;
+  /** Only the contracts assigned to this user (an operator's list), whatever the combinator. */
+  assigneeUserId?: string;
   limit?: number;
   offset?: number;
 }
@@ -1718,8 +1720,8 @@ export function searchContracts(
   }
 
   const joiner = q.combinator === "OR" ? " OR " : " AND ";
-  const whereSql =
-    clauses.length > 0 ? `tenant_id = ?1 AND (${clauses.join(joiner)})` : "tenant_id = ?1";
+  const scope = q.assigneeUserId !== undefined ? `tenant_id = ?1 AND assignee_user_id = ${pushParam(q.assigneeUserId)}` : "tenant_id = ?1";
+  const whereSql = clauses.length > 0 ? `${scope} AND (${clauses.join(joiner)})` : scope;
 
   const totalRow = db
     .query(`SELECT COUNT(*) AS cnt FROM contracts WHERE ${whereSql}`)

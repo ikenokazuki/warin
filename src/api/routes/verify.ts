@@ -198,7 +198,8 @@ export function createVerifyAndAuditRoutes(services: ApiServices): Hono<HonoAppE
 
   // The whole chain is checked one record at a time; only one page of records, newest first, is returned.
   r.get("/audit/events", (c) => {
-    const session = requireSession(c, ["owner", "admin", "operator", "auditor"]);
+    // The whole tenant's log names every contract: operators see only their own contracts.
+    const session = requireSession(c, ["owner", "admin", "auditor"]);
     const q = z
       .object({
         limit: z.coerce.number().int().min(1).max(1000).default(200),

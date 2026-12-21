@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { issueSignatureInvite } from "../../auth/invitations.ts";
-import { requireRecentReauth } from "../../auth/sessions.ts";
+import { requireRecentReauth, type SessionRecord } from "../../auth/sessions.ts";
+import { assigneeFilterOf, requireContractAccess } from "../../contracts/access.ts";
 import { assertContractTransition, assertDraftMutable, type ContractStatus } from "../../contracts/state-machine.ts";
 import {
   addContractSigner,
@@ -75,11 +76,13 @@ function chatContact(service: string | undefined, id: string | undefined): ChatC
 }
 
 function parseSearchParams(
-  tenantId: string,
+  session: SessionRecord,
   q: Record<string, string | undefined>
 ): ContractSearchQuery {
+  const assigneeUserId = assigneeFilterOf(session);
   return {
-    tenantId,
+    tenantId: session.tenantId,
+    ...(assigneeUserId !== undefined ? { assigneeUserId } : {}),
     combinator: q["combinator"] === "OR" ? "OR" : "AND",
     ...(q["dateFrom"] ? { dateFrom: q["dateFrom"] } : {}),
     ...(q["dateTo"] ? { dateTo: q["dateTo"] } : {}),
@@ -104,13 +107,13 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.get("/", (c) => {
     const session = requireSession(c);
-    const query = parseSearchParams(session.tenantId, c.req.query());
+    const query = parseSearchParams(session, c.req.query());
     return c.json(searchContracts(services.db, query));
   });
 
   r.get("/export/csv", (c) => {
     const session = requireSession(c);
-    const query = parseSearchParams(session.tenantId, c.req.query());
+    const query = parseSearchParams(session, c.req.query());
     const { items } = searchContracts(services.db, { ...query, limit: 200, offset: 0 });
     const csv = exportContractsCsv(items);
     return new Response(csv, {
@@ -124,7 +127,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.get("/export/zip", (c) => {
     const session = requireSession(c);
-    const query = parseSearchParams(session.tenantId, c.req.query());
+    const query = parseSearchParams(session, c.req.query());
     const zipBytes = exportContractsBulkZip(services.db, services.blobStore, query);
     return new Response(zipBytes.slice().buffer, {
       status: 200,
@@ -156,6 +159,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       })
       .parse(await c.req.json());
     const senderChat = chatContact(body.senderChatService, body.senderChatId);
+    if (body.supersedesContractId) requireContractAccess(services.db, session, body.supersedesContractId, "act");
 
     const res = createDraftContract(toWorkflowDeps(services), {
       tenantId: session.tenantId,
@@ -180,10 +184,8 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.get("/:id", (c) => {
     const session = requireSession(c);
     const id = c.req.param("id");
-    const contract = services.db
-      .query("SELECT * FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as Record<string, unknown> | null;
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
+    const contract = services.db.query("SELECT * FROM contracts WHERE id = ?1").get(id) as Record<string, unknown>;
 
     const documents = services.db
       .query(
@@ -289,11 +291,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.patch("/:id", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
-    const row = services.db
-      .query("SELECT status FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { status: ContractStatus } | null;
-    if (!row) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
-    assertDraftMutable(row.status);
+    assertDraftMutable(requireContractAccess(services.db, session, id, "act").status);
 
     const body = z
       .object({
@@ -334,6 +332,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.post("/:id/documents", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "act");
     const contentType = c.req.header("content-type") ?? "";
     let filename = "contract.pdf";
     let pdfBytes: Uint8Array;
@@ -372,10 +371,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const session = requireSession(c);
     const id = c.req.param("id");
     const version = Number(c.req.param("version"));
-    const contract = services.db
-      .query("SELECT tenant_id, status FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { tenant_id: string; status: string } | null;
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
 
     // The final PDF once the contract is signed; else the frozen or draft PDF
     const docRow = services.db
@@ -430,6 +426,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.post("/:id/stamps", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "act");
     const body = z
       .object({
         fields: z.array(
@@ -483,6 +480,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.post("/:id/signers", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "act");
     const body = z
       .object({
         sequence: z.number().int().positive(),
@@ -524,13 +522,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const contractId = c.req.param("id");
     const signerId = c.req.param("signerId");
 
-    const contract = services.db
-      .query("SELECT status, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(contractId, session.tenantId) as {
-      status: ContractStatus;
-      current_version: number;
-    } | null;
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    const contract = requireContractAccess(services.db, session, contractId, "act");
     assertDraftMutable(contract.status);
 
     const signer = services.db
@@ -557,6 +549,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const session = requireSession(c, ["owner", "admin"]);
     // A reset lets a new passkey sign as this counterparty: gate it like other high-risk operations.
     requireRecentReauth(session);
+    requireContractAccess(services.db, session, c.req.param("id"), "act");
     const res = resetSignerPasskeys(toWorkflowDeps(services), {
       tenantId: session.tenantId,
       contractId: c.req.param("id"),
@@ -571,6 +564,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.post("/:id/prepare", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "act");
     const res = await prepareAndFreezeContract(toWorkflowDeps(services), {
       tenantId: session.tenantId,
       contractId: id,
@@ -583,6 +577,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.post("/:id/invites", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const contractId = c.req.param("id");
+    requireContractAccess(services.db, session, contractId, "act");
     const body = z
       .object({
         contractSignerId: z.string().min(1),
@@ -632,6 +627,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.post("/:id/invites/email-uninvited", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
+    requireContractAccess(services.db, session, c.req.param("id"), "act");
     const notifier = services.mailNotifier;
     if (!notifier) throw new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
     try {
@@ -646,6 +642,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
   r.post("/:id/mail/completion", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
+    requireContractAccess(services.db, session, c.req.param("id"), "act");
     const notifier = services.mailNotifier;
     if (!notifier) throw new HttpError(409, "MAIL_SENDING_DISABLED", "メールの送信は有効になっていません。");
     try {
@@ -665,24 +662,17 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.post("/:id/finalize", async (c) => {
     const session = requireSession(c, ["owner", "admin"]);
     const id = c.req.param("id");
-    const exists = services.db
-      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId);
-    if (!exists) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "act");
     return c.json(await finalizeContractIfAllSigned(toWorkflowDeps(services), id));
   });
 
   r.post("/:id/cancel", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
+    const contract = requireContractAccess(services.db, session, id, "act");
     const body = z
       .object({ reason: z.string().min(1).max(300).default("cancelled by operator") })
       .parse(await c.req.json().catch(() => ({})));
-
-    const contract = services.db
-      .query("SELECT status, current_version FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { status: ContractStatus; current_version: number } | null;
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
 
     assertContractTransition(contract.status, "CANCELLED");
     const nowIso = new Date().toISOString();
@@ -709,10 +699,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.get("/:id/stages", (c) => {
     const session = requireSession(c);
     const id = c.req.param("id");
-    const contract = services.db
-      .query("SELECT id FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId);
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
 
     const events = services.db
       .query(
@@ -731,10 +718,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const session = requireSession(c);
     const id = c.req.param("id");
     const format = c.req.query("format") ?? "json";
-    const contract = services.db
-      .query("SELECT tenant_id FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId) as { tenant_id: string } | null;
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
 
     const certs = services.db
       .query(
@@ -801,6 +785,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.post("/:id/completion-certificate/issue", async (c) => {
     const session = requireSession(c, ["owner", "admin", "operator"]);
     const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "act");
     const body = z
       .object({
         reissue: z.boolean().optional(),
@@ -837,10 +822,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.get("/:id/completion-notice", (c) => {
     const session = requireSession(c);
     const id = c.req.param("id");
-    const contract = services.db
-      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId);
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
 
     const parts = completionNoticeParts(services, id, `${services.config.expectedOrigin}/signer`);
     if (!parts) throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "The contract has not been completed yet");
@@ -850,10 +832,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.get("/:id/evidence", (c) => {
     const session = requireSession(c);
     const id = c.req.param("id");
-    const contract = services.db
-      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId);
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
 
     const zip = sealedEvidenceZip(services, id);
     if (!zip) throw new HttpError(404, "EVIDENCE_NOT_FOUND", "Evidence package not sealed yet");
@@ -869,10 +848,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.get("/:id/evidence.ots", (c) => {
     const session = requireSession(c);
     const id = c.req.param("id");
-    const contract = services.db
-      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId);
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
     const proof = bitcoinProofOf(services.db, id);
     if (!proof) throw new HttpError(404, "BITCOIN_PROOF_NOT_FOUND", "No Bitcoin proof for this evidence package");
     return new Response(proof.slice().buffer, {
@@ -887,10 +863,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.get("/:id/evidence.ers", (c) => {
     const session = requireSession(c);
     const id = c.req.param("id");
-    const contract = services.db
-      .query("SELECT 1 FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-      .get(id, session.tenantId);
-    if (!contract) throw new HttpError(404, "CONTRACT_NOT_FOUND", "Contract not found");
+    requireContractAccess(services.db, session, id, "read");
     const record = evidenceRecordOf(services.db, id);
     if (!record) throw new HttpError(404, "EVIDENCE_RECORD_NOT_FOUND", "No evidence record for this evidence package");
     return new Response(record.slice().buffer, {
