@@ -247,10 +247,11 @@ describe("contract-viewers", () => {
   test("sends one mail to a reassigned assignee who was a viewer", async () => {
     const s = await setup();
     try {
-      await s.add("op@example.jp");
+      expect((await s.add("op@example.jp")).status).toBe(201);
       const op = addUser(s.env, s.fc.tenantId, "operator", "op@example.jp");
       const res = await callApi(s.env.app, `/contracts/${s.fc.contractId}/assignee`, { method: "PUT", session: s.owner, body: { userId: op } });
       expect(res.status).toBe(200);
+      expect((await detail(s)).viewers.map((v) => v.email)).toEqual(["op@example.jp"]);
       await signAllParties(s.env, s.fc);
       await s.env.mailNotifier.idle();
       const m = s.to(s.sent, "op@example.jp");
