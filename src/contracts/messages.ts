@@ -14,7 +14,7 @@ export function formatJapanTime(iso: string): string {
 
 export function buildInviteMessage(i: {
   contractTitle: string;
-  issuer: { organizationName: string; displayName: string; email: string; chat: ChatContact | null };
+  issuer: { organizationName: string; displayName: string | null; email: string | null; chat: ChatContact | null };
   recipient: { displayName: string; email: string };
   frozenPdfSha256: string;
   signUrl: string;
@@ -25,11 +25,11 @@ export function buildInviteMessage(i: {
     "",
     `${i.recipient.displayName} 様`,
     "",
-    `${i.issuer.organizationName} の ${i.issuer.displayName} から、次の契約への署名をお願いします。`,
+    `${i.issuer.organizationName}${i.issuer.displayName ? ` の ${i.issuer.displayName}` : ""} から、次の契約への署名をお願いします。`,
     "",
     `■ 契約名: ${i.contractTitle}`,
-    `■ 発行者: ${i.issuer.organizationName} ${i.issuer.displayName}`,
-    `  メール: ${i.issuer.email}`,
+    `■ 発行者: ${i.issuer.organizationName}${i.issuer.displayName ? ` ${i.issuer.displayName}` : ""}`,
+    ...(i.issuer.email ? [`  メール: ${i.issuer.email}`] : []),
     ...(i.issuer.chat ? [`  チャット: ${i.issuer.chat.service} ${i.issuer.chat.id}`] : []),
     `■ 宛先: ${i.recipient.displayName}（${i.recipient.email}）`,
     "■ 確定した契約書 PDF の SHA-256:",

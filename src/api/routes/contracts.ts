@@ -3,6 +3,7 @@ import { z } from "zod";
 import { issueSignatureInvite } from "../../auth/invitations.ts";
 import { requireRecentReauth, type SessionRecord } from "../../auth/sessions.ts";
 import { assigneeFilterOf, requireContractAccess } from "../../contracts/access.ts";
+import { assertAssignableUser, assigneeView, reassignContract } from "../../contracts/assignee.ts";
 import { assertContractTransition, assertDraftMutable, type ContractStatus } from "../../contracts/state-machine.ts";
 import {
   addContractSigner,
@@ -108,7 +109,8 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
   r.get("/", (c) => {
     const session = requireSession(c);
     const query = parseSearchParams(session, c.req.query());
-    return c.json(searchContracts(services.db, query));
+    const found = searchContracts(services.db, query);
+    return c.json({ ...found, items: found.items.map((it) => ({ ...it, assignee: assigneeView(services.db, it.assignee_user_id) })) });
   });
 
   r.get("/export/csv", (c) => {
@@ -185,7 +187,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
     const session = requireSession(c);
     const id = c.req.param("id");
     requireContractAccess(services.db, session, id, "read");
-    const contract = services.db.query("SELECT * FROM contracts WHERE id = ?1").get(id) as Record<string, unknown>;
+    const contract = services.db.query("SELECT * FROM contracts WHERE id = ?1 AND tenant_id = ?2").get(id, session.tenantId) as Record<string, unknown>;
 
     const documents = services.db
       .query(
@@ -260,7 +262,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       .get(id, contract["current_version"] as number) as { version_no: number; gen_time: string } | null;
 
     return c.json({
-      contract,
+      contract: { ...contract, assignee: assigneeView(services.db, contract["assignee_user_id"] as string) },
       documents,
       signers: signersShown,
       mailSending: { enabled: sendingEnabled(services.db), attachEnabled: attachmentsEnabled(services.db), completionResendable: completionResendable(services.db, id) },
@@ -286,6 +288,16 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       latestDocTimestamp: latestTs ? { versionNo: latestTs.version_no, genTime: latestTs.gen_time } : null,
       bitcoinAnchor: getBitcoinAnchorSummary(services.db, id, contract["current_version"] as number),
     });
+  });
+
+  r.put("/:id/assignee", async (c) => {
+    const session = requireSession(c, ["owner", "admin"]);
+    const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "read");
+    const body = z.object({ userId: z.string().min(1) }).parse(await c.req.json());
+    assertAssignableUser(services.db, session.tenantId, body.userId);
+    reassignContract(services.db, { tenantId: session.tenantId, contractId: id, toUserId: body.userId, actorUserId: session.userId });
+    return c.json({ assignee: assigneeView(services.db, body.userId) });
   });
 
   r.patch("/:id", async (c) => {

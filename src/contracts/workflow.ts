@@ -1669,6 +1669,7 @@ export interface ContractRowSummary {
   current_version: number;
   created_at: string;
   completed_at: string | null;
+  assignee_user_id: string;
 }
 
 /**
@@ -1733,7 +1734,7 @@ export function searchContracts(
     .query(
       `SELECT id, title, contract_number, contract_type, counterparty_name,
               transaction_date, amount_minor, currency, status, current_version,
-              created_at, completed_at
+              created_at, completed_at, assignee_user_id
        FROM contracts
        WHERE ${whereSql}
        ORDER BY transaction_date DESC, created_at DESC

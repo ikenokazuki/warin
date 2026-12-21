@@ -54,16 +54,18 @@ export function estimatedMailBytes(textBytes: number, attachmentSizes: number[])
   return Math.ceil(textBytes * 3.2) + 4096 + attachmentSizes.reduce((sum, n) => sum + Math.ceil(n / 57) * 78, 0);
 }
 
-/** Signers' addresses in party order, then the creator's; lowercase, no repeats. */
-export function completionRecipients(db: Database, contractId: string): string[] {
+/** Signers in party order, then the active assignee (then viewers, later); lowercase, no repeats, the earlier role kept. */
+export function completionRecipients(db: Database, contractId: string): Array<{ to: string; role: "party" | "viewer" }> {
   const rows = db
     .query(
       `SELECT si.email_normalized AS email FROM contract_signers cs JOIN signer_identities si ON si.id = cs.signer_identity_id
        WHERE cs.contract_id = ?1 ORDER BY cs.sequence ASC`
     )
     .all(contractId) as Array<{ email: string | null }>;
-  const creator = db.query("SELECT u.email_normalized AS email FROM contracts c JOIN users u ON u.id = c.created_by_user_id WHERE c.id = ?1").get(contractId) as { email: string | null } | null;
-  return [...new Set([...rows, creator ?? { email: null }].flatMap((r) => (r.email ? [r.email.toLowerCase()] : [])))];
+  const assignee = db.query("SELECT u.email_normalized AS email FROM contracts c JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active' WHERE c.id = ?1").get(contractId) as { email: string | null } | null;
+  const out = new Map<string, "party" | "viewer">();
+  for (const r of [...rows, assignee ?? { email: null }]) if (r.email && !out.has(r.email.toLowerCase())) out.set(r.email.toLowerCase(), "party");
+  return [...out].map(([to, role]) => ({ to, role }));
 }
 
 const COMPLETION_KINDS = (attach: boolean): Array<"completion" | "evidence"> => (attach ? ["completion", "evidence"] : ["completion"]);
@@ -80,7 +82,7 @@ export function completionResendable(db: Database, contractId: string): boolean 
   const c = db.query("SELECT status FROM contracts WHERE id = ?1").get(contractId) as { status: string } | null;
   if (c?.status !== "SIGNED" || !hasDelivery(db, contractId, "completion")) return false;
   const kinds = COMPLETION_KINDS(attachmentsEnabled(db));
-  return completionRecipients(db, contractId).some((to) => kinds.some((k) => needsSend(db, contractId, to, k)));
+  return completionRecipients(db, contractId).some(({ to }) => kinds.some((k) => needsSend(db, contractId, to, k)));
 }
 
 export function createMailNotifier(d: {
@@ -157,7 +159,7 @@ export function createMailNotifier(d: {
     const outcome = await sendAndRecord(
       cfg,
       deliveryId,
-      { to, replyTo: s.creatorEmail, subject: `【署名のお願い】${s.title.replace(/[\r\n]+/g, " ")}`, text, attachments: [] },
+      { to, replyTo: s.assigneeEmail, subject: `【署名のお願い】${s.title.replace(/[\r\n]+/g, " ")}`, text, attachments: [] },
       { tenantId: s.tenantId, actor: i.actor, objectType: "contract_signer", objectId: s.id, documentVersion: s.currentVersion, documentSha256: s.frozenPdfSha256, meta: { kind: "invite", contractSignerId: s.id, to } }
     );
     console.error(`[mail] invite contract=${s.contractId} signer=${s.id} ${outcome.ok ? "sent" : "failed"}`);
@@ -174,11 +176,11 @@ export function createMailNotifier(d: {
   function startCompletion(contractId: string, actor: MailActor, want: (to: string, kind: Kind) => boolean): Promise<Array<Job & { outcome: SendOutcome }>> {
     const c = db
       .query(
-        `SELECT c.tenant_id, c.current_version, t.name AS tenant_name, u.email_normalized AS creator_email, cd.frozen_pdf_sha256
-         FROM contracts c JOIN tenants t ON t.id = c.tenant_id LEFT JOIN users u ON u.id = c.created_by_user_id
+        `SELECT c.tenant_id, c.current_version, t.name AS tenant_name, u.email_normalized AS assignee_email, cd.frozen_pdf_sha256
+         FROM contracts c JOIN tenants t ON t.id = c.tenant_id LEFT JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active'
          LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version WHERE c.id = ?1`
       )
-      .get(contractId) as { tenant_id: string; current_version: number; tenant_name: string; creator_email: string | null; frozen_pdf_sha256: string | null } | null;
+      .get(contractId) as { tenant_id: string; current_version: number; tenant_name: string; assignee_email: string | null; frozen_pdf_sha256: string | null } | null;
     const receiveDomain = getEmailConfirmSettings(db).receiveDomain;
     const cfg = c && receiveDomain ? sendConfigOf(db, d.dataMwk32, { receiveDomain, fromName: c.tenant_name }) : null;
     if (!c || !cfg) throw new MailSendingDisabledError();
@@ -188,8 +190,8 @@ export function createMailNotifier(d: {
     const max = d.maxMessageBytes ?? APP_PROTOCOL_CONSTANTS.MAIL_MAX_MESSAGE_BYTES;
     const subjectTitle = parts.input.contractTitle.replace(/[\r\n]+/g, " ");
     const mails: Record<Kind, Omit<OutgoingMail, "to">> = {
-      completion: { replyTo: c.creator_email, subject: `【締結完了のお知らせ】${subjectTitle}`, text: "", attachments: [] },
-      evidence: { replyTo: c.creator_email, subject: `【証拠パッケージ】${subjectTitle}`, text: "", attachments: [] },
+      completion: { replyTo: c.assignee_email, subject: `【締結完了のお知らせ】${subjectTitle}`, text: "", attachments: [] },
+      evidence: { replyTo: c.assignee_email, subject: `【証拠パッケージ】${subjectTitle}`, text: "", attachments: [] },
     };
     const textOf = (a: Parameters<typeof buildCompletionNoticeMessage>[0]["attachments"]) => buildCompletionNoticeMessage({ ...parts.input, attachments: a });
     if (!attach) {
@@ -217,7 +219,7 @@ export function createMailNotifier(d: {
     }
 
     const jobs: Job[] = [];
-    for (const to of completionRecipients(db, contractId)) {
+    for (const { to } of completionRecipients(db, contractId)) {
       for (const kind of COMPLETION_KINDS(attach)) {
         if (want(to, kind)) jobs.push({ to, kind, deliveryId: startDelivery(db, { tenantId: c.tenant_id, contractId, contractSignerId: null, kind, to }, new Date()) });
       }
@@ -247,12 +249,12 @@ export function createMailNotifier(d: {
       (async () => {
         if (!sendingEnabled(db)) throw new MailSendingDisabledError();
         const c = db
-          .query("SELECT c.status, u.email_normalized AS creator_email FROM contracts c LEFT JOIN users u ON u.id = c.created_by_user_id WHERE c.id = ?1 AND c.tenant_id = ?2")
-          .get(contractId, actor.tenantId) as { status: string; creator_email: string | null } | null;
+          .query("SELECT c.status, u.email_normalized AS assignee_email, u.status AS assignee_status FROM contracts c LEFT JOIN users u ON u.id = c.assignee_user_id WHERE c.id = ?1 AND c.tenant_id = ?2")
+          .get(contractId, actor.tenantId) as { status: string; assignee_email: string | null; assignee_status: string | null } | null;
         if (!c) throw new ContractNotFoundError();
         if (c.status === "DRAFT") throw new InviteSubjectError(400, "CONTRACT_NOT_PREPARED", "Prepare/freeze contract before inviting");
         if (CLOSED.has(c.status)) throw new ContractNotOpenError();
-        if (!c.creator_email) throw new InviteSubjectError(400, "CREATOR_EMAIL_REQUIRED", "The contract creator must have an email address before inviting");
+        if (c.assignee_status === "active" && !c.assignee_email) throw new InviteSubjectError(400, "CREATOR_EMAIL_REQUIRED", "担当者のメールアドレスが登録されていないため招待できません。");
         const results: Array<{ contractSignerId: string; outcome: SendOutcome }> = [];
         for (const contractSignerId of uninvitedSignerIds(db, contractId)) {
           // Re-check with no await before sendInvite's synchronous part issues the invite: an overlapping run may have invited this signer meanwhile.
