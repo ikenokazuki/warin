@@ -22,7 +22,8 @@ import {
 } from "../../contracts/workflow.ts";
 import { pendingEmailConfirmation, sealedEmailConfirmation, shownEmailConfirmation, signerEmailStateForInvite } from "../../contracts/email-confirmation.ts";
 import { bitcoinProofOf, completionNoticeParts, evidenceRecordOf, latestCompletionCertificatePdf, latestFinalPdf, sealedEvidenceZip } from "../../contracts/downloads.ts";
-import { buildCompletionNoticeMessage } from "../../contracts/messages.ts";
+import { buildCompletionNoticeMessage, buildViewerCompletionNoticeMessage } from "../../contracts/messages.ts";
+import { addViewer, listViewers, removeViewer } from "../../contracts/viewers.ts";
 import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../../contracts/invites.ts";
 import { latestDelivery } from "../../mail/deliveries.ts";
 import { completionResendable, ContractNotCompletedError, ContractNotFoundError, ContractNotOpenError, MailResendLimitError, SignerAlreadySignedError, SignerNotPendingError, MailSendingDisabledError, SignerEmailRequiredError } from "../../mail/notifier.ts";
@@ -235,6 +236,10 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
         },
       };
     });
+    const viewers = listViewers(services.db, id).map((v) => {
+      const last = latestDelivery(services.db, { contractId: id, kind: "completion", to: v.email });
+      return { ...v, lastMail: last ? { status: last.status, at: last.createdAt, command: last.command, response: last.response } : null };
+    });
     const stampFields = services.db
       .query(
         "SELECT * FROM stamp_fields WHERE contract_id = ?1 AND document_version = ?2"
@@ -265,6 +270,7 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       contract: { ...contract, assignee: assigneeView(services.db, contract["assignee_user_id"] as string) },
       documents,
       signers: signersShown,
+      viewers,
       mailSending: { enabled: sendingEnabled(services.db), attachEnabled: attachmentsEnabled(services.db), completionResendable: completionResendable(services.db, id) },
       stampFields,
       certificates,
@@ -511,6 +517,9 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       })
       .parse(await c.req.json());
     const chat = chatContact(body.chatService, body.chatId);
+    if (services.db.query("SELECT 1 FROM contract_viewers WHERE contract_id = ?1 AND email_normalized = ?2").get(id, body.emailNormalized)) {
+      throw new HttpError(409, "VIEWER_CONFLICT", "このメールアドレスは、受取人にすでにいます。");
+    }
 
     const res = addContractSigner(toWorkflowDeps(services), {
       tenantId: session.tenantId,
@@ -527,6 +536,22 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
       checkedByUserId: session.userId,
     });
     return c.json(res, 201);
+  });
+
+  r.post("/:id/viewers", async (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "act");
+    const body = z.object({ email: EmailSchema, displayName: z.string().trim().min(1).max(120).nullable().optional() }).parse(await c.req.json());
+    return c.json({ viewer: addViewer(services.db, session, id, { email: body.email, displayName: body.displayName ?? null }) }, 201);
+  });
+
+  r.delete("/:id/viewers/:viewerId", (c) => {
+    const session = requireSession(c, ["owner", "admin", "operator"]);
+    const id = c.req.param("id");
+    requireContractAccess(services.db, session, id, "act");
+    removeViewer(services.db, session, id, c.req.param("viewerId"));
+    return c.body(null, 204);
   });
 
   r.delete("/:id/signers/:signerId", (c) => {
@@ -838,7 +863,15 @@ export function createContractRoutes(services: ApiServices): Hono<HonoAppEnv> {
 
     const parts = completionNoticeParts(services, id, `${services.config.expectedOrigin}/signer`);
     if (!parts) throw new HttpError(409, "CONTRACT_NOT_COMPLETED", "The contract has not been completed yet");
-    return c.json({ message: buildCompletionNoticeMessage({ ...parts.input, attachments: "copy" }) });
+    const viewers = listViewers(services.db, id);
+    const ctx = services.db
+      .query("SELECT t.name AS tenant_name, u.display_name AS name, u.email_normalized AS email FROM contracts c JOIN tenants t ON t.id = c.tenant_id LEFT JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active' WHERE c.id = ?1")
+      .get(id) as { tenant_name: string; name: string | null; email: string | null };
+    return c.json({
+      message: buildCompletionNoticeMessage({ ...parts.input, attachments: "copy" }),
+      viewerText: viewers.length ? buildViewerCompletionNoticeMessage({ ...parts.input, assignee: ctx.name && ctx.email ? { displayName: ctx.name, email: ctx.email } : null, organizationName: ctx.tenant_name, attachments: "copy" }) : null,
+      viewerRecipients: viewers.map((v) => v.email),
+    });
   });
 
   r.get("/:id/evidence", (c) => {

@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import { issueSignatureInvite } from "../auth/invitations.ts";
 import { completionNoticeParts, latestCompletionCertificatePdf, latestFinalPdf } from "../contracts/downloads.ts";
 import { auditInviteIssued, InviteSubjectError, inviteMessageOf, loadInviteSubject } from "../contracts/invites.ts";
-import { buildCompletionNoticeMessage, buildEvidencePackageMessage, buildUserInviteMessage, type AttachmentPart } from "../contracts/messages.ts";
+import { buildCompletionNoticeMessage, buildEvidencePackageMessage, buildUserInviteMessage, buildViewerCompletionNoticeMessage, viewerContactOf, type AttachmentPart } from "../contracts/messages.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { getEmailConfirmSettings } from "../email/store.ts";
 import { appendAuditEvent } from "../evidence/audit-chain.ts";
@@ -73,7 +73,7 @@ export function estimatedMailBytes(textBytes: number, attachmentSizes: number[])
   return Math.ceil(textBytes * 3.2) + 4096 + attachmentSizes.reduce((sum, n) => sum + Math.ceil(n / 57) * 78, 0);
 }
 
-/** Signers in party order, then the active assignee (then viewers, later); lowercase, no repeats, the earlier role kept. */
+/** Signers in party order, then the active assignee, then the view-only recipients; lowercase, no repeats, the earlier role kept. */
 export function completionRecipients(db: Database, contractId: string): Array<{ to: string; role: "party" | "viewer" }> {
   const rows = db
     .query(
@@ -82,8 +82,10 @@ export function completionRecipients(db: Database, contractId: string): Array<{ 
     )
     .all(contractId) as Array<{ email: string | null }>;
   const assignee = db.query("SELECT u.email_normalized AS email FROM contracts c JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active' WHERE c.id = ?1").get(contractId) as { email: string | null } | null;
+  const viewers = db.query("SELECT email_normalized AS email FROM contract_viewers WHERE contract_id = ?1 ORDER BY created_at ASC, id ASC").all(contractId) as Array<{ email: string }>;
   const out = new Map<string, "party" | "viewer">();
   for (const r of [...rows, assignee ?? { email: null }]) if (r.email && !out.has(r.email.toLowerCase())) out.set(r.email.toLowerCase(), "party");
+  for (const r of viewers) if (!out.has(r.email.toLowerCase())) out.set(r.email.toLowerCase(), "viewer");
   return [...out].map(([to, role]) => ({ to, role }));
 }
 
@@ -215,7 +217,7 @@ export function createMailNotifier(d: {
   }
 
   type Kind = "completion" | "evidence";
-  type Job = { to: string; kind: Kind; deliveryId: string };
+  type Job = { to: string; kind: Kind; deliveryId: string; viewer?: boolean };
 
   /**
    * Everything up to the first await: reads what the mails say, then writes every delivery row it will send.
@@ -224,11 +226,11 @@ export function createMailNotifier(d: {
   function startCompletion(contractId: string, actor: MailActor, want: (to: string, kind: Kind) => boolean): Promise<Array<Job & { outcome: SendOutcome }>> {
     const c = db
       .query(
-        `SELECT c.tenant_id, c.current_version, t.name AS tenant_name, u.email_normalized AS assignee_email, cd.frozen_pdf_sha256
+        `SELECT c.tenant_id, c.current_version, t.name AS tenant_name, u.email_normalized AS assignee_email, u.display_name AS assignee_name, cd.frozen_pdf_sha256
          FROM contracts c JOIN tenants t ON t.id = c.tenant_id LEFT JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active'
          LEFT JOIN contract_documents cd ON cd.contract_id = c.id AND cd.version = c.current_version WHERE c.id = ?1`
       )
-      .get(contractId) as { tenant_id: string; current_version: number; tenant_name: string; assignee_email: string | null; frozen_pdf_sha256: string | null } | null;
+      .get(contractId) as { tenant_id: string; current_version: number; tenant_name: string; assignee_email: string | null; assignee_name: string | null; frozen_pdf_sha256: string | null } | null;
     const receiveDomain = getEmailConfirmSettings(db).receiveDomain;
     const cfg = c && receiveDomain ? sendConfigOf(db, d.dataMwk32, { receiveDomain, fromName: c.tenant_name }) : null;
     if (!c || !cfg) throw new MailSendingDisabledError();
@@ -242,8 +244,15 @@ export function createMailNotifier(d: {
       evidence: { replyTo: c.assignee_email, subject: `【証拠パッケージ】${subjectTitle}`, text: "", attachments: [] },
     };
     const textOf = (a: Parameters<typeof buildCompletionNoticeMessage>[0]["attachments"]) => buildCompletionNoticeMessage({ ...parts.input, attachments: a });
+    // Same attachments, size limits and subjects as the parties' mails; only the bodies differ (no /signer pointer).
+    const viewerMails: Record<Kind, Omit<OutgoingMail, "to">> = { completion: { ...mails.completion }, evidence: { ...mails.evidence } };
+    const contact = viewerContactOf(c.assignee_email && c.assignee_name ? { displayName: c.assignee_name, email: c.assignee_email } : null, c.tenant_name);
+    const viewerAssignee = c.assignee_email && c.assignee_name ? { displayName: c.assignee_name, email: c.assignee_email } : null;
+    const viewerTextOf = (a: Parameters<typeof buildCompletionNoticeMessage>[0]["attachments"]) =>
+      buildViewerCompletionNoticeMessage({ ...parts.input, assignee: viewerAssignee, organizationName: c.tenant_name, attachments: a });
     if (!attach) {
       mails.completion.text = textOf("none");
+      viewerMails.completion.text = viewerTextOf("none");
     } else {
       const cert = latestCompletionCertificatePdf({ db, blobStore: d.blobStore }, contractId);
       const pdf = latestFinalPdf({ db, blobStore: d.blobStore }, contractId);
@@ -257,19 +266,24 @@ export function createMailNotifier(d: {
         const text = textOf({ attached: trial.map((x) => x.part), dropped: candidates.filter((x) => !trial.includes(x)).map((x) => x.part) });
         if (estimatedMailBytes(Buffer.byteLength(text), trial.map((x) => x.file.bytes.length)) <= max) attached.push(cand);
       }
-      mails.completion.text = textOf({ attached: attached.map((x) => x.part), dropped: candidates.filter((x) => !attached.includes(x)).map((x) => x.part) });
-      mails.completion.attachments = attached.map((x) => x.file);
+      const settled = { attached: attached.map((x) => x.part), dropped: candidates.filter((x) => !attached.includes(x)).map((x) => x.part) };
+      mails.completion.text = textOf(settled);
+      viewerMails.completion.text = viewerTextOf(settled);
+      mails.completion.attachments = viewerMails.completion.attachments = attached.map((x) => x.file);
       const evText = (zipAttached: boolean) =>
         buildEvidencePackageMessage({ contractTitle: parts.input.contractTitle, evidenceZipSha256: parts.zip.sha256, attached: zipAttached, dashboardUrl: parts.input.dashboardUrl, verifyUrl: `${d.expectedOrigin}/verify` });
       const fits = estimatedMailBytes(Buffer.byteLength(evText(true)), [parts.zip.bytes.length]) <= max;
       mails.evidence.text = evText(fits);
-      if (fits) mails.evidence.attachments = [{ filename: parts.zip.filename, contentType: "application/zip", bytes: parts.zip.bytes }];
+      viewerMails.evidence.text = buildEvidencePackageMessage({
+        contractTitle: parts.input.contractTitle, evidenceZipSha256: parts.zip.sha256, attached: fits, dashboardUrl: parts.input.dashboardUrl, verifyUrl: `${d.expectedOrigin}/verify`, contact,
+      });
+      if (fits) mails.evidence.attachments = viewerMails.evidence.attachments = [{ filename: parts.zip.filename, contentType: "application/zip", bytes: parts.zip.bytes }];
     }
 
     const jobs: Job[] = [];
-    for (const { to } of completionRecipients(db, contractId)) {
+    for (const { to, role } of completionRecipients(db, contractId)) {
       for (const kind of COMPLETION_KINDS(attach)) {
-        if (want(to, kind)) jobs.push({ to, kind, deliveryId: startDelivery(db, { tenantId: c.tenant_id, contractId, contractSignerId: null, kind, to }, new Date()) });
+        if (want(to, kind)) jobs.push({ to, kind, deliveryId: startDelivery(db, { tenantId: c.tenant_id, contractId, contractSignerId: null, kind, to }, new Date()), viewer: role === "viewer" });
       }
     }
     return track(
@@ -278,7 +292,7 @@ export function createMailNotifier(d: {
         for (const j of jobs) {
           let outcome: SendOutcome;
           try {
-            outcome = await sendAndRecord(cfg, j.deliveryId, { to: j.to, ...mails[j.kind] }, {
+            outcome = await sendAndRecord(cfg, j.deliveryId, { to: j.to, ...(j.viewer ? viewerMails : mails)[j.kind] }, {
               tenantId: c.tenant_id, actor, objectType: "contract", objectId: contractId, documentVersion: c.current_version, documentSha256: c.frozen_pdf_sha256, meta: { kind: j.kind, to: j.to },
             });
           } catch (e) {

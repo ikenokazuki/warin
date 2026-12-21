@@ -93,17 +93,54 @@ export function buildCompletionNoticeMessage(i: {
   ].join("\n");
 }
 
+/** What a view-only recipient is told to do for a document that is not attached: ask the assignee (or the organization). */
+export function viewerContactOf(assignee: { displayName: string; email: string } | null, organizationName: string): string {
+  return assignee ? `担当者（${assignee.displayName}・${assignee.email}）` : organizationName;
+}
+
+/** The completion notice for a view-only recipient: no signing dashboard (they cannot sign in), documents come attached or from the assignee. */
+export function buildViewerCompletionNoticeMessage(i: {
+  contractTitle: string;
+  finalPdfSha256: string;
+  frozenPdfSha256: string;
+  evidenceZipSha256: string;
+  signers: Array<{ displayName: string; email: string; confirmedAt: string; signerKeyFingerprint: string }>;
+  assignee: { displayName: string; email: string } | null;
+  organizationName: string;
+  attachments: "copy" | "none" | { attached: AttachmentPart[]; dropped: AttachmentPart[] };
+}): string {
+  return [
+    `【締結完了のお知らせ】${i.contractTitle}`,
+    "",
+    "あなたは、この契約の写しを受け取る方として登録されています。署名する方ではありません。",
+    "",
+    `■ 契約名: ${i.contractTitle}`,
+    "■ 最終 PDF の SHA-256:",
+    `  ${i.finalPdfSha256}`,
+    "■ 確定 PDF の SHA-256:",
+    `  ${i.frozenPdfSha256}`,
+    "■ 証拠パッケージ（ZIP）の SHA-256:",
+    `  ${i.evidenceZipSha256}`,
+    "",
+    "■ 署名者",
+    ...i.signers.flatMap((s, n) => [`${n + 1}. ${s.displayName}（${s.email}）`, `   同意の日時: ${formatJapanTime(s.confirmedAt)}`]),
+    "",
+    completionClosing(i.attachments, viewerContactOf(i.assignee, i.organizationName)),
+  ].join("\n");
+}
+
 export type AttachmentPart = "certificate" | "final_pdf";
 const PART_NAME: Record<AttachmentPart, string> = { certificate: "合意締結証明書", final_pdf: "最終 PDF" };
 const SAVE = "この連絡を記録として保存してください。";
 
-function completionClosing(a: "copy" | "none" | { attached: AttachmentPart[]; dropped: AttachmentPart[] }): string {
+function completionClosing(a: "copy" | "none" | { attached: AttachmentPart[]; dropped: AttachmentPart[] }, who?: string): string {
+  if (a === "none" && who) return `書類は${who}にお問い合わせください。${SAVE}`;
   if (a === "copy") return `最終 PDF・合意締結証明書・証拠パッケージ（ZIP）を添付します。${SAVE}`;
   if (a === "none") return `最終 PDF・合意締結証明書・証拠パッケージ（ZIP）は、上のダッシュボードから保存してください。${SAVE}`;
   const names = (["final_pdf", "certificate"] as const).filter((p) => a.attached.includes(p)).map((p) => PART_NAME[p]);
   const attachedClause = names.length === 0 ? "" : names.length === 2 ? "最終 PDF と合意締結証明書を添付します。" : `${names[0]}${a.attached[0] === "final_pdf" ? " " : ""}を添付します。`;
   const lead = `${attachedClause}証拠パッケージ（ZIP）は別のメールでお送りします。${SAVE}`;
-  return a.dropped.length === 0 ? lead : `${lead}\n大きいため添付していないもの（${a.dropped.map((p) => PART_NAME[p]).join("・")}）は、上のダッシュボードから保存してください。`;
+  return a.dropped.length === 0 ? lead : `${lead}\n大きいため添付していないもの（${a.dropped.map((p) => PART_NAME[p]).join("・")}）は、${who ? `${who}にお問い合わせください。` : "上のダッシュボードから保存してください。"}`;
 }
 
 export function buildEvidencePackageMessage(i: {
@@ -112,6 +149,8 @@ export function buildEvidencePackageMessage(i: {
   attached: boolean;
   dashboardUrl: string;
   verifyUrl: string;
+  /** Replaces the dashboard pointer when the mail goes to someone who cannot sign in. */
+  contact?: string;
 }): string {
   return [
     `【証拠パッケージ】${i.contractTitle}`,
@@ -124,6 +163,8 @@ export function buildEvidencePackageMessage(i: {
     "",
     i.attached
       ? "証拠パッケージ（ZIP）を添付します。"
+      : i.contact
+      ? `証拠パッケージ（ZIP）は大きいため添付していません。${i.contact}にお問い合わせください。`
       : `証拠パッケージ（ZIP）は大きいため添付していません。次のダッシュボードから保存してください。\n  ${i.dashboardUrl}`,
     "このメールと添付を記録として保存してください。",
   ].join("\n");

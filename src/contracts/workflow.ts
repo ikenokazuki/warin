@@ -20,6 +20,7 @@ import {
 } from "../auth/webauthn.ts";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { canonicalizeJcs } from "../crypto/canonicalization.ts";
+import { copyViewers } from "./viewers.ts";
 import { randomTokenBase64Url, sha256Hex, uuidv7 } from "../crypto/hashing.ts";
 import {
   ML_DSA_65_PUBLIC_KEY_BYTES,
@@ -145,12 +146,15 @@ export function createDraftContract(
   const contractId = uuidv7();
   const nowIso = new Date().toISOString();
 
+  let assigneeUserId = opts.createdByUserId;
   const tx = deps.db.transaction(() => {
     if (opts.supersedesContractId) {
       const prev = deps.db
-        .query("SELECT status FROM contracts WHERE id = ?1 AND tenant_id = ?2")
-        .get(opts.supersedesContractId, opts.tenantId) as { status: ContractStatus } | null;
+        .query("SELECT c.status, u.id AS active_assignee FROM contracts c LEFT JOIN users u ON u.id = c.assignee_user_id AND u.status = 'active' WHERE c.id = ?1 AND c.tenant_id = ?2")
+        .get(opts.supersedesContractId, opts.tenantId) as { status: ContractStatus; active_assignee: string | null } | null;
       if (!prev) throw new Error("SUPERSEDED_CONTRACT_NOT_FOUND");
+      // The replacement keeps the old assignee while they are active; otherwise whoever made it.
+      if (prev.active_assignee) assigneeUserId = prev.active_assignee;
       assertContractTransition(prev.status, "SUPERSEDED");
       deps.db.query("UPDATE contracts SET status = 'SUPERSEDED', updated_at = ?1 WHERE id = ?2").run(
         nowIso,
@@ -174,7 +178,7 @@ export function createDraftContract(
           transaction_date, amount_minor, currency, status, current_version,
           supersedes_contract_id, correction_reason, created_by_user_id, created_at, updated_at,
           sender_chat_service, sender_chat_id, assignee_user_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'DRAFT', 1, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?12)`
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'DRAFT', 1, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16)`
       )
       .run(
         contractId,
@@ -191,8 +195,10 @@ export function createDraftContract(
         opts.createdByUserId,
         nowIso,
         opts.senderChat?.service ?? null,
-        opts.senderChat?.id ?? null
+        opts.senderChat?.id ?? null,
+        assigneeUserId
       );
+    if (opts.supersedesContractId) copyViewers(deps.db, opts.supersedesContractId, contractId, opts.createdByUserId);
 
     appendAuditEvent(deps.db, {
       tenantId: opts.tenantId,
