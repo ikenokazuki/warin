@@ -274,6 +274,37 @@ describe("user-invites", () => {
     }
   });
 
+  test("refuses an admin's passkey reissue once its user has become an owner", async () => {
+    const { env, owner } = await setup();
+    try {
+      const adminId = addUser(env, owner.tenantId, "admin", "admin@example.jp");
+      const userId = addUser(env, owner.tenantId, "operator", "member@example.jp");
+      const { invite, rawToken } = createUserInvite(env.db, { tenantId: owner.tenantId, email: "member@example.jp", displayName: "operator", role: "operator", targetUserId: userId, createdByUserId: adminId });
+      const early = await options(env, rawToken);
+      env.db.query("UPDATE users SET role = 'owner' WHERE id = ?1").run(userId);
+
+      for (const res of [
+        await callApi(env.app, `/auth/invites/${rawToken}`),
+        await callApi(env.app, `/auth/invites/${rawToken}/register/options`, { body: {} }),
+        await verify(env, rawToken, early, await newAuth()),
+      ]) {
+        expect(res.status).toBe(410);
+        expect((await errorOf(res)).error).toBe("INVITE_REVOKED");
+      }
+      expect(env.db.query("SELECT COUNT(*) AS n FROM webauthn_credentials WHERE user_id = ?1").get(userId)).toEqual({ n: 0 });
+      expect(env.db.query("SELECT used_at FROM user_invites WHERE id = ?1").get(invite.id)).toEqual({ used_at: null });
+
+      const admin = sessionFor(env, owner.tenantId, adminId);
+      for (const action of ["revoke", "reissue"]) {
+        const res = await callApi(env.app, `/users/invites/${invite.id}/${action}`, { session: admin, body: {} });
+        expect(res.status).toBe(403);
+        expect((await errorOf(res)).error).toBe("OWNER_ONLY");
+      }
+    } finally {
+      env.close();
+    }
+  });
+
   test("a passkey reissue attaches the passkey to the existing user, keeps the role and waits while the user is disabled", async () => {
     const { env, owner } = await setup();
     try {

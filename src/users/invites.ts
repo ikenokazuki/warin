@@ -25,7 +25,10 @@ export interface UserInviteRow {
   createdAt: string;
 }
 
-export const USER_INVITE_COLUMNS = `id, tenant_id AS tenantId, email_normalized AS email, display_name AS displayName, role,
+// For a passkey reissue, role is the user's current role (what the session will get), not the one stored at creation:
+// the creator checks (canGrant, owner-only) must judge the role the invite grants now. Select FROM user_invites unaliased.
+export const USER_INVITE_COLUMNS = `id, tenant_id AS tenantId, email_normalized AS email, display_name AS displayName,
+  COALESCE((SELECT u.role FROM users u WHERE u.id = user_invites.target_user_id), user_invites.role) AS role,
   target_user_id AS targetUserId, new_user_id AS newUserId, expires_at AS expiresAt, used_at AS usedAt,
   revoked_at AS revokedAt, created_by_user_id AS createdByUserId, created_at AS createdAt`;
 
