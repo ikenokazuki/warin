@@ -8,7 +8,7 @@ const NAV: Record<NavItem, [string, string]> = {
   new: ["/contracts/new", "新規契約作成"],
   search: ["/search", "電帳法検索"],
   audit: ["/audit", "監査ログ"],
-  admin: ["/admin/settings", "TSA・バックアップ"],
+  admin: ["/admin/settings", "管理"],
   verify: ["/verify", "証跡検証"],
 };
 

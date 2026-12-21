@@ -438,8 +438,8 @@ test.describe.serial("通し試験", () => {
 
       await test.step("Bitcoin（管理画面）", async () => {
         // Saving the setting needs a recent re-authentication.
-        // /auth/* allows 30 requests in any 60 seconds. If the run has used them up, the 429 can come from the
-        // /login loader's /auth/me (an error page instead of the button) or from the login itself: wait out the window.
+        // /auth/* (except GET /auth/me) allows 30 requests in any 60 seconds. If the run has used them up, the login
+        // itself gets the 429: wait out the window.
         for (let attempt = 1; ; attempt++) {
           await owner.goto("/login", { waitUntil: "networkidle" });
           let outcome = await (
@@ -517,11 +517,8 @@ test.describe.serial("通し試験", () => {
       });
 
       await test.step("ユーザー: 担当者を招待し、所有者の契約が見えないことを確かめる", async () => {
-        // Auth requests (limit 30 per 60 s per IP): the owner's reload of /admin/settings and the invite call cost about 3 and
-        // the operator's join page, passkey options, verify, the dashboard load and later reloads about 8, so about 11 in all.
-        // The previous step's login and reloads may still fill the window: wait it out first. The owner's login (the previous
-        // step) is still well inside the 5 minutes the invite needs.
-        await owner.waitForTimeout(61_000);
+        // GET /auth/me (every page load) is not rate limited; the join page's invite, passkey options and verify are the
+        // only counted auth requests here. The owner's login (the previous step) is still well inside the 5 minutes the invite needs.
         await forgetCsrf(owner);
         await owner.goto("/admin/settings", { waitUntil: "networkidle" });
         await owner.locator("#inv-email").fill("operator@example.jp");
@@ -578,7 +575,7 @@ test.describe.serial("通し試験", () => {
           url.searchParams.set("limit", "5");
           return route.continue({ url: url.toString() });
         });
-        // Through the menu, not goto: a reload would drop the cached CSRF token and spend /auth/* requests.
+        // Through the menu, not goto: a reload would drop the cached CSRF token.
         await owner.getByRole("link", { name: "監査ログ" }).click();
         await waitText(owner, "VALID");
         const rows = owner.locator("table tbody tr");
