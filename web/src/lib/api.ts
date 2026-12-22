@@ -67,7 +67,7 @@ export interface AuthenticatedUserInfo {
 type AuthInfo = { authenticated: boolean; user?: AuthenticatedUserInfo };
 let lastAuth: AuthInfo | null = null;
 
-/** The newest /auth/me answer a route loader fetched, so the menu and cards need no /auth/me of their own (the auth routes allow 30 requests a minute). */
+/** The newest /auth/me answer a route loader fetched, so the menu and cards need no /auth/me of their own. */
 export function getCachedAuth(): AuthInfo | null {
   return lastAuth;
 }
