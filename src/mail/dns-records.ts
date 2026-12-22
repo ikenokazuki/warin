@@ -53,7 +53,8 @@ export async function checkMailDns(
         const want = bare(rec.value.split(" ")[1] ?? "");
         const found = (await r.resolveMx(rec.name)).map((h) => bare(h.replace(/^\d+\s+/, "")));
         if (found.length === 0) return done("ng", "MISSING");
-        return found.includes(want) ? done("ok", "FOUND") : done("ng", "MX_OTHER");
+        // Another host may be right: a mail server that forwards this domain's mail to Warin.
+        return found.includes(want) ? done("ok", "FOUND") : done("warn", "MX_OTHER");
       }
       const got = await r.resolveTxt(rec.name);
       if (rec.purpose === "dkim") {

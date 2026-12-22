@@ -25,7 +25,7 @@ const REASON_LABEL: Record<string, string> = {
   KEY_MISMATCH: "公開鍵の値が違います",
   DMARC_WEAK: "方針が弱いです（p=quarantine か p=reject にしてください）",
   SPF_MULTIPLE: "SPF のレコードが複数あります（1 つにまとめてください）",
-  MX_OTHER: "別のホストを指しています",
+  MX_OTHER: "別のホストを指しています（ほかのメールサーバーで受けて Warin に回しているなら、このままで問題ありません）",
   LOOKUP_FAILED: "問い合わせに失敗しました（あとでやり直してください）",
 };
 const MARK = { ok: ["badge-valid", "○"], warn: ["badge-indeterminate", "△"], ng: ["badge-invalid", "✕"] } as const;

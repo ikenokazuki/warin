@@ -88,7 +88,7 @@ describe("mail DNS records", () => {
     const run = (v: string[]) => checkMailDns(recs, { resolveTxt: async () => [], resolveMx: async () => v });
     expect(await run(["mail.example.jp"])).toEqual([{ purpose: "mx", state: "ok", reason: "FOUND" }]);
     expect(await run(["other.example.com", "MAIL.EXAMPLE.JP."])).toEqual([{ purpose: "mx", state: "ok", reason: "FOUND" }]);
-    expect(await run(["other.example.com"])).toEqual([{ purpose: "mx", state: "ng", reason: "MX_OTHER" }]);
+    expect(await run(["other.example.com"])).toEqual([{ purpose: "mx", state: "warn", reason: "MX_OTHER" }]);
     expect(await run([])).toEqual([{ purpose: "mx", state: "ng", reason: "MISSING" }]);
   });
 });
