@@ -25,7 +25,7 @@ Warin を自ら運用する組織（以下「導入組織」）が、Warin で�
 
 〔運営組織名〕〔担当部署〕
 第〔1.0〕版　〔2026年○月○日〕
-対象のシステム: Warin 〔v0.9.0〕（〔https://contract.example.jp〕）
+対象のシステム: Warin 〔v0.9.1〕（〔https://contract.example.jp〕）
 
 ## 目次
 
