@@ -34,12 +34,14 @@ const SEND_CONSENT = "契約名・当事者の名前とメールアドレス・�
 const ATTACH_CONSENT =
   "最終 PDF・合意締結証明書・証拠パッケージ（ZIP）が中継先を通り、中継先によっては一定期間保存されます。自社のメールサーバーを中継先にすれば外に出ません。中継先から先は暗号化されない経路もありえます。中継先に『TLS が使えない相手には送らない』設定があれば有効にしてください。";
 
+type Section = "dns" | "relay" | "dkim" | "test" | "verify" | "enabled" | "attachments";
+
 /** Outgoing mail: DNS values, relay, DKIM key, test mail, and the two consented switches. */
 export function MailSendingCard() {
   const [d, setD] = useState<MailData | null>(null);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<{ at: Section; text: string } | null>(null);
   const [checks, setChecks] = useState<DnsCheck[] | null>(null);
   const [zone, setZone] = useState(false);
   const [host, setHost] = useState("");
@@ -63,15 +65,15 @@ export function MailSendingCard() {
     apiFetch<MailData>("/settings/mail").then(fill, (e) => setLoadError(reauthAware(e, "メールの設定を読み込めませんでした")));
   }, []);
 
-  const run = async (fn: () => Promise<string | void>, fallback: string, reload = true) => {
+  const run = async (at: Section, fn: () => Promise<string | void>, fallback: string, reload = true) => {
     setBusy(true);
-    setStatus("");
+    setStatus(null);
     try {
       const msg = await fn();
       if (reload) setD(await apiFetch<MailData>("/settings/mail")); // not the form: it may hold edits not saved yet
-      if (msg) setStatus(msg);
+      if (msg) setStatus({ at, text: msg });
     } catch (e) {
-      setStatus(reauthAware(e, fallback));
+      setStatus({ at, text: reauthAware(e, fallback) });
     } finally {
       setBusy(false);
     }
@@ -85,7 +87,7 @@ export function MailSendingCard() {
 
   const saveRelay = (e: React.FormEvent) => {
     e.preventDefault();
-    void run(async () => {
+    void run("relay", async () => {
       await put("relay", {
         host: host.trim(), port: Number(port), security,
         username: username.trim() === "" ? null : username.trim(),
@@ -97,22 +99,22 @@ export function MailSendingCard() {
     }, "中継先を保存できませんでした");
   };
   const makeKey = () =>
-    void run(async () => {
+    void run("dkim", async () => {
       await apiFetch("/settings/mail/dkim", { method: "POST" });
       setChecks(null); setTest(null);
       return "DKIM の鍵を作りました。上の表の値を DNS に入れてください。";
     }, "鍵を作れませんでした");
   const checkDns = () =>
-    void run(async () => { setChecks(await apiFetch<DnsCheck[]>("/settings/mail/dns-check", { method: "POST" })); }, "DNS を確かめられませんでした", false);
+    void run("dns", async () => { setChecks(await apiFetch<DnsCheck[]>("/settings/mail/dns-check", { method: "POST" })); }, "DNS を確かめられませんでした", false);
   const sendTest = () =>
-    void run(async () => {
+    void run("test", async () => {
       const r = await apiFetch<TestResult>("/settings/mail/test", { method: "POST" });
       setTest(r);
       return r.sent ? "テストのメールを送りました。届いたメールの 6 桁の番号を下に入れてください。" : undefined;
     }, "テストのメールを送れませんでした");
   const verify = (e: React.FormEvent) => {
     e.preventDefault();
-    void run(async () => {
+    void run("verify", async () => {
       const r = await apiFetch<{ passed: boolean }>("/settings/mail/test/verify", { method: "POST", body: JSON.stringify({ code: code.trim() }) });
       setCode("");
       if (r.passed) setTest(null);
@@ -120,13 +122,16 @@ export function MailSendingCard() {
     }, "確かめられませんでした");
   };
   const toggle = (which: "enabled" | "attachments", enabled: boolean) =>
-    void run(async () => {
+    void run(which, async () => {
       await put(which, { enabled, consent: enabled && consent });
       setConsenting(null); setConsent(false);
       return (which === "enabled" ? "メールの送信を" : "締結完了のメールへの添付を") + (enabled ? "有効にしました。" : "無効にしました。");
     }, "切り替えられませんでした");
   const unsaved = relayUnsaved({ host, port, security, username, password, spf }, v);
   const ready = v.relay !== null && v.dkim !== null && v.testPassedAt !== null;
+
+  // Next to the button that was pressed: the card is longer than a screen, so one place for all results goes unseen.
+  const note = (at: Section) => <div role="status">{status?.at === at && <div className="notice">{status.text}</div>}</div>;
 
   const consentBox = (which: "enabled" | "attachments", text: string, label: string) => (
     <div className="notice notice-warn">
@@ -192,11 +197,12 @@ export function MailSendingCard() {
             <li>中継先がドメインの確認のために求める値（中継先の DKIM・確認用の TXT など）は、中継先の案内どおりに入れてください。</li>
           </ul>
           <button type="button" className="btn" disabled={busy} onClick={checkDns}>DNS を確かめる</button>
+          {note("dns")}
         </>
       )}
 
       <h4 id="mail-relay-heading">中継先</h4>
-      <form aria-labelledby="mail-relay-heading" onSubmit={saveRelay}>
+      <form aria-labelledby="mail-relay-heading" onSubmit={saveRelay} onChange={() => setStatus(null)}>
         <label htmlFor="mail-relay-host">ホスト名</label>
         <input id="mail-relay-host" value={host} maxLength={253} required onChange={(e) => setHost(e.target.value)} />
         <label htmlFor="mail-relay-port">ポート</label>
@@ -220,6 +226,7 @@ export function MailSendingCard() {
         <input id="mail-relay-spf" value={spf} maxLength={253} onChange={(e) => setSpf(e.target.value)} />
         <button type="submit" className="btn" disabled={busy}>保存</button>
       </form>
+      {note("relay")}
       <p>送信専用のメールサービス（Amazon SES・Resend など）か自社のメールサーバーを勧めます。Gmail・Microsoft 365 のメールボックスは差出人を書き換えたり断ったりします。</p>
 
       <h4>DKIM の鍵</h4>
@@ -239,11 +246,13 @@ export function MailSendingCard() {
       >
         {v.dkim ? "作り直す" : "鍵を作る"}
       </button>
+      {note("dkim")}
       {v.dkim && <p>作り直すと、送信は無効に戻ります。新しい鍵を DNS に入れてから、テストをやり直してください。</p>}
 
       <h4>テスト</h4>
       <p>テストのメールは、ログイン中の自分のアドレスに送ります。届いた番号を入れると、送信を有効にできます。</p>
       <button type="button" className="btn" disabled={busy || unsaved || v.dkim === null} onClick={sendTest}>テストのメールを送る</button>
+      {note("test")}
       {unsaved && <p>{v.relay === null ? "先に、上の「中継先」を入れて「保存」を押してください。" : "「中継先」に保存していない変更があります。先に「保存」を押してください。"}</p>}
       {test && !test.sent && (
         <div className="notice notice-error">
@@ -257,6 +266,7 @@ export function MailSendingCard() {
         <input id="mail-test-code" value={code} inputMode="numeric" pattern="\d{6}" maxLength={6} autoComplete="one-time-code" onChange={(e) => setCode(e.target.value)} />
         <button type="submit" className="btn" disabled={busy || !/^\d{6}$/.test(code.trim())}>確かめる</button>
       </form>
+      {note("verify")}
       <p>
         {v.testPassedAt ? `テストは ${formatJapanTime(v.testPassedAt)} に確かめられました。` : v.testPending ? "番号を待っています。" : "テストはまだです。"}
         {" "}メールが迷惑メールに入ったときは、上の DNS の値（特に DKIM・DMARC・SPF）を見直してください。
@@ -272,6 +282,7 @@ export function MailSendingCard() {
           {consenting === "enabled" && consentBox("enabled", SEND_CONSENT, "同意して有効にする")}
         </>
       )}
+      {note("enabled")}
 
       <h4>締結完了のメールへの添付</h4>
       <p>既定は無効です。有効にすると、締結完了のメールに最終 PDF などを付けて送ります。</p>
@@ -283,8 +294,7 @@ export function MailSendingCard() {
           {consenting === "attachments" && consentBox("attachments", ATTACH_CONSENT, "同意して添付する")}
         </>
       )}
-      {/* The card is longer than a screen: keep the result in view next to whichever button was pressed. */}
-      <div role="status" style={{ position: "sticky", bottom: 8 }}>{status && <div className="notice">{status}</div>}</div>
+      {note("attachments")}
     </div>
   );
 }
