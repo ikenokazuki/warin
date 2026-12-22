@@ -3,6 +3,7 @@ import { apiFetch } from "../lib/api.ts";
 import { mailFailureHint } from "../lib/mail-failure-text.ts";
 import { reauthAware } from "../lib/reauth-text.ts";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
+import { portForSecurity, relayUnsaved } from "../lib/relay-form.ts";
 
 interface DnsRecord { purpose: "mx" | "dkim" | "dmarc" | "spf"; name: string; type: "MX" | "TXT"; value: string; zoneValue: string }
 interface DnsCheck { purpose: DnsRecord["purpose"]; state: "ok" | "warn" | "ng"; reason: string }
@@ -67,7 +68,7 @@ export function MailSendingCard() {
     setStatus("");
     try {
       const msg = await fn();
-      if (reload) fill(await apiFetch<MailData>("/settings/mail"));
+      if (reload) setD(await apiFetch<MailData>("/settings/mail")); // not the form: it may hold edits not saved yet
       if (msg) setStatus(msg);
     } catch (e) {
       setStatus(reauthAware(e, fallback));
@@ -124,6 +125,7 @@ export function MailSendingCard() {
       setConsenting(null); setConsent(false);
       return (which === "enabled" ? "メールの送信を" : "締結完了のメールへの添付を") + (enabled ? "有効にしました。" : "無効にしました。");
     }, "切り替えられませんでした");
+  const unsaved = relayUnsaved({ host, port, security, username, password, spf }, v);
   const ready = v.relay !== null && v.dkim !== null && v.testPassedAt !== null;
 
   const consentBox = (which: "enabled" | "attachments", text: string, label: string) => (
@@ -200,7 +202,10 @@ export function MailSendingCard() {
         <label htmlFor="mail-relay-port">ポート</label>
         <input id="mail-relay-port" type="number" min={1} max={65535} value={port} required onChange={(e) => setPort(e.target.value)} />
         <label htmlFor="mail-relay-security">方式</label>
-        <select id="mail-relay-security" value={security} onChange={(e) => setSecurity(e.target.value as "starttls" | "tls")}>
+        <select id="mail-relay-security" value={security} onChange={(e) => {
+          const next = e.target.value as "starttls" | "tls";
+          setSecurity(next); setPort(portForSecurity(next, port));
+        }}>
           <option value="starttls">STARTTLS（587 番など）</option>
           <option value="tls">TLS（465 番など）</option>
         </select>
@@ -238,7 +243,8 @@ export function MailSendingCard() {
 
       <h4>テスト</h4>
       <p>テストのメールは、ログイン中の自分のアドレスに送ります。届いた番号を入れると、送信を有効にできます。</p>
-      <button type="button" className="btn" disabled={busy || v.relay === null || v.dkim === null} onClick={sendTest}>テストのメールを送る</button>
+      <button type="button" className="btn" disabled={busy || unsaved || v.dkim === null} onClick={sendTest}>テストのメールを送る</button>
+      {unsaved && <p>{v.relay === null ? "先に、上の「中継先」を入れて「保存」を押してください。" : "「中継先」に保存していない変更があります。先に「保存」を押してください。"}</p>}
       {test && !test.sent && (
         <div className="notice notice-error">
           中継先が断りました: <span className="mono">{test.command}</span> <span className="mono">{test.response}</span>
@@ -277,7 +283,8 @@ export function MailSendingCard() {
           {consenting === "attachments" && consentBox("attachments", ATTACH_CONSENT, "同意して添付する")}
         </>
       )}
-      <div role="status">{status && <p>{status}</p>}</div>
+      {/* The card is longer than a screen: keep the result in view next to whichever button was pressed. */}
+      <div role="status" style={{ position: "sticky", bottom: 8 }}>{status && <div className="notice">{status}</div>}</div>
     </div>
   );
 }
