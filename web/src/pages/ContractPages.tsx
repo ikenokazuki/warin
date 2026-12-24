@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
+import { AuditEventName } from "../components/AuditEventName.tsx";
 import { BitcoinAnchorCard, type BitcoinAnchorSummaryView } from "../components/BitcoinAnchorCard.tsx";
 import { PdfDocumentPreview, PdfStampEditor, type EditorSignerInfo } from "../features/pdf-editor/PdfStampEditor.tsx";
 import { apiFetch, type AuthenticatedUserInfo } from "../lib/api.ts";
@@ -1579,7 +1580,7 @@ export function ContractDetailPage() {
             {data.stages.events.map((ev) => (
               <tr key={ev.sequence}>
                 <td>{ev.sequence}</td>
-                <td><strong>{ev.event_type}</strong></td>
+                <td><AuditEventName type={ev.event_type} /></td>
                 <td>{ev.actor_role} ({ev.auth_method})</td>
                 <td className="mono">{ev.created_at}</td>
               </tr>
