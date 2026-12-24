@@ -3,6 +3,7 @@ import { Link, useLoaderData, useRevalidator } from "react-router";
 import { startRegistration } from "@simplewebauthn/browser";
 import { apiFetch } from "../lib/api.ts";
 import { withoutPrfResults } from "../lib/pq-consent-key.ts";
+import { AuditEventName } from "../components/AuditEventName.tsx";
 import { BitcoinCheckResult, type BitcoinCheckView } from "../components/BitcoinAnchorCard.tsx";
 import { reauthAware } from "../lib/reauth-text.ts";
 import { MailSendingCard } from "../components/MailSendingCard.tsx";
@@ -147,7 +148,7 @@ export function AuditLogPage() {
             {events.map((ev) => (
               <tr key={String(ev["sequence"])}>
                 <td>{String(ev["sequence"])}</td>
-                <td>{String(ev["eventType"])}</td>
+                <td><AuditEventName type={String(ev["eventType"])} /></td>
                 <td>{String(ev["objectType"])}:{String(ev["objectId"])}</td>
                 <td className="mono">{String(ev["createdAt"])}</td>
                 <td className="mono">{String(ev["eventHash"]).slice(0, 16)}...</td>

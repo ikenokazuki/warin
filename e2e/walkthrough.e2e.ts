@@ -580,6 +580,7 @@ test.describe.serial("通し試験", () => {
         await waitText(owner, "VALID");
         const rows = owner.locator("table tbody tr");
         await expect(rows).toHaveCount(5);
+        await check("監査ログ: イベントが日本語名と記録上の種別の両方で出る", /[ぁ-んァ-ヶ一-龠].*\n+[A-Z_]+/.test(await rows.first().locator("td").nth(1).innerText()));
         await click(owner, "さらに読み込む");
         await expect(rows).toHaveCount(10);
         await owner.unroute(pattern);
