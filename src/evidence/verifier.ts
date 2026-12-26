@@ -42,43 +42,43 @@ export const MAX_EVIDENCE_UNCOMPRESSED_BYTES =
 /** 9 files plus up to 11 per signer: over 900 signers. */
 export const MAX_EVIDENCE_ENTRIES = 10_000;
 /**
- * Server path: the most bytes of any other entry the verifier parses (JSON, CBOR, DER). Parsed, a crafted entry of small
+ * Verify page: the most bytes of any other entry the verifier parses (JSON, CBOR, DER). Parsed, a crafted entry of small
  * values costs about 30 (JSON) to 115 (CBOR) times its bytes. Genuine, 20 signers with long titles: 68 KiB at most
  * (completion-certificate.json, about 3.4 KiB per signer, so about 150 signers fit; evidence.cbor 47 KiB).
  */
 export const MAX_PARSED_ENTRY_BYTES = 512 * 1024;
-/** Server path: the most bytes of one line of audit-events.jsonl (genuine, 20 signers with long titles: 2.9 KiB). */
+/** Verify page: the most bytes of one line of audit-events.jsonl (genuine, 20 signers with long titles: 2.9 KiB). */
 export const MAX_AUDIT_LINE_BYTES = 64 * 1024;
 /**
- * Server path: the most lines of audit-events.jsonl, as each line read leaves garbage the GC lets pile up (genuine: the
+ * Verify page: the most lines of audit-events.jsonl, as each line read leaves garbage the GC lets pile up (genuine: the
  * contract's own records and at most one range more each, plus two; 130 lines for 20 signers).
  */
 export const MAX_AUDIT_LINES = 10_000;
 /**
- * Server path: each signer's stamps-config.json is the whole contract's stamp fields with every image set so far (a PNG
+ * Verify page: each signer's stamps-config.json is the whole contract's stamp fields with every image set so far (a PNG
  * of up to 256 KiB each), so the files grow with the square of the signers. They are bounded by their JSON values, all
  * files together: at most this many `,` `:` `[` `{` bytes (genuine, 20 signers with three stamps each: 34,920; about 110
  * signers with three stamps each fit), and by MAX_STAMPS_CONFIG_BYTES.
  */
 export const MAX_STAMPS_CONFIG_MARKS = 1024 * 1024;
 /**
- * Server path: the most bytes of all stamps-config.json together. Parsed, their text costs up to twice its bytes, and as
+ * Verify page: the most bytes of all stamps-config.json together. Parsed, their text costs up to twice its bytes, and as
  * much again in the strings parsed from it. Genuine, 20 signers with three stamps each: 31.7 MiB; their base64 PNGs
  * deflate to about 0.76, so a package within the upload limit holds about 35 MiB of them at most.
  */
 export const MAX_STAMPS_CONFIG_BYTES = 40 * 1024 * 1024;
 /**
- * Server path: the most bytes of each other per-signer file but intent.json and email-confirmation.eml, which has
+ * Verify page: the most bytes of each other per-signer file but intent.json and email-confirmation.eml, which has
  * MAX_INBOUND_MAIL_BYTES (genuine: 37 B to 3,309 B, ML-DSA-65's signature).
  */
 export const MAX_CONSENT_FILE_BYTES = 8 * 1024;
 /**
- * Server path: the most bytes of all parsed entries together but the PDFs and stamps-config.json (genuine, 20 signers with
+ * Verify page: the most bytes of all parsed entries together but the PDFs and stamps-config.json (genuine, 20 signers with
  * the longest names: 0.69 MiB; each intent.json names every signer, so with the longest names about 44 to 50 signers fit).
  */
 export const MAX_PARSED_TOTAL_BYTES = 4 * 1024 * 1024;
 /**
- * Server path: the most bytes of an evidence record (.ers) to parse (genuine: 2.1 KiB per timestamp with the test TSA, up
+ * Verify page: the most bytes of an evidence record (.ers) to parse (genuine: 2.1 KiB per timestamp with the test TSA, up
  * to about 7 KiB with a TSA's certificate chain, so over 70 renewals fit).
  */
 export const MAX_EVIDENCE_RECORD_PARSE_BYTES = 512 * 1024;
@@ -258,7 +258,7 @@ export interface LongTermVerifyInput {
 export interface VerifyOptions {
   /**
    * Leave a ZIP that would inflate past MAX_EVIDENCE_*, or holds an entry, a log line or a total over its parse bound,
-   * unchecked; likewise an evidence record over MAX_EVIDENCE_RECORD_PARSE_BYTES. On for the server; the CLI has no cap.
+   * unchecked; likewise an evidence record over MAX_EVIDENCE_RECORD_PARSE_BYTES. On for the verify page; the CLI has no cap.
    */
   capInflatedSize?: boolean;
 }
