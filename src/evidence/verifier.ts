@@ -254,11 +254,18 @@ export interface LongTermVerifyInput {
   pdf?: Uint8Array;
 }
 
+/** What engines throw when an allocation fails (Firefox: also a bare string). Never judged by a report's text, which quotes the package. */
+export function isOutOfMemory(err: unknown): boolean {
+  if (err === "out of memory") return true;
+  return err instanceof Error && ["RangeError", "InternalError"].includes(err.name) && /allocation failed|allocation size overflow|out of memory/i.test(err.message);
+}
+
 /** Limits for a verifier that runs on someone else's input. */
 export interface VerifyOptions {
   /**
    * Leave a ZIP that would inflate past MAX_EVIDENCE_*, or holds an entry, a log line or a total over its parse bound,
    * unchecked; likewise an evidence record over MAX_EVIDENCE_RECORD_PARSE_BYTES. On for the verify page; the CLI has no cap.
+   * Running out of memory while copying a whole file is then thrown (isOutOfMemory) instead of making the package invalid.
    */
   capInflatedSize?: boolean;
 }
@@ -308,6 +315,7 @@ export async function verifyEvidencePackageOffline(
           : unzipSync(input.zipBytes)
         : readPackageEntriesFromDir(input.dirPath);
   } catch (err) {
+    if (options.capInflatedSize && isOutOfMemory(err)) throw err;
     const msg = err instanceof Error ? err.message : "ARCHIVE_READ_FAILED";
     // Over the cap is unchecked, not proven bad.
     if (msg.startsWith("ARCHIVE_TOO_LARGE")) return buildFatalReport(verifiedAt, msg, "indeterminate");
@@ -389,7 +397,7 @@ export async function verifyEvidencePackageOffline(
   // 2. The final PDF must be exactly the frozen PDF plus the stamps each signer consented to
   // Rendered only from the genuine frozen PDF: from any other start it would rebuild a forged document.pdf itself.
   const finalPdfRendering: VerificationItemResult = frozenOk
-    ? await checkFinalPdfRendering(files, manifest, frozenPdfBytes, pdfSha256)
+    ? await checkFinalPdfRendering(files, manifest, frozenPdfBytes, pdfSha256, options)
     : { status: "invalid", detail: "FROZEN_PDF_MISMATCH: the start of document.pdf is not the frozen PDF in the manifest" };
 
   // 5. Completion Certificate JSON & PDF verification
@@ -625,7 +633,7 @@ export async function verifyEvidencePackageOffline(
         });
 
   // 12. Optional later final PDF: the ZIP's document.pdf plus timestamp steps only
-  const pdfPrefix = longTerm.pdf ? await checkPdfPrefix(pdfBytes, longTerm.pdf) : { status: "indeterminate" as const, detail: NOT_PROVIDED };
+  const pdfPrefix = longTerm.pdf ? await checkPdfPrefix(pdfBytes, longTerm.pdf, options) : { status: "indeterminate" as const, detail: NOT_PROVIDED };
 
   // Overall status rollup
   const statuses: TrustBundleVerifyStatus[] = [
@@ -755,7 +763,7 @@ async function checkEvidenceRecord(
   return { ...res, chain };
 }
 
-async function checkPdfPrefix(documentPdf: Uint8Array, pdf: Uint8Array): Promise<VerificationItemResult> {
+async function checkPdfPrefix(documentPdf: Uint8Array, pdf: Uint8Array, options: VerifyOptions): Promise<VerificationItemResult> {
   if (pdf.length < documentPdf.length || !Buffer.from(documentPdf).equals(pdf.subarray(0, documentPdf.length))) {
     return { status: "invalid", detail: "PDF_PREFIX_MISMATCH" };
   }
@@ -768,7 +776,8 @@ async function checkPdfPrefix(documentPdf: Uint8Array, pdf: Uint8Array): Promise
     if (Buffer.from(await rebuildTimestampSteps(documentPdf, pdf)).equals(pdf)) {
       return { status: "valid", detail: "The PDF is document.pdf with only document timestamps and their validation data appended" };
     }
-  } catch {
+  } catch (err) {
+    if (options.capInflatedSize && isOutOfMemory(err)) throw err;
     // An appended part that does not read as timestamp steps is reported below.
   }
   return { status: "invalid", detail: "PDF_APPENDED_CONTENT_NOT_TIMESTAMPS" };
@@ -778,7 +787,8 @@ async function checkFinalPdfRendering(
   files: Record<string, Uint8Array>,
   manifest: EvidenceManifest,
   frozenPdfBytes: Uint8Array,
-  pdfSha256: string
+  pdfSha256: string,
+  options: VerifyOptions
 ): Promise<VerificationItemResult> {
   try {
     const signers = manifest.signers.map((signer) => {
@@ -798,6 +808,7 @@ async function checkFinalPdfRendering(
       ? { status: "valid", detail: "document.pdf equals the frozen PDF with the consented stamps drawn" }
       : { status: "valid", detail: "document.pdf equals the frozen PDF with the consented stamps drawn and its document timestamp" };
   } catch (err) {
+    if (options.capInflatedSize && isOutOfMemory(err)) throw err;
     return {
       status: "invalid",
       detail: `FINAL_PDF_RENDERING_FAILED: ${err instanceof Error ? err.message : "render error"}`,

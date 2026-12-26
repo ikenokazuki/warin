@@ -3,7 +3,7 @@ import type { PageVerifyInput } from "../verify/run.ts";
 import type { VerifyAnswer, VerifyRequest } from "../verify/worker.ts";
 import { getCsrfToken } from "./api.ts";
 
-// A genuine package takes about a second; a crafted one must not run for ever.
+// A genuine package takes about a second, with a 20 MB PDF about five; a crafted one must not run for ever.
 const TIME_LIMIT_MS = 60_000;
 
 /** Verifies the package in a worker of this browser. The files are not sent anywhere. */

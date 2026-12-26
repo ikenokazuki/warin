@@ -107,6 +107,8 @@ describe("the verify page's lookups are rate limited", () => {
       const json = (await res.json()) as { error: string; message: string };
       expect(json.error).toBe("RATE_LIMIT_EXCEEDED");
       expect(json.message).toMatch(/[\u3040-\u30ff]/);
+      // Opening the page still works: its settings are not counted (401 here, as nobody is logged in).
+      expect((await callApi(env.app, "/verify/settings")).status).toBe(401);
     } finally {
       env.close();
     }
