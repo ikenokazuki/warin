@@ -1,6 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { sha256Hex } from "../../src/crypto/hashing.ts";
+import { unzipSync, zipSync } from "fflate";
+import { decodeStrictCbor, encodeCanonicalCbor } from "../../src/crypto/canonicalization.ts";
 import { createAdminTestRequest, recordAdminTestResult, setEmailConfirmEnabled, setReceiveDomain } from "../../src/email/store.ts";
+import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import type { verifyEvidencePackageOffline } from "../../src/evidence/verifier.ts";
 import { runPageVerification, type PageVerifyInput } from "../../web/src/verify/run.ts";
 import { callApi, createFrozenContract, createTestEnv, loadEvidenceZip, NO_DNS_MAIL, signAllParties, type TestEnv } from "../helpers/app-fixture.ts";
@@ -51,25 +53,25 @@ describe("what a browser cannot do is unchecked, not invalid", () => {
   const input = (zipBytes: Uint8Array): PageVerifyInput => ({ settings: { trustedTsaRootPems: [], accreditedList: { listDate: "2000-01-01", sourceUrl: "", services: [] } }, zipBytes });
 
   test("a verifier that ran out of memory is unchecked, not invalid", async () => {
-    const env = await createTestEnv("verify-page-memory");
+    for (const thrown of [new RangeError("Array buffer allocation failed"), new RangeError("Out of memory"), "out of memory"]) {
+      const report = await runPageVerification(input(new Uint8Array(1)), noLookup, async () => {
+        throw thrown;
+      });
+      expect(report.overallStatus).toBe("indeterminate");
+      expect(report.checks.packageStructure.detail).toStartWith("VERIFY_RESOURCE_LIMIT");
+      expect(report.checks.packageStructure.detail).toContain("cli/verify.ts");
+    }
+  });
+
+  test("a package whose own text says so is still invalid", async () => {
+    const env = await createTestEnv("verify-page-memory-words");
     try {
-      const zipBytes = await sealedZip(env);
-      const genuine = await verifyAsPage(env, { zipBytes, packageSha256: sha256Hex(zipBytes) });
-      expect(genuine.overallStatus).toBe("valid");
-      const swallowed = (async () => ({
-        ...genuine,
-        overallStatus: "invalid",
-        checks: { ...genuine.checks, finalPdfRendering: { status: "invalid", detail: "FINAL_PDF_RENDERING_FAILED: Array buffer allocation failed" } },
-      })) as typeof verifyEvidencePackageOffline;
-      const thrown = (async () => {
-        throw new RangeError("Out of memory");
-      }) as typeof verifyEvidencePackageOffline;
-      for (const verify of [swallowed, thrown]) {
-        const report = await runPageVerification(input(zipBytes), noLookup, verify);
-        expect(report.overallStatus).toBe("indeterminate");
-        expect(report.checks.packageStructure.detail).toStartWith("VERIFY_RESOURCE_LIMIT");
-        expect(report.checks.packageStructure.detail).toContain("cli/verify.ts");
-      }
+      const files = unzipSync(await sealedZip(env));
+      const manifest = decodeStrictCbor<EvidenceManifest>(files["evidence.cbor"]!);
+      manifest.signers[0]!.signer_id = "x out of memory";
+      const report = await verifyAsPage(env, { zipBytes: zipSync({ ...files, "evidence.cbor": encodeCanonicalCbor(manifest) }) });
+      expect(report.checks.finalPdfRendering).toMatchObject({ status: "invalid", detail: expect.stringContaining("out of memory") });
+      expect(report.overallStatus).toBe("invalid");
     } finally {
       env.close();
     }

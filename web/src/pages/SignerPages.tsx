@@ -871,7 +871,7 @@ export function SignerAuthenticatePage() {
       <div className="card">
         <SignerStepBar active={emailSteps && hasPasskey ? 4 : 2} email={emailSteps} />
         <h2>本人認証と明示的な署名意思確認</h2>
-        <p>対象契約: <strong>{info.title}</strong></p>
+        <p>対象契約: <strong>{p?.contractTitle ?? info.title}</strong></p>
         <p className="mono">署名対象文書 SHA-256: {info.documentSha256}</p>
 
         {err && <div className="notice notice-error">{err}</div>}

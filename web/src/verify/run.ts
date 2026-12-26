@@ -5,6 +5,7 @@ import { applyDkimKeyAnswers, dkimKeyLookupsOf, markDkimKeysNotChecked, type Dki
 import {
   buildFatalReport,
   CLI_POINTER,
+  isOutOfMemory,
   verifyEvidencePackageOffline,
   type BitcoinVerifyInput,
   type EvidenceVerificationReport,
@@ -32,16 +33,7 @@ export interface PageVerifyInput {
 /** Asks the server what a browser cannot ask: explorers and DNS. The body names block heights or DNS names, nothing else. */
 export type VerifyLookup = (path: "/verify/bitcoin-headers" | "/verify/dkim-keys", body: { heights: number[] } | { names: string[] }) => Promise<unknown>;
 
-// What engines say when memory runs out. The verifier turns errors on a crafted package into "invalid"; these are not one.
-const OUT_OF_MEMORY = /allocation failed|allocation size overflow|out of memory/i;
-
 const unchecked = (reason: string) => buildFatalReport(new Date().toISOString(), `${reason}; ${CLI_POINTER}`, "indeterminate");
-const outOfMemory = () => unchecked("VERIFY_RESOURCE_LIMIT: this browser ran out of memory while verifying the package");
-
-const ranOutOfMemory = (report: EvidenceVerificationReport) =>
-  Object.values(report.checks)
-    .flat()
-    .some((c) => c.status === "invalid" && OUT_OF_MEMORY.test(c.detail));
 
 /** Passkeys and DKIM keys may be Ed25519; without it in WebCrypto a genuine signature would look invalid. */
 async function hasEd25519(): Promise<boolean> {
@@ -85,10 +77,9 @@ export async function runPageVerification(
       { capInflatedSize: true } // the ZIP may be someone else's
     );
   } catch (err) {
-    if (err instanceof Error && OUT_OF_MEMORY.test(err.message)) return outOfMemory();
+    if (isOutOfMemory(err)) return unchecked("VERIFY_RESOURCE_LIMIT: this browser ran out of memory while verifying the package");
     throw err;
   }
-  if (ranOutOfMemory(report)) return outOfMemory();
 
   const names = dkimKeyLookupsOf(report);
   if (names.length === 0) return report;

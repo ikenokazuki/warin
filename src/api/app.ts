@@ -117,10 +117,9 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   const authLimit = rateLimitMiddleware(authLimiter, (c) => `auth:${c.get("clientIp")}`);
   // GET /auth/me only reads the session cookie (32 random bytes) but runs on every page load: users behind one NAT would share the limit.
   app.use("/api/v1/auth/*", (c, next) => (c.req.method === "GET" && c.req.path === "/api/v1/auth/me" ? next() : authLimit(c, next)));
-  app.use(
-    "/api/v1/verify/*",
-    rateLimitMiddleware(verifyLimiter, (c) => `verify:${c.get("clientIp")}`, VERIFY_RATE_LIMITED_MESSAGE)
-  );
+  const verifyLimit = rateLimitMiddleware(verifyLimiter, (c) => `verify:${c.get("clientIp")}`, VERIFY_RATE_LIMITED_MESSAGE);
+  // GET /verify/settings goes nowhere and runs each time the verify page opens.
+  app.use("/api/v1/verify/*", (c, next) => (c.req.method === "GET" ? next() : verifyLimit(c, next)));
   // Signer portal: login entries share the auth limit; the whole portal has its own.
   const portalLimiter = new SlidingWindowRateLimiter(60, 60_000);
   for (const path of ["/api/v1/sign/:token/portal/*", "/api/v1/signer-portal/login/*"]) {
