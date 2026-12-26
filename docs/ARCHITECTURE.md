@@ -17,14 +17,12 @@ Single Distroless Container (gcr.io/distroless/cc-debian13)
          ├── SQLite (/data/db/app.sqlite, WAL + foreign_keys=ON + FULL)
          ├── EncryptedBlobStore (/data/blobs, DATA_MWK -> per-object DEK)
          ├── Audit Hash Chain + Final PDF + Completion Certificate + Evidence ZIP
-         ├── Verify child per uploaded package (fresh bun, empty env, same UID;
-         │      killed over 640 MiB RSS or after 60 s)
          └── Timers: Bitcoin anchoring (60 s) / timestamp renewal (60 s after start, then 6 h)
                 └── outbound only when an administrator consented: the configured TSA and the
                     OCSP/CRL URLs in its certificates (TSA secrets read from /run/secrets)
 ```
 
-サーバーは署名用の鍵も電子証明書も持たない。署名するのは各署名者の端末だけである。コンテナは SIGTERM を受けると接続を閉じ、DB を閉じて終了する。常に動くのはサーバーの 1 プロセスで、検証画面に送られた ZIP を確かめるときだけ、要求ごとに使い捨ての子プロセスを動かす（6 章）。
+サーバーは署名用の鍵も電子証明書も持たない。署名するのは各署名者の端末だけである。コンテナは SIGTERM を受けると接続を閉じ、DB を閉じて終了する。動くのはサーバーの 1 プロセスだけで、検証画面の証拠パッケージは利用者のブラウザの中で確かめる（6 章）。
 
 ## 2. 鍵とアクセス境界
 
@@ -96,9 +94,9 @@ ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と�
 
 ## 6. 検証と外部の信頼起点
 
-- 検証器（CLI・`/verify` の画面・`POST /api/v1/verify/package`）は、署名者ごとにパスキーと ML-DSA-65 の両方の署名、鍵の指紋、署名意思と確定 PDF・押印設定の一致を確かめ、最終 PDF を描き直して一致を見る。
+- 検証器（CLI と `/verify` の画面で同じもの）は、署名者ごとにパスキーと ML-DSA-65 の両方の署名、鍵の指紋、署名意思と確定 PDF・押印設定の一致を確かめ、最終 PDF を描き直して一致を見る。
 - 全体を `valid` にできるのは、次のどちらかを外から渡したときだけ。
-  - 完了通知に載った ZIP の SHA-256（CLI は `--package-sha256`、画面は入力欄、API は `packageSha256`）が、検証する ZIP と一致する。
+  - 完了通知に載った ZIP の SHA-256（CLI は `--package-sha256`、画面は入力欄）が、検証する ZIP と一致する。
   - 全署名者の鍵の指紋が `trustedSignerKeyFingerprints`（CLI は `--signer-fingerprint`）に入っている。
 - どちらも無ければ、中身の確認が全部通っても全体は `indeterminate`。項目ごとの結果は表示する。渡した ZIP の SHA-256 が違えば `invalid`。アプリ内の検証も DB の値を信頼に使わない。
 - 招待文と完了通知（最終 PDF・確定 PDF・ZIP の SHA-256 と署名者の鍵の指紋を全桁で記載、時刻は日本時間）は、メッセージの組み立て関数（`src/contracts/messages.ts`）が作る。送信を有効にしていないサーバーでは、メールを送らず、発行者が画面からコピーして送る。
@@ -108,8 +106,10 @@ ZIP の `audit-events.jsonl` は、その契約の監査記録（`/stages` と�
 - 締結完了のお知らせは、締結の確定（最終 PDF・証明書・ZIP の作成）が成功したときに、全署名者と今の担当者（停止中なら入れない。作った人は、担当者でなければ入れない）と閲覧だけの受取人へ 1 回だけ送る（確定のやり直しや同時の呼び出しでも重ねて送らない）。添付は別の同意があるときだけ付ける。そのときは 2 通になり、締結完了のお知らせに最終 PDF と合意締結証明書を、続く【証拠パッケージ】のメールに ZIP を付ける。各メールは符号化のあとで 10,000,000 バイトまでで、収まらないものは本文でポータルからの保存を案内する。
 - パスキーでログインすると、ログイン中のセッションは失効させ、パスキーの持ち主に新しいセッションを発行する。
 - 長期の時刻証明の検証（任意）: `.ers` を渡すと、その最初のタイムスタンプが ZIP の SHA-256 を包むこと・各タイムスタンプのチェーン・時刻の並びを確かめる。取り直した完成 PDF を渡すと、先頭が ZIP の中の `document.pdf` と同じで、後ろが文書タイムスタンプと DSS の段だけであることを、段を作り直して確かめる（100 段まで）。どちらも `invalid` のときだけ全体を `invalid` にする。PDF に埋め込んだ文書タイムスタンプのトークンの署名は、検証器はそれだけでは確かめない（PDF のバイト列は封印したマニフェストで固定される）。
-- 公開の検証（`/verify` の画面と `POST /api/v1/verify/package`）は、`multipart/form-data` の本文を受け取り終えてから順番を取り（同時に 1 件だけ。処理中なら 503 `VERIFY_BUSY`）、ZIP と部分を要求ごとに使い捨ての子プロセス（`src/evidence/verify-child.ts`。同じ bun を環境変数なしで起動）で確かめる。要るもの（ZIP と部分・登録済みの独自の TSA の証明書・総務省の一覧・Bitcoin の照会の答え）は標準入力でデータとして渡し、報告を標準出力で受け取る。子の標準エラーはログに出さない。子の RSS を 25 ms ごとに見て 640 MiB を超えるか、起動から 60 秒を超えると SIGKILL で止め、`indeterminate`（`VERIFY_RESOURCE_LIMIT`、CLI で確かめるよう案内する）を返す。子は DB もシークレットのファイルも自分では開かないが、OS では隔てていない（サーバーと同じ uid・同じマウント）。
-- 子の中の検証は、解析の上限を効かせる（`capInflatedSize`）。ZIP は展開する前に申告の大きさの合計と数を、展開した中身は解析する前に大きさを確かめ、監査記録は 1 行ずつ読む。超えれば展開・解析せずに `indeterminate`（`ARCHIVE_TOO_LARGE`）。値は [evidence-format/SPEC.md](evidence-format/SPEC.md) の 7 章。CLI とバックアップの復元の確認は、子を使わず上限なしでその場で確かめる。
+- 検証画面（`/verify`、ログインが要る）は、CLI と同じ検証器を Web Worker（`/assets/verify-worker.js`、検証を実行したときだけ読み込む）で動かす。ZIP・PDF・`.ots`・`.ers` と入力した値はサーバーに送らない。`src/build-verify-worker.ts` が検証器をブラウザ向けにまとめ、`node:crypto` などは `web/src/verify/node-builtins.ts`、ブラウザの Buffer との差は `web/src/verify/node-platform.ts` で埋める。差し替えの前後で報告が変わらないことは `tests/integration/verify-worker.test.ts` で確かめる。
+- ブラウザだけでは分からないものは、サーバーに尋ねる（どれもログインが要る）。`GET /api/v1/verify/settings` は同梱と登録済みの TSA の証明書と総務省の一覧、`POST /api/v1/verify/bitcoin-headers` はブロックの番号（3 つまで）からブロックヘッダ、`POST /api/v1/verify/dkim-keys` は `<セレクタ>._domainkey.<名義>` の形の名前（16 まで）から TXT レコードを返す。`/api/v1/verify/*` は送信元ごとに 1 分 10 回まで。照会に失敗したときは、その項目を確かめていない扱いにし、全体の判定は変えない。
+- 画面の検証は、解析の上限を効かせる（`capInflatedSize`）。ZIP は展開する前に申告の大きさの合計と数を、展開した中身は解析する前に大きさを確かめ、監査記録は 1 行ずつ読む。超えれば展開・解析せずに `indeterminate`（`ARCHIVE_TOO_LARGE`）。値は [evidence-format/SPEC.md](evidence-format/SPEC.md) の 7 章。1 分を超えれば Worker を止める。メモリ不足は `VERIFY_RESOURCE_LIMIT`、Ed25519 の無いブラウザは `VERIFY_BROWSER_UNSUPPORTED` で、どれも `invalid` にはせず CLI を案内する。CLI とバックアップの復元の確認には上限が無い。
+- 署名の画面は、取得した PDF のバイト列の SHA-256 をブラウザで計算してから、同じバイト列を表示する。署名対象の `documentSha256` と違えば先へ進めない。署名の直前にも、サーバーから届いた署名意思の `documentSha256` が表示した PDF と同じで、画面に出す内容の JCS の SHA-256 がパスキーの challenge と同じことを確かめる（`web/src/lib/signing-check.ts`）。
 
 ## 7. 署名者のセッションとダッシュボード
 
