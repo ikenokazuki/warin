@@ -14,11 +14,11 @@ import {
   loadEvidenceZip,
   sessionFor,
   signAllParties,
-  verifyForm,
   type HttpSession,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { createTestTsa } from "../helpers/test-tsa.ts";
+import { verifyAsPage } from "../helpers/page-verify.ts";
 
 const PASSWORD = "p4ss-W0rd-xyz-secret";
 
@@ -230,10 +230,9 @@ describe("TSA settings API", () => {
       const receipt = env.db.query("SELECT id, status FROM timestamp_receipts WHERE contract_id = ?1").get(fc.contractId) as { id: string; status: string };
       expect(receipt.status).toBe("attached");
 
-      // The public verify page, the receipt check and the backup restore check.
+      // The verify page, the receipt check and the backup restore check.
       const statuses = async () => {
-        const body = verifyForm({ package: zipBytes, packageSha256: sha256Hex(zipBytes) });
-        const pkg = (await (await callApi(env.app, "/verify/package", { body })).json()) as { overallStatus: string; checks: { tsaTimestamp: { status: string } } };
+        const pkg = await verifyAsPage(env, { zipBytes, packageSha256: sha256Hex(zipBytes) });
         const again = (await (await callApi(env.app, `/timestamps/${receipt.id}/verify`, { session })).json()) as { status: string };
         const backup = new Uint8Array(await (await callApi(env.app, "/backup/create", { method: "POST", session })).arrayBuffer());
         const restore = (await (
@@ -241,7 +240,7 @@ describe("TSA settings API", () => {
         ).json()) as { valid: boolean; errors: string[] };
         return { pkg: [pkg.checks.tsaTimestamp.status, pkg.overallStatus], receipt: again.status, restore: restore.errors };
       };
-      const allValid = { pkg: ["valid", "valid"], receipt: "valid", restore: [] };
+      const allValid: Awaited<ReturnType<typeof statuses>> = { pkg: ["valid", "valid"], receipt: "valid", restore: [] };
       expect(await statuses()).toEqual(allValid);
 
       const digicert = { kind: "digicert", endpoint: "http://timestamp.digicert.com", authMethod: "none", enabled: false, consented: false };

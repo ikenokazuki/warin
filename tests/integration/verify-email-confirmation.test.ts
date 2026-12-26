@@ -23,10 +23,10 @@ import {
   loadEvidenceZip,
   registerSignerPasskey,
   sealedPackageId,
-  verifyForm,
   type FrozenContract,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
+import { verifyAsPage } from "../helpers/page-verify.ts";
 
 const A = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
 const KEY_NAME = "sel._domainkey.example.jp";
@@ -205,9 +205,7 @@ describe("verify email confirmation", () => {
   test("server looks up DNS only when the feature is on", async () => {
     const post = async () => {
       p.dnsCalls.length = 0;
-      const res = await callApi(p.env.app, "/verify/package", { body: verifyForm({ package: p.zipBytes, packageSha256: sha256Hex(p.zipBytes) }) });
-      expect(res.status).toBe(200);
-      return (await res.json()) as EvidenceVerificationReport;
+      return verifyAsPage(p.env, { zipBytes: p.zipBytes, packageSha256: sha256Hex(p.zipBytes) });
     };
     setEmailConfirmEnabled(p.env.db, false, new Date());
     const off = await post();

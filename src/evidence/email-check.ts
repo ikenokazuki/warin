@@ -31,7 +31,7 @@ const DNS_NO_MATCH = "今の DNS に同じ鍵がありません。";
 const dnsFailed = (code: string | undefined) => `DNS を引けませんでした（${code ?? "エラー"}）。`;
 // The name has no TXT record (NXDOMAIN or no data); any other error (timeout, SERVFAIL, no network) says nothing about the key.
 const NOT_FOUND_CODES = new Set(["ENOTFOUND", "ENODATA"]);
-const MAX_DKIM_KEY_LOOKUPS = 16;
+export const MAX_DKIM_KEY_LOOKUPS = 16;
 
 /** The key of a TXT record as base64: its p= without whitespace, for any record a DKIM check could use; else null. */
 function publicKeyOf(record: string): string | null {
@@ -154,10 +154,10 @@ export function markDkimKeysNotChecked(report: EvidenceVerificationReport, detai
   return withEmailConfirmations(report, (c) => (c.keyLookup ? { ...c, detail: c.detail + detail } : c));
 }
 
-/** Looks the names up in parallel (the resolver bounds each lookup's time) and applies the answers. */
-export async function matchDkimKeysWithDns(report: EvidenceVerificationReport, resolveTxt: DkimKeyResolver): Promise<EvidenceVerificationReport> {
-  const answers = await Promise.all(
-    dkimKeyLookupsOf(report).map(async (name): Promise<DkimKeyAnswer> => {
+/** Looks the names up in parallel (the resolver bounds each lookup's time). */
+export function lookUpDkimKeys(names: string[], resolveTxt: DkimKeyResolver): Promise<DkimKeyAnswer[]> {
+  return Promise.all(
+    names.map(async (name): Promise<DkimKeyAnswer> => {
       try {
         return { name, records: await resolveTxt(name) };
       } catch (err) {
@@ -166,5 +166,8 @@ export async function matchDkimKeysWithDns(report: EvidenceVerificationReport, r
       }
     })
   );
-  return applyDkimKeyAnswers(report, answers);
+}
+
+export async function matchDkimKeysWithDns(report: EvidenceVerificationReport, resolveTxt: DkimKeyResolver): Promise<EvidenceVerificationReport> {
+  return applyDkimKeyAnswers(report, await lookUpDkimKeys(dkimKeyLookupsOf(report), resolveTxt));
 }

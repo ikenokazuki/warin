@@ -9,7 +9,8 @@ import { loadAppConfig } from "../../src/config/env.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
-import { NO_DNS_MAIL, pqConsentSignatureB64, TEST_SETUP_TOKEN, verifyForm } from "../helpers/app-fixture.ts";
+import { runPageVerification, type PageVerifySettings } from "../../web/src/verify/run.ts";
+import { NO_DNS_MAIL, pqConsentSignatureB64, TEST_SETUP_TOKEN } from "../helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../helpers/virtual-authenticator.ts";
 
 let tempDir: string;
@@ -321,7 +322,7 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
     // The consent is the signature: the only signer's consent completes the contract.
     expect(((await confirmRes.json()) as { contractCompleted: boolean }).contractCompleted).toBe(true);
 
-    // 8. Completion certificate (JSON & PDF), reissue, Evidence download, /verify/package
+    // 8. Completion certificate (JSON & PDF), reissue, Evidence download, /verify/settings
     const certJsonRes = await fetch(
       `${baseUrl}/api/v1/contracts/${contractId}/completion-certificate?format=json`,
       { headers: { Cookie: cookiePair } }
@@ -351,15 +352,12 @@ describe("Phase C Integration: Hono /api/v1 Routes, Security Boundaries, SPA Fal
     expect(evZipRes.status).toBe(200);
     const evZipBytes = new Uint8Array(await evZipRes.arrayBuffer());
 
-    const verifyApiRes = (await (
-      await fetch(`${baseUrl}/api/v1/verify/package`, {
-        method: "POST",
-        // multipart/form-data: fetch writes the Content-Type with its boundary.
-        headers: { Cookie: cookiePair, "X-CSRF-Token": csrfToken, Origin: expectedOrigin },
-        body: verifyForm({ package: evZipBytes, packageSha256: crypto.createHash("sha256").update(evZipBytes).digest("hex") }),
-      })
-    ).json()) as { overallStatus: string };
-    expect(verifyApiRes.overallStatus).toBe("valid");
+    const settings = (await (await fetch(`${baseUrl}/api/v1/verify/settings`, { headers: { Cookie: cookiePair } })).json()) as PageVerifySettings;
+    const verified = await runPageVerification(
+      { settings, zipBytes: evZipBytes, packageSha256: crypto.createHash("sha256").update(evZipBytes).digest("hex") },
+      () => Promise.reject(new Error("no lookup expected"))
+    );
+    expect(verified.overallStatus).toBe("valid");
 
     // 9. Backup create & validate via HTTP
     const backupRes = await fetch(`${baseUrl}/api/v1/backup/create`, {
