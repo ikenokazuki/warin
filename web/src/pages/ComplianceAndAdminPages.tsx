@@ -8,6 +8,8 @@ import { BitcoinCheckResult, type BitcoinCheckView } from "../components/Bitcoin
 import { reauthAware } from "../lib/reauth-text.ts";
 import { MailSendingCard } from "../components/MailSendingCard.tsx";
 import { UsersCard } from "../components/UsersCard.tsx";
+import { verifyPackage } from "../lib/verify-package.ts";
+import type { PageVerifySettings } from "../verify/run.ts";
 import { formatJapanTime } from "../../../src/contracts/messages.ts";
 
 /** Screen 10: Electronic Bookkeeping Act Search & Export */
@@ -798,10 +800,11 @@ const PDF_REASONS: Array<[string, string]> = [
   ["PDF_APPENDED_CONTENT_NOT_TIMESTAMPS", "先頭は一致しますが、後ろにタイムスタンプ以外の追記があります"],
   ["PDF_TOO_MANY_TIMESTAMPS", "後ろに足したタイムスタンプが 100 回を超えるため、確かめていません"],
 ];
-/** Why the server left the whole ZIP unchecked (indeterminate, pointing at the CLI); null when it did not. */
+/** Why the page left the whole ZIP unchecked (indeterminate, pointing at the CLI); null when it did not. */
 const ZIP_UNCHECKED_REASONS: Array<[string, string]> = [
   ["ARCHIVE_TOO_LARGE", "この ZIP は大きいため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
-  ["VERIFY_RESOURCE_LIMIT", "確かめるのに多くのメモリか時間がかかるため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
+  ["VERIFY_RESOURCE_LIMIT", "このブラウザのメモリが足りないため、この画面では確かめていません。コマンドの検証器（cli/verify.ts）で確かめてください"],
+  ["VERIFY_BROWSER_UNSUPPORTED", "このブラウザは署名の確認に要る機能（Ed25519）に対応していません。ブラウザを新しくするか、コマンドの検証器（cli/verify.ts）で確かめてください"],
   [
     "OLDER_EVIDENCE_FORMAT",
     "前の版で封印した形式の証拠パッケージのため、この版では確かめていません。封印した版のコマンドの検証器（cli/verify.ts）で確かめてください（形式 v3 は v0.5.0、v2 は v0.2.1、v1 は v0.1.0）",
@@ -876,7 +879,10 @@ export function EmailConfirmationRows({ report }: { report: Record<string, unkno
   );
 }
 
+const bytesOf = async (file: File) => new Uint8Array(await file.arrayBuffer());
+
 export function VerifyPage() {
+  const settings = useLoaderData() as PageVerifySettings;
   const [pkgFile, setPkgFile] = useState<File | null>(null);
   const [packageSha256, setPackageSha256] = useState("");
   const [signerFingerprints, setSignerFingerprints] = useState("");
@@ -886,11 +892,14 @@ export function VerifyPage() {
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [report, setReport] = useState<Record<string, unknown> | null>(null);
   const [err, setErr] = useState("");
+  const [running, setRunning] = useState(false);
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pkgFile) return;
     setErr("");
+    setReport(null); // an earlier "valid" must not stay above another file's error
+    setRunning(true);
     try {
       const zipSha = packageSha256.trim();
       const signerFps = splitFingerprints(signerFingerprints);
@@ -899,21 +908,21 @@ export function VerifyPage() {
         setErr(`SHA-256 と鍵の指紋は 64 文字の16進数で入力してください: ${malformed.join(", ")}`);
         return;
       }
-      // The files go as they are (multipart), so a ZIP up to the request limit fits.
-      const form = new FormData();
-      form.append("package", pkgFile);
-      if (zipSha) form.append("packageSha256", zipSha);
-      for (const fp of signerFps) form.append("trustedSignerKeyFingerprints", fp);
-      if (otsFile) {
-        form.append("ots", otsFile);
-        form.append("bitcoinLookup", String(bitcoinLookup));
-      }
-      if (ersFile) form.append("evidenceRecord", ersFile);
-      if (pdfFile) form.append("pdf", pdfFile);
-      const res = await apiFetch<Record<string, unknown>>("/verify/package", { method: "POST", body: form });
-      setReport(res);
+      const res = await verifyPackage({
+        settings,
+        zipBytes: await bytesOf(pkgFile),
+        packageSha256: zipSha,
+        trustedSignerKeyFingerprints: signerFps,
+        bitcoinLookup,
+        ...(otsFile ? { otsProof: await bytesOf(otsFile) } : {}),
+        ...(ersFile ? { evidenceRecord: await bytesOf(ersFile) } : {}),
+        ...(pdfFile ? { pdf: await bytesOf(pdfFile) } : {}),
+      });
+      setReport({ ...res });
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "検証エラー");
+    } finally {
+      setRunning(false);
     }
   };
 
@@ -921,7 +930,7 @@ export function VerifyPage() {
     <div className="card">
       <h2>Evidence Package ローカル検証</h2>
       <p>
-        Evidence Package (ZIP) をアップロードして検証します。中身の確認（署名者ごとのパスキーと耐量子の鍵の署名・最終 PDF・監査記録）がすべて通っても、次のどちらかを入れない限り全体は「判定不能（indeterminate）」になります。この画面はサーバーに保存された値を信頼に使いません。
+        Evidence Package (ZIP) を、このブラウザの中で検証します。選んだファイルはサーバーに送りません。中身の確認（署名者ごとのパスキーと耐量子の鍵の署名・最終 PDF・監査記録）がすべて通っても、次のどちらかを入れない限り全体は「判定不能（indeterminate）」になります。この画面はサーバーに保存された値を信頼に使いません。
       </p>
       <ul>
         <li>完了通知に載っている ZIP の SHA-256（受け取った完了通知からそのまま写してください）</li>
@@ -944,13 +953,13 @@ export function VerifyPage() {
             checked={bitcoinLookup}
             onChange={(e) => setBitcoinLookup(e.target.checked)}
           />
-          Bitcoin のブロックを取りに行って照合する（このサーバーが mempool.space と Blockstream に問い合わせます）
+          Bitcoin のブロックを取りに行って照合する（ブロックの番号だけをこのサーバーに送り、サーバーが mempool.space と Blockstream に問い合わせます）
         </label>
         <label>取り直しの記録（evidence-contract-….zip.ers、任意）</label>
         <input type="file" accept=".ers" onChange={(e) => setErsFile(e.target.files?.[0] ?? null)} />
         <label>完成 PDF（取り直しでタイムスタンプを後ろに足したもの、任意）</label>
         <input type="file" accept=".pdf,application/pdf" onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)} />
-        <button type="submit" className="btn btn-primary">検証を実行</button>
+        <button type="submit" className="btn btn-primary" disabled={running}>{running ? "検証しています…" : "検証を実行"}</button>
       </form>
       {zipUncheckedText(report) && <p>ZIP: 判定不能（{zipUncheckedText(report)}）</p>}
       {auditCountsOf(report) && (

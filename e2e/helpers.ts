@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import { serializeOtsFile } from "../src/evidence/bitcoin/ots.ts";
 
 export const pageErrors: string[] = [];
 export const consoleErrors: string[] = [];
@@ -213,26 +214,22 @@ export interface VerifyReport {
   checks: Record<string, any>;
 }
 
-/** Fills the verify page's trust inputs, runs it and waits until the page shows the server's verdict. */
+/** Fills the verify page's trust inputs, runs it and reads the report the page shows. */
 export async function verifyOnPage(page: Page, { zipSha = "", fps = "" }: { zipSha?: string; fps?: string }): Promise<VerifyReport> {
   await fill(page, "完了通知の ZIP の SHA-256", zipSha);
   await fill(page, "署名者の鍵の指紋", fps);
-  // /verify/* allows 10 requests a minute; one run of the walkthrough makes 7.
-  const respP = page.waitForResponse((r) => r.url().endsWith("/api/v1/verify/package"), { timeout: 30_000 });
-  await click(page, "検証を実行");
-  const resp = await respP;
-  expect(resp.status(), "検証の API").toBe(200);
-  const report = (await resp.json()) as VerifyReport;
-  await page.waitForFunction(
-    (st) => document.querySelector("pre.mono")?.textContent?.includes(`"overallStatus": "${st}"`) ?? false,
-    report.overallStatus,
-    { timeout: 10_000, polling: 250 }
-  );
-  return report;
+  await click(page, "検証を実行"); // takes the earlier report off the page at once
+  return JSON.parse(await page.locator("pre.mono").innerText({ timeout: 30_000 })) as VerifyReport;
 }
 
 /** A pending OpenTimestamps proof made for another ZIP (the repository's fixture). */
 export const PENDING_OTS = new URL("../tests/fixtures/ots/pending.ots", import.meta.url);
+
+/** A proof that this ZIP is in Bitcoin block 11 (it is not), so that the page has a height to ask about. */
+export function heightOtsFor(zipSha256Hex: string): Buffer {
+  const digest = new Uint8Array(Buffer.from(zipSha256Hex, "hex"));
+  return Buffer.from(serializeOtsFile({ digest, timestamp: { msg: digest, attestations: [{ kind: "bitcoin", height: 11 }], ops: [] } }));
+}
 
 /** The pending fixture with its file digest swapped for this ZIP's SHA-256: still pending, now about this ZIP. */
 export function pendingOtsFor(zipSha256Hex: string): Buffer {
