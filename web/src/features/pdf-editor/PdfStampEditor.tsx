@@ -10,6 +10,7 @@ import {
   type UiStampField,
 } from "../../lib/stamps.ts";
 import { pdfLoadErrorText } from "../../lib/pdf-load-error.ts";
+import { sha256HexOf } from "../../lib/signing-check.ts";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/assets/pdf.worker.min.mjs";
 
@@ -36,6 +37,7 @@ export function PdfDocumentPreview({
   stampedFieldIds,
   justStampedFieldId,
   onFieldClick,
+  onShownSha256,
 }: {
   pdfUrl: string;
   fields?: UiStampField[];
@@ -45,6 +47,8 @@ export function PdfDocumentPreview({
   stampedFieldIds?: ReadonlySet<string>;
   justStampedFieldId?: string | null;
   onFieldClick?: (fieldId: string) => void;
+  /** Called once the PDF is loaded, with the SHA-256 of the very bytes shown. */
+  onShownSha256?: (sha256: string) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -62,28 +66,35 @@ export function PdfDocumentPreview({
 
   useEffect(() => {
     let cancelled = false;
+    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     setPdfError("");
-    const loadingTask = pdfjsLib.getDocument({
-      url: pdfUrl,
-      withCredentials: true,
-      ...PDFJS_DOC_OPTIONS,
+    const load = async () => {
+      let source: { url: string; withCredentials: true } | { data: Uint8Array } = { url: pdfUrl, withCredentials: true };
+      let sha256 = "";
+      if (onShownSha256) {
+        const res = await fetch(pdfUrl, { credentials: "include" });
+        if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+        const data = new Uint8Array(await res.arrayBuffer());
+        sha256 = await sha256HexOf(data); // before pdf.js, which takes the buffer away
+        source = { data };
+      }
+      if (cancelled) return;
+      loadingTask = pdfjsLib.getDocument({ ...source, ...PDFJS_DOC_OPTIONS });
+      const doc = await loadingTask.promise;
+      if (cancelled) return;
+      setPdfDoc(doc);
+      setNumPages(doc.numPages);
+      onShownSha256?.(sha256);
+    };
+    load().catch((err: unknown) => {
+      if (!cancelled) {
+        setPdfDoc(null);
+        setPdfError(pdfLoadErrorText(err));
+      }
     });
-    loadingTask.promise
-      .then((doc) => {
-        if (!cancelled) {
-          setPdfDoc(doc);
-          setNumPages(doc.numPages);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setPdfDoc(null);
-          setPdfError(pdfLoadErrorText(err));
-        }
-      });
     return () => {
       cancelled = true;
-      void loadingTask.destroy();
+      void loadingTask?.destroy();
     };
   }, [pdfUrl]);
 

@@ -17,6 +17,7 @@ import {
   withoutPrfResults,
 } from "../lib/pq-consent-key.ts";
 import { localDateIso } from "../lib/dates.ts";
+import { intentMismatch } from "../lib/signing-check.ts";
 import { SignerApiError, signerFetch } from "../lib/signer-api.ts";
 import { signerStatusLines, type SignerInviteStatus } from "../lib/signer-status.ts";
 import { passkeySetupActions, prfReportedUnavailable, type PasskeyState } from "../lib/passkey-setup.ts";
@@ -214,6 +215,8 @@ function SignerSigningPage() {
   const [currentPage, setCurrentPage] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState("");
+  /** SHA-256 of the PDF on the screen; null until it is shown. */
+  const [shownSha256, setShownSha256] = useState<string | null>(null);
   const animTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -278,6 +281,7 @@ function SignerSigningPage() {
 
   const handleConfirmReview = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (shownSha256 !== info.documentSha256) return;
     if (!allStamped) {
       setErr(`未押印・未入力の枠が ${remainingCount} 箇所あります。すべて押印・入力してください。`);
       return;
@@ -325,7 +329,7 @@ function SignerSigningPage() {
           declaredTitle,
         }),
       });
-      navigate(`/sign/${token}/auth`);
+      navigate(`/sign/${token}/auth`, { state: { viewedSha256: shownSha256 } });
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "確認登録エラー");
     } finally {
@@ -411,8 +415,14 @@ function SignerSigningPage() {
               </div>
             )}
 
+            {shownSha256 !== null && shownSha256 !== info.documentSha256 && (
+              <div className="notice notice-error" role="alert">
+                表示した文書の SHA-256（{shownSha256}）が、署名対象の文書と違います。押印せずに、発行者に連絡してください。
+              </div>
+            )}
             <PdfDocumentPreview
               pdfUrl={`/api/v1/sign/${token}/document`}
+              onShownSha256={setShownSha256}
               fields={editableOwnFields}
               currentPage={currentPage}
               onPageChange={setCurrentPage}
@@ -624,7 +634,7 @@ function SignerSigningPage() {
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={submitting || !allStamped}
+            disabled={submitting || !allStamped || shownSha256 !== info.documentSha256}
           >
             {submitting ? "押印データを保存中..." : "文書内容・押印を確認し、本人認証へ進む"}
           </button>
@@ -709,6 +719,8 @@ export function SignerAuthenticatePage() {
   // Confirmed before this visit (a later contract with the same passkey): the stamp step only says so.
   const [confirmedBefore, setConfirmedBefore] = useState(info.emailConfirmation.state === "confirmed");
   const emailSteps = emailState.state !== "not_applicable";
+  // From the review page of this tab: what the signer was shown there. Kept over a reload, absent in another tab.
+  const viewedSha256 = (useLocation().state as { viewedSha256?: unknown } | null)?.viewedSha256;
 
   const refreshEmailState = async () => {
     const r = await apiFetch<{ emailConfirmation: SignerEmailState }>(`/sign/${token}/email-confirmation`);
@@ -764,7 +776,10 @@ export function SignerAuthenticatePage() {
     setErr("");
     setBusy(true);
     try {
-      setIntent(await apiFetch<SigningIntentChallenge>(`/sign/${token}/intent`, { method: "POST" }));
+      const received = await apiFetch<SigningIntentChallenge>(`/sign/${token}/intent`, { method: "POST" });
+      const mismatch = await intentMismatch(received, String(viewedSha256));
+      if (mismatch) throw new Error(mismatch);
+      setIntent(received);
     } catch (e2) {
       if (e2 instanceof ApiError && e2.code === "EMAIL_CONFIRMATION_REQUIRED") {
         // The confirmation is missing after all (the feature was turned on meanwhile, or the passkey changed): back to step 3.
@@ -827,6 +842,19 @@ export function SignerAuthenticatePage() {
       setBusy(false);
     }
   };
+
+  if (typeof viewedSha256 !== "string") {
+    return (
+      <div className="container" style={{ maxWidth: 680 }}>
+        <div className="card">
+          <SignerStepBar active={1} email={emailSteps} />
+          <h2>先に文書を確認してください</h2>
+          <p>署名する文書を、この画面ではまだ表示していません。文書の内容を確認してから、本人認証へ進んでください。</p>
+          <Link className="btn btn-primary" to={`/sign/${token}`}>文書の確認に戻る</Link>
+        </div>
+      </div>
+    );
+  }
 
   if (hasPasskey && emailState.state === "needed") {
     return (
