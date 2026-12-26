@@ -22,7 +22,7 @@ import { createSignerPortalRoutes } from "./routes/signer-portal.ts";
 import { createMailSettingsRoutes } from "./routes/mail-settings.ts";
 import { createSystemRoutes } from "./routes/system.ts";
 import { createUserRoutes } from "./routes/users.ts";
-import { createVerifyAndAuditRoutes, VERIFY_RATE_LIMITED_MESSAGE, VERIFY_TOO_LARGE_MESSAGE } from "./routes/verify.ts";
+import { createVerifyAndAuditRoutes, VERIFY_RATE_LIMITED_MESSAGE } from "./routes/verify.ts";
 import type { ApiServices, HonoAppEnv } from "./types.ts";
 
 function mapErrorToHttpStatus(err: Error): { status: number; code: string; message: string } {
@@ -112,7 +112,7 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
   // Rate limiting on auth and public signing endpoints
   const authLimiter = new SlidingWindowRateLimiter(30, 60_000);
   const signLimiter = new SlidingWindowRateLimiter(60, 60_000);
-  // Package verification is public and CPU-heavy.
+  // The verify page's lookups go out to explorers and DNS.
   const verifyLimiter = new SlidingWindowRateLimiter(10, 60_000);
   const authLimit = rateLimitMiddleware(authLimiter, (c) => `auth:${c.get("clientIp")}`);
   // GET /auth/me only reads the session cookie (32 random bytes) but runs on every page load: users behind one NAT would share the limit.
@@ -140,14 +140,7 @@ export function createApp(services: ApiServices): Hono<HonoAppEnv> {
     "/api/*",
     bodyLimit({
       maxSize: APP_PROTOCOL_CONSTANTS.MAX_EVIDENCE_PACKAGE_BYTES,
-      onError: (c) =>
-        c.json(
-          {
-            error: "PAYLOAD_TOO_LARGE",
-            message: c.req.path === "/api/v1/verify/package" ? VERIFY_TOO_LARGE_MESSAGE : "Request body too large",
-          },
-          413
-        ),
+      onError: (c) => c.json({ error: "PAYLOAD_TOO_LARGE", message: "Request body too large" }, 413),
     })
   );
 

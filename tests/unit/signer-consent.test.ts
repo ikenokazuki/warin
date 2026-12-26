@@ -12,7 +12,6 @@ import {
   createTestEnv,
   loadEvidenceZip,
   signAllParties,
-  verifyForm,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent } from "../../web/src/lib/pq-consent-key.ts";
@@ -74,23 +73,6 @@ describe("Passkey consent verification (offline)", () => {
     expect(report.checks.externalAnchor.status).toBe("valid");
     expect(report.checks.signerConsents[0]!.signerKeyFingerprint).toBe(fps[0]!);
     expect(report.overallStatus).toBe("valid");
-  });
-
-  test("the verify API takes signer fingerprints and refuses malformed ones", async () => {
-    const files = unzipSync(zipBytes);
-    const fps = consentDirs.map((d) =>
-      signerKeyFingerprint(files[d + "webauthn-credential-public-key.cose"]!, files[d + "mldsa65-public-key.bin"]!)
-    );
-    const res = await callApi(env.app, "/verify/package", { body: verifyForm({ package: zipBytes, trustedSignerKeyFingerprints: fps }) });
-    expect(res.status).toBe(200);
-    const report = (await res.json()) as { overallStatus: string; checks: { externalAnchor: { status: string } } };
-    expect(report.checks.externalAnchor.status).toBe("valid");
-    expect(report.overallStatus).toBe("valid");
-
-    const prefix = await callApi(env.app, "/verify/package", {
-      body: verifyForm({ package: zipBytes, trustedSignerKeyFingerprints: [fps[0]!.slice(0, 16)] }),
-    });
-    expect(prefix.status).toBe(400);
   });
 
   test("tampering any consent file is invalid", async () => {

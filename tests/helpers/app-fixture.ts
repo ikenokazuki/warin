@@ -34,7 +34,6 @@ import { setReceiveDomain } from "../../src/email/store.ts";
 import { openDatabase } from "../../src/db/database.ts";
 import type { BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
 import type { TsaOverrides } from "../../src/evidence/tsa-settings.ts";
-import type { ChildLimits } from "../../src/evidence/verify-child.ts";
 import type { ApiServices } from "../../src/api/types.ts";
 import { EncryptedBlobStore } from "../../src/storage/encrypted-blob-store.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqConsent, signPqEnroll } from "../../web/src/lib/pq-consent-key.ts";
@@ -66,7 +65,7 @@ export interface TestEnv {
 /** One app + workflow deps sharing a throwaway data dir. Call close() in finally. */
 export async function createTestEnv(
   prefix: string,
-  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; verifyLimits?: ChildLimits; mail?: ApiServices["mail"]; mailSender?: MailSender; mailMaxMessageBytes?: number } = {}
+  opts: { setupToken?: string | undefined; bitcoinNetwork?: BitcoinNetworkConfig; tsa?: TsaOverrides; mail?: ApiServices["mail"]; mailSender?: MailSender; mailMaxMessageBytes?: number } = {}
 ): Promise<TestEnv> {
   const setupToken = "setupToken" in opts ? opts.setupToken : TEST_SETUP_TOKEN;
   const dir = mkdtempSync(join(tmpdir(), `${prefix}-`));
@@ -103,7 +102,6 @@ export async function createTestEnv(
     ...(setupToken ? { setupToken } : {}),
     ...(opts.bitcoinNetwork ? { bitcoinNetwork: opts.bitcoinNetwork } : {}),
     ...(opts.tsa ? { tsa: opts.tsa } : {}),
-    ...(opts.verifyLimits ? { verifyLimits: opts.verifyLimits } : {}),
   });
   const deps: WorkflowDeps = {
     db,
@@ -152,9 +150,7 @@ export async function callApi(
   init: { method?: string; session?: HttpSession; body?: unknown } = {}
 ): Promise<Response> {
   const headers: Record<string, string> = { Origin: TEST_ORIGIN };
-  // A FormData body is sent as multipart/form-data; fetch writes its Content-Type with the boundary.
-  const form = init.body instanceof FormData;
-  if (init.body !== undefined && !form) headers["Content-Type"] = "application/json";
+  if (init.body !== undefined) headers["Content-Type"] = "application/json";
   if (init.session) {
     headers["Cookie"] = init.session.cookie;
     headers["X-CSRF-Token"] = init.session.csrfToken;
@@ -163,20 +159,10 @@ export async function callApi(
     new Request(`${TEST_ORIGIN}/api/v1${path}`, {
       method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
       headers,
-      ...(init.body !== undefined ? { body: form ? (init.body as FormData) : JSON.stringify(init.body) } : {}),
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     }),
     { peerIp: "127.0.0.1" }
   );
-}
-
-/** The multipart body of POST /verify/package: bytes become file parts; a string, or each string of an array, a text part. */
-export function verifyForm(parts: Record<string, Uint8Array | string | string[]>): FormData {
-  const form = new FormData();
-  for (const [name, value] of Object.entries(parts)) {
-    if (value instanceof Uint8Array) form.append(name, new Blob([new Uint8Array(value)]), name);
-    else for (const v of [value].flat()) form.append(name, v);
-  }
-  return form;
 }
 
 export async function initHttpSession(

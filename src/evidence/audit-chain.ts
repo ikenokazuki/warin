@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import * as crypto from "node:crypto";
 import { APP_PROTOCOL_CONSTANTS } from "../config/env.ts";
 import { decodeStrictCbor, encodeCanonicalCbor } from "../crypto/canonicalization.ts";

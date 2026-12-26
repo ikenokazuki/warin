@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { unzipSync } from "fflate";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { sha256Bytes } from "../../src/crypto/hashing.ts";
+import { sha256Bytes, sha256Hex } from "../../src/crypto/hashing.ts";
 import { runBitcoinAnchorJobOnce } from "../../src/evidence/bitcoin/job.ts";
 import { fetchHeaderAnswers, HeaderCache, type BitcoinNetworkConfig } from "../../src/evidence/bitcoin/network.ts";
 import { serializeOtsFile } from "../../src/evidence/bitcoin/ots.ts";
@@ -17,10 +17,10 @@ import {
   loadEvidenceZip,
   sessionFor,
   signAllParties,
-  verifyForm,
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { startFakeBitcoin, type FakeBitcoin } from "../helpers/fake-bitcoin.ts";
+import { asOwner, verifyAsPage } from "../helpers/page-verify.ts";
 
 const sato = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
 const fixtureOts = new Uint8Array(readFileSync(join(import.meta.dir, "../fixtures/ots/complete.ots")));
@@ -28,6 +28,12 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
 });
+
+/** A proof for this ZIP that names these blocks. */
+function proofFor(zipBytes: Uint8Array, heights: number[]): Uint8Array {
+  const digest = sha256Bytes(zipBytes);
+  return serializeOtsFile({ digest, timestamp: { msg: digest, attestations: heights.map((height) => ({ kind: "bitcoin" as const, height })), ops: [] } });
+}
 
 function fake(): FakeBitcoin {
   const f = startFakeBitcoin();
@@ -55,8 +61,6 @@ async function runCliAsync(args: string[]): Promise<{ status: number; stdout: st
   const stdout = await new Response(proc.stdout).text();
   return { status: await proc.exited, stdout };
 }
-
-const verifyApi = (env: TestEnv, parts: Parameters<typeof verifyForm>[0]) => callApi(env.app, "/verify/package", { body: verifyForm(parts) });
 
 describe("Bitcoin anchor in verification", () => {
   test("report has bitcoinAnchor NOT_PROVIDED and the overall status is unchanged", async () => {
@@ -91,25 +95,17 @@ describe("Bitcoin anchor in verification", () => {
     expect(report.overallStatus).toBe("indeterminate");
   });
 
-  test("API accepts the ots part and caps its size", async () => {
-    const { env, zipBytes } = await sealed("btc-verify-cap", { enabled: false });
-    const big = await verifyApi(env, { package: zipBytes, ots: new Uint8Array(65_537) });
-    expect(big.status).toBe(413);
-    expect(((await big.json()) as { error: string }).error).toBe("OTS_PROOF_TOO_LARGE");
-    const ok = await verifyApi(env, { package: zipBytes, ots: fixtureOts });
-    expect(ok.status).toBe(200);
-    expect(((await ok.json()) as { checks: { bitcoinAnchor: { detail: string } } }).checks.bitcoinAnchor.detail).toBe(
-      "ZIP_SHA256_MISMATCH"
-    );
+  test("a proof over the size cap is not read", async () => {
+    const { zipBytes } = await sealed("btc-verify-cap", { enabled: false });
+    const report = await verifyEvidencePackageOffline({ zipBytes }, {}, { otsProof: new Uint8Array(65_537) });
+    expect(report.checks.bitcoinAnchor.detail).toBe("OTS_TOO_LARGE");
   });
 
   test("lookup on a disabled server makes no request", async () => {
     const f = fake();
     const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
     const { env, zipBytes } = await sealed("btc-verify-disabled", { enabled: false, network });
-    const res = await verifyApi(env, { package: zipBytes, ots: fixtureOts, bitcoinLookup: "true" });
-    expect(res.status).toBe(200);
-    const report = (await res.json()) as { checks: { bitcoinAnchor: { notes: string[] } } };
+    const report = await verifyAsPage(env, { zipBytes, otsProof: proofFor(zipBytes, [11]), bitcoinLookup: true });
     expect(report.checks.bitcoinAnchor.notes).toContain("BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER");
     expect(f.requests).toEqual([]);
   });
@@ -118,36 +114,33 @@ describe("Bitcoin anchor in verification", () => {
     const f = fake();
     const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
     const { env, zipBytes } = await sealed("btc-verify-three", { enabled: true, network });
-    const digest = sha256Bytes(zipBytes);
-    const proof = serializeOtsFile({
-      digest,
-      timestamp: {
-        msg: digest,
-        attestations: [11, 12, 13, 14, 15].map((height) => ({ kind: "bitcoin" as const, height })),
-        ops: [],
-      },
-    });
-    const res = await verifyApi(env, { package: zipBytes, ots: proof, bitcoinLookup: "true" });
-    expect(res.status).toBe(200);
+    const report = await verifyAsPage(env, { zipBytes, otsProof: proofFor(zipBytes, [11, 12, 13, 14, 15]), bitcoinLookup: true });
+    expect(report.checks.bitcoinAnchor.attestations.map((a) => a.explorers.length)).toEqual([1, 1, 1, 0, 0]);
     const asked = new Set(f.requests.filter((r) => r.startsWith("GET /api/block-height/")));
     expect([...asked].sort()).toEqual(["GET /api/block-height/11", "GET /api/block-height/12", "GET /api/block-height/13"]);
+    // The route itself takes no more either.
+    await expect(asOwner(env, "/verify/bitcoin-headers", { heights: [1, 2, 3, 4] })).rejects.toThrow("HTTP 400");
+  });
+
+  test("no lookup is made unless it is asked for", async () => {
+    const f = fake();
+    const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
+    const { env, zipBytes } = await sealed("btc-verify-unasked", { enabled: true, network });
+    await verifyAsPage(env, { zipBytes, otsProof: proofFor(zipBytes, [11]) });
+    expect(f.requests.filter((r) => r.startsWith("GET /api/block-height/"))).toEqual([]);
   });
 
   test("a lookup asked while another runs is skipped, not queued, and leaves the overall status alone", async () => {
     const f = fake();
     const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
     const { env, zipBytes } = await sealed("btc-verify-lookup-busy", { enabled: true, network });
-    const digest = sha256Bytes(zipBytes);
-    const proof = serializeOtsFile({ digest, timestamp: { msg: digest, attestations: [{ kind: "bitcoin" as const, height: 11 }], ops: [] } });
-    const parts = { package: zipBytes, packageSha256: Buffer.from(digest).toString("hex"), ots: proof, bitcoinLookup: "true" };
+    const input = { zipBytes, packageSha256: sha256Hex(zipBytes), otsProof: proofFor(zipBytes, [11]), bitcoinLookup: true };
     const heightRequests = () => f.requests.filter((r) => r.startsWith("GET /api/block-height/"));
 
     const release = claimBitcoinLookup(); // another request is looking up
     expect(release).not.toBeNull();
     try {
-      const res = await verifyApi(env, parts);
-      expect(res.status).toBe(200);
-      const report = (await res.json()) as { overallStatus: string; checks: { bitcoinAnchor: { status: string; notes: string[] } } };
+      const report = await verifyAsPage(env, input);
       expect(report.checks.bitcoinAnchor.notes).toContain("BITCOIN_LOOKUP_BUSY");
       expect(report.checks.bitcoinAnchor.status).toBe("indeterminate");
       expect(report.overallStatus).toBe("valid");
@@ -157,7 +150,7 @@ describe("Bitcoin anchor in verification", () => {
     }
 
     // Freed again after a lookup that ran.
-    expect((await verifyApi(env, parts)).status).toBe(200);
+    await verifyAsPage(env, input);
     expect(heightRequests()).toEqual(["GET /api/block-height/11"]);
     const free = claimBitcoinLookup();
     expect(free).not.toBeNull();
@@ -188,9 +181,7 @@ describe("Bitcoin anchor in verification", () => {
     const f = fake();
     const network = { calendars: [f.calendarUrl], explorers: [f.explorer], timeoutMs: 2000 };
     const { env, zipBytes } = await sealed("btc-verify-other-zip", { enabled: true, network });
-    const res = await verifyApi(env, { package: zipBytes, ots: fixtureOts, bitcoinLookup: "true" });
-    expect(res.status).toBe(200);
-    const report = (await res.json()) as { checks: { bitcoinAnchor: { detail: string } } };
+    const report = await verifyAsPage(env, { zipBytes, otsProof: fixtureOts, bitcoinLookup: true });
     expect(report.checks.bitcoinAnchor.detail).toBe("ZIP_SHA256_MISMATCH");
     expect(f.requests.filter((r) => r.startsWith("GET /api/block-height/"))).toEqual([]);
   });
@@ -216,13 +207,9 @@ describe("Bitcoin anchor in verification", () => {
   test("cli prints no ots hint for a directory package", async () => {
     const f = fake();
     const { zipBytes } = await sealed("btc-verify-cli-dir", { enabled: false });
-    const digest = sha256Bytes(zipBytes);
     // A proof for this ZIP with a block height: a folder has no ZIP file to run `ots verify -f` on, and without the
     // ZIP's SHA-256 the explorer's answer could not be used.
-    const proof = serializeOtsFile({
-      digest,
-      timestamp: { msg: digest, attestations: [{ kind: "bitcoin" as const, height: 11 }], ops: [] },
-    });
+    const proof = proofFor(zipBytes, [11]);
     const dir = mkdtempSync(join(tmpdir(), "btc-cli-dir-"));
     try {
       const pkgDir = join(dir, "evidence");

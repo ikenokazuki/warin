@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import { verifyEvidencePackageOffline } from "../src/evidence/verifier.ts";
 import { pqConsentSignatureB64 } from "../tests/helpers/app-fixture.ts";
 import { TestVirtualAuthenticator } from "../tests/helpers/virtual-authenticator.ts";
 import { derivePqConsentKey, PQ_PRF_SALT, signPqEnroll } from "../web/src/lib/pq-consent-key.ts";
@@ -325,21 +326,7 @@ if (phase === "full") {
   });
   if (!evAfter.ok) throw new Error(`Post-restart evidence download failed: ${evAfter.status}`);
   const evAfterBytes = new Uint8Array(await evAfter.arrayBuffer());
-  // multipart/form-data: fetch writes the Content-Type with its boundary.
-  const verifyForm = new FormData();
-  verifyForm.append("package", new Blob([evAfterBytes]), "evidence.zip");
-  verifyForm.append("packageSha256", state.packageSha256);
-  const verifyAfter = (await (
-    await fetch(`${BASE_URL}/api/v1/verify/package`, {
-      method: "POST",
-      headers: {
-        Cookie: state.cookiePair,
-        "X-CSRF-Token": state.csrfToken,
-        Origin: ORIGIN,
-      },
-      body: verifyForm,
-    })
-  ).json()) as { overallStatus: string };
+  const verifyAfter = await verifyEvidencePackageOffline({ zipBytes: evAfterBytes }, { packageSha256: state.packageSha256 });
   if (verifyAfter.overallStatus !== "valid") {
     throw new Error(`Post-restart evidence verify failed: ${JSON.stringify(verifyAfter)}`);
   }
