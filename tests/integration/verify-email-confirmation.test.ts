@@ -11,6 +11,7 @@ import { CONFIRMATION_SUBJECT } from "../../src/email/confirmation-mail.ts";
 import { confirmationNumberOf } from "../../src/email/confirmation-number.ts";
 import { receiveInboundMail } from "../../src/email/inbound.ts";
 import { createAdminTestRequest, recordAdminTestResult, setEmailConfirmEnabled, setReceiveDomain } from "../../src/email/store.ts";
+import { loadBundledAccreditedTsaList } from "../../src/evidence/accredited-tsa.ts";
 import { checkEmailConfirmation } from "../../src/evidence/email-check.ts";
 import type { EvidenceManifest } from "../../src/evidence/package.ts";
 import { verifyEvidencePackageOffline, type EvidenceVerificationReport } from "../../src/evidence/verifier.ts";
@@ -27,6 +28,7 @@ import {
   type TestEnv,
 } from "../helpers/app-fixture.ts";
 import { verifyAsPage } from "../helpers/page-verify.ts";
+import { reportsOf } from "../helpers/verify-worker.ts";
 
 const A = { displayName: "佐藤 花子", organizationName: "相手方株式会社", email: "sato@example.jp" };
 const KEY_NAME = "sel._domainkey.example.jp";
@@ -219,6 +221,19 @@ describe("verify email confirmation", () => {
     expect(p.dnsCalls).toEqual([KEY_NAME]);
     expect(on.checks.emailConfirmations[0]).toMatchObject({ status: "valid", detail: "今の DNS の鍵と一致しました。" });
     expect(on.overallStatus).toBe("valid");
+  });
+
+  test("the verify page's worker reports the same", async () => {
+    const settings = { trustedTsaRootPems: [], accreditedList: loadBundledAccreditedTsaList() };
+    const { worker, direct } = await reportsOf({ settings, zipBytes: p.zipBytes, packageSha256: sha256Hex(p.zipBytes) });
+    expect(worker).toEqual(direct);
+    // The signature of the mail is checked in the browser; only the stored key could not be compared with DNS.
+    expect(worker).toMatchObject({ overallStatus: "valid", checks: { emailConfirmations: [{ state: "confirmed", status: "indeterminate" }] } });
+    const mail = new Uint8Array(p.files[p.dir + "email-confirmation.eml"]!);
+    mail[mail.length - 3]! ^= 0x01;
+    const altered = await reportsOf({ settings, zipBytes: zipSync({ ...p.files, [p.dir + "email-confirmation.eml"]: mail }) });
+    expect(altered.worker).toEqual(altered.direct);
+    expect(altered.worker).toMatchObject({ overallStatus: "invalid" });
   });
 
   test("reports every signer of a v4 package as not applicable", async () => {

@@ -166,7 +166,10 @@ export const router = createBrowserRouter([
       },
       {
         path: "verify",
-        loader: async () => requireSessionOrRedirect(),
+        loader: async () => {
+          await requireSessionOrRedirect();
+          return apiFetch("/verify/settings");
+        },
         Component: VerifyPage,
       },
     ],

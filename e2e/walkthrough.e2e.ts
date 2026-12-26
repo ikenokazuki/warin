@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { BASE_URL, containerLogs, execInApp, runSqlWhileStopped } from "./container.ts";
 import {
-  addAuthenticator, api, check, click, consoleErrors, fill, forgetCsrf, hasText, inputByLabel, makeContractPdf,
+  addAuthenticator, api, check, click, consoleErrors, fill, forgetCsrf, hasText, heightOtsFor, inputByLabel, makeContractPdf,
   PENDING_OTS, pageErrors, pendingOtsFor, prepareContract, placeStampsAndPrepare, signFlow, verifyOnPage, waitPath, waitText, watchPage,
 } from "./helpers.ts";
 
@@ -32,6 +32,7 @@ test.describe.serial("通し試験", () => {
   let c4 = { cid: "", ids: [] as string[] };
   let signUrl4 = "";
   const verifyStatuses: number[] = []; // /verify/* allows 10 requests a minute per IP
+  const ownerSent: string[] = []; // every request of the owner's page that carries a body, its workers' included
 
   test.beforeAll(async ({ browser }) => {
     pdf = await makeContractPdf();
@@ -46,7 +47,10 @@ test.describe.serial("通し試験", () => {
     };
     owner = await open("owner", true, { timezoneId: TZ, permissions: ["clipboard-read", "clipboard-write"] });
     owner.on("response", (r) => {
-      if (r.url().endsWith("/api/v1/verify/package")) verifyStatuses.push(r.status());
+      if (r.url().includes("/api/v1/verify/")) verifyStatuses.push(r.status());
+    });
+    owner.on("request", (r) => {
+      if (r.method() !== "GET") ownerSent.push(`${r.method()} ${new URL(r.url()).pathname} ${r.postData() ?? ""}`);
     });
     cp = await open("counterparty", true);
     np = await open("noprf", false);
@@ -348,6 +352,7 @@ test.describe.serial("通し試験", () => {
         await check("証拠パッケージ: 取得した ZIP の SHA-256 が完了通知の値と一致する", createHash("sha256").update(zipBytes).digest("hex") === zipSha);
         await owner.goto("/verify", { waitUntil: "networkidle" });
         await owner.locator("input[type=file]").first().setInputFiles({ name: `evidence-${cid1}.zip`, mimeType: "application/zip", buffer: zipBytes });
+        ownerSent.length = 0;
         const rNone = await verifyOnPage(owner, {});
         await check("検証画面: 何も入れないと「判定不能」（indeterminate）", rNone.overallStatus === "indeterminate" && rNone.checks["externalAnchor"]?.status === "indeterminate", rNone.overallStatus);
         await check(
@@ -362,6 +367,11 @@ test.describe.serial("通し試験", () => {
         await check("検証画面: 1 人分の指紋だけでは「判定不能」", rOne.overallStatus === "indeterminate", rOne.overallStatus);
         const rBad = await verifyOnPage(owner, { zipSha: "0".repeat(64) });
         await check("検証画面: 違う SHA-256 を入れると「無効」（invalid）", rBad.overallStatus === "invalid", rBad.overallStatus);
+        const again = await verifyOnPage(owner, { zipSha });
+        await owner.locator("input[type=file]").first().setInputFiles({ name: "broken.zip", mimeType: "application/zip", buffer: zipBytes.subarray(0, 1000) });
+        const rBroken = await verifyOnPage(owner, {});
+        await check("検証画面: 有効のあとで壊れた ZIP を入れると、前の「有効」は残らず「無効」になる", again.overallStatus === "valid" && rBroken.overallStatus === "invalid", rBroken.overallStatus);
+        await check("検証画面: ZIP も入れた値もサーバーに送らない", ownerSent.length === 0, ownerSent.join(" / ").slice(0, 300));
         await fill(owner, "完了通知の ZIP の SHA-256", "");
         await fill(owner, "署名者の鍵の指紋", (noticeFps[0] ?? "").slice(0, 16));
         await click(owner, "検証を実行");
@@ -393,6 +403,18 @@ test.describe.serial("通し試験", () => {
         }, signUrl4);
         await check("PRF なし: サーバーも鍵の登録が無い署名者の同意の準備を断る", npIntent >= 400, `status=${npIntent}`);
 
+        // A server that shows one document and asks to sign another: the page must stop the signer.
+        const toAuth = np2.getByRole("button", { name: "文書内容・押印を確認し、本人認証へ進む" });
+        await np2.route("**/api/v1/sign/*/document", (route) => route.fulfill({ contentType: "application/pdf", body: Buffer.concat([pdf, Buffer.from("\n% another\n")]) }));
+        await np2.goto(signUrl4, { waitUntil: "networkidle" });
+        await waitText(np2, "署名対象の文書と違います");
+        await click(np2, "この位置に押印する");
+        await check("文書のすり替え: 表示した PDF が署名対象と違うと、警告が出て本人認証へ進めない", await toAuth.isDisabled());
+        await np2.unroute("**/api/v1/sign/*/document");
+        await np2.goto(`${signUrl4}/auth`, { waitUntil: "networkidle" });
+        await waitText(np2, "先に文書を確認してください");
+        await check("文書のすり替え: 文書を見ていない画面では署名に進めない", !(await hasText(np2, "パスキーを登録する")));
+
         // The same link on a device with PRF: register there and reach the consent step.
         await np2.goto(signUrl4, { waitUntil: "networkidle" });
         if (await hasText(np2, "文書内容・押印を確認し、本人認証へ進む")) {
@@ -405,10 +427,28 @@ test.describe.serial("通し試験", () => {
         await click(np2, "パスキーを登録する");
         await waitText(np2, "署名する内容を確認する", 30_000);
         await check("PRF なし→対応端末: 同じリンクでパスキーを登録し、同意の準備まで進める", true);
+
+        for (const [change, text] of [
+          [{ documentSha256: "0".repeat(64) }, "表示した文書と、署名する文書が違います"],
+          [{ contractId: "another" }, "画面に出す内容と、署名する内容が違います"],
+        ] as const) {
+          await np2.route("**/api/v1/sign/*/intent", async (route) => {
+            const response = await route.fetch();
+            const json = await response.json();
+            await route.fulfill({ response, json: { ...json, intentPayload: { ...json.intentPayload, ...change } } });
+          });
+          await click(np2, "署名する内容を確認する");
+          await waitText(np2, text);
+          await check(`署名の内容のすり替え: 「${text}」と出て、署名に進めない`, !(await hasText(np2, "この内容で押印・締結する（パスキー）")));
+          await np2.unroute("**/api/v1/sign/*/intent");
+        }
+        await click(np2, "署名する内容を確認する");
+        await waitText(np2, "この内容で押印・締結する（パスキー）");
+        await check("署名の内容のすり替え: 元に戻すと署名の画面まで進める", true);
       });
 
       await test.step("Bitcoin（検証画面）", async () => {
-        // Nothing here leaves the container: the lookup box stays off and the .ots files are local.
+        // Nothing here leaves the container: the server does not look blocks up while the feature is off.
         await owner.goto("/verify", { waitUntil: "networkidle" });
         const lookup = owner.getByLabel(/Bitcoin のブロックを取りに行って照合する/);
         await check("Bitcoin（検証画面）: 照合のチェックは既定で外れている", !(await lookup.isChecked({ timeout: 10_000 })));
@@ -432,6 +472,17 @@ test.describe.serial("通し試験", () => {
           "Bitcoin（検証画面）: 別の ZIP の .ots は「別の ZIP の証明」と表示され、有効にならない",
           other?.detail === "ZIP_SHA256_MISMATCH" && other?.status !== "valid" && (await shown("この .ots は別の ZIP の証明です")),
           `${other?.detail} / ${other?.status}`
+        );
+        // What the page's worker does send (this also proves that ownerSent sees it).
+        ownerSent.length = 0;
+        await otsInput.setInputFiles({ name: `evidence-${cid1}.zip.ots`, mimeType: "application/octet-stream", buffer: heightOtsFor(zipSha) });
+        await lookup.check();
+        const rHeight = await verifyOnPage(owner, { zipSha });
+        await check(
+          "Bitcoin（検証画面）: 照合を選ぶと、ブロックの番号だけをサーバーに送る",
+          ownerSent.length === 1 && ownerSent[0] === 'POST /api/v1/verify/bitcoin-headers {"heights":[11]}' &&
+            rHeight.checks["bitcoinAnchor"]?.notes.includes("BITCOIN_LOOKUP_DISABLED_ON_THIS_SERVER") && rHeight.overallStatus === "valid",
+          `${ownerSent.join(" / ").slice(0, 300)} ${JSON.stringify(rHeight.checks["bitcoinAnchor"]?.notes)}`
         );
         await check("回数の制限: 検証で 429 を受けていない", !verifyStatuses.includes(429), verifyStatuses.join(","));
       });

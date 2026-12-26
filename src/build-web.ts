@@ -1,5 +1,6 @@
 import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { buildVerifyWorker } from "./build-verify-worker.ts";
 
 const ROOT = process.cwd();
 const OUT_DIR = join(ROOT, "dist/public");
@@ -21,6 +22,8 @@ if (!buildResult.success) {
   console.error("Web build failed:", buildResult.logs);
   process.exit(1);
 }
+
+await buildVerifyWorker(ASSETS_DIR);
 
 // Copy local CSS & local pdf.js worker (zero external CDN dependencies)
 copyFileSync(join(ROOT, "web/src/styles/app.css"), join(ASSETS_DIR, "app.css"));
